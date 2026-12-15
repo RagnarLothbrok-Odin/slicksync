@@ -15,9 +15,10 @@ import {
     TvIcon,
 } from "@heroicons/react/24/outline";
 import { motion } from "framer-motion";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Avatar, Button } from "@/components/ui";
 import { HomeStatusBanners, signInAgainUrl } from "@/components/user/home/HomeStatusBanners";
+import { SetupCheckPopup } from "@/components/user/home/SetupCheckPopup";
 import { PersonalCalendar } from "@/components/user/PersonalCalendar";
 import { PersonalContinueWatching } from "@/components/user/PersonalContinueWatching";
 import { PersonalNowPlaying } from "@/components/user/PersonalNowPlaying";
@@ -26,7 +27,7 @@ import { RecentWatchHistory } from "@/components/user/RecentWatchHistory";
 import { readErrorMessage } from "@/lib/errors";
 import { useUserAuth, useUserAuthHeaders } from "@/lib/hooks/useUserAuth";
 import { providerTypeLabel } from "@/lib/providers";
-import type { HomeStatusResponse } from "@/lib/user-api";
+import type { HomeStatusResponse, SetupCheckResult } from "@/lib/user-api";
 import {
     type AtRiskStatus,
     getOwnScreenTime,
@@ -228,9 +229,38 @@ export default function UserHomePage() {
         fetchData();
     }, [userId, authKey, isReady]);
 
+    const checkButton = useRef<HTMLButtonElement>(null);
+    const [checking, setChecking] = useState(false);
+    const [checkResult, setCheckResult] = useState<SetupCheckResult | null>(null);
+
+    // The setup check also starts a sync, so keep the two actions mutually exclusive.
+    const handleCheck = async () => {
+        if (!userId || syncing || checking) {
+            return;
+        }
+        setChecking(true);
+        setCheckResult(null);
+        setSyncMessage(null);
+        try {
+            setCheckResult(await userSync.checkSetup(userId, authKey || undefined));
+            userSync
+                .getHomeStatus(userId, authKey || undefined)
+                .then(setHome)
+                .catch(() => undefined);
+            userSync
+                .getAtRiskStatus(userId, authKey || undefined)
+                .then(setAtRiskStatus)
+                .catch(() => undefined);
+        } catch (err) {
+            setSyncMessage(readErrorMessage(err, "Setup check failed. Please try again."));
+        } finally {
+            setChecking(false);
+        }
+    };
+
     // Handle sync
     const handleSync = async () => {
-        if (!userId || syncing) {
+        if (!userId || syncing || checking) {
             return;
         }
 
@@ -334,6 +364,7 @@ export default function UserHomePage() {
                 </div>
                 <div className="flex min-w-0 flex-col items-start gap-2 sm:items-end">
                     <Button
+                        disabled={checking}
                         isLoading={syncing}
                         leftIcon={<ArrowPathIcon className="h-4 w-4" />}
                         onClick={handleSync}
@@ -341,6 +372,24 @@ export default function UserHomePage() {
                     >
                         {syncing ? "Syncing..." : "Sync Now"}
                     </Button>
+                    <Button
+                        disabled={syncing}
+                        isLoading={checking}
+                        onClick={handleCheck}
+                        ref={checkButton}
+                        type="button"
+                        variant="secondary"
+                    >
+                        Check my setup
+                    </Button>
+                    {checkResult && (
+                        <SetupCheckPopup
+                            anchorRef={checkButton}
+                            onClose={() => setCheckResult(null)}
+                            onSignInAgain={handleSignInAgain}
+                            result={checkResult}
+                        />
+                    )}
                     {syncMessage && (
                         <p
                             className={`text-xs ${syncMessage.includes("completed") ? "text-success" : "text-error"}`}
@@ -499,7 +548,7 @@ export default function UserHomePage() {
                                     ? activityData.todayAvailable === false
                                         ? "Unavailable"
                                         : (stats.episodesTodayCount ?? 0)
-                                    : `${stats.currentStreak} ${stats.currentStreak === 1 ? "day" : "days"}`
+                                    : `${stats.currentStreak ?? 0} ${stats.currentStreak === 1 ? "day" : "days"}`
                             }
                         />
                         <StatCard
@@ -579,7 +628,7 @@ export default function UserHomePage() {
                                     ? activityData.totalsAvailable === false
                                         ? "Unavailable"
                                         : (stats.episodesCount ?? 0)
-                                    : `${stats.longestStreak} ${stats.longestStreak === 1 ? "day" : "days"}`
+                                    : `${stats.longestStreak ?? 0} ${stats.longestStreak === 1 ? "day" : "days"}`
                             }
                         />
                     </div>
