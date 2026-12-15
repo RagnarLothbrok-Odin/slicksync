@@ -48,7 +48,7 @@ jobs:
             echo "Stable releases require a v<major>.<minor>.<patch> tag"
             exit 1
           }
-          node -e 'const expected = "v" + require("./package.json").version; if (process.env.RELEASE_TAG !== expected) { console.error("Release tag must match package.json version"); process.exit(1); }'
+          node scripts/release-check.js "$RELEASE_TAG"
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:

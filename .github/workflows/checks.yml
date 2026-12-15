@@ -38,6 +38,11 @@ jobs:
       - name: Tests
         run: bun run test
 
+      - name: Build client
+        run: bun run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
       # Warnings are reported but do not fail the run; errors do.
       - name: Lint
         run: bun run lint

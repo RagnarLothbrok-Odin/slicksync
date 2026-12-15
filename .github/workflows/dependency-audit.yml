@@ -11,10 +11,6 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        dir: ['.', 'client']
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,19 +21,16 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        working-directory: ${{ matrix.dir }}
         run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Summary
-        working-directory: ${{ matrix.dir }}
         run: |
           {
-            echo '### Production packages in `${{ matrix.dir }}`'
+            echo '### Production packages in the Bun workspace'
             echo '```'
             bun audit --prod || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail on a critical
-        working-directory: ${{ matrix.dir }}
         run: bun audit --prod --audit-level=critical
