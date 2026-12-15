@@ -1367,9 +1367,11 @@ export default function GroupDetailPage() {
                                                     isTV={isTV}
                                                     onEnter={() => setShowAvatarPicker(true)}
                                                 >
-                                                    <div
+                                                    <button
+                                                        aria-label="Change avatar"
                                                         className="cursor-pointer transition-transform hover:scale-105"
                                                         onClick={() => setShowAvatarPicker(true)}
+                                                        type="button"
                                                     >
                                                         <Avatar
                                                             className="shadow-lg ring-4 ring-[var(--color-bg)]"
@@ -1378,7 +1380,7 @@ export default function GroupDetailPage() {
                                                             size="2xl"
                                                             src={group?.avatarUrl || undefined}
                                                         />
-                                                    </div>
+                                                    </button>
                                                 </TVAvatarWrap>
                                                 <AvatarPickerModal
                                                     currentAvatarUrl={group?.avatarUrl}

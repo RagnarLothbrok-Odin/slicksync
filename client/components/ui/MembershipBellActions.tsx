@@ -178,6 +178,7 @@ export function MembershipBellActions({
                 }
             }}
             ref={wrapRef}
+            role="none"
         >
             {children}
         </div>

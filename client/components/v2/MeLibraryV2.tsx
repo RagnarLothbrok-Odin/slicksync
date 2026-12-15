@@ -184,9 +184,8 @@ export function MeLibraryV2({
         return (
             <div
                 className="v2-row"
+                data-action-area=""
                 key={it._id}
-                onClick={selecting ? () => onToggle(it._id) : undefined}
-                role={selecting ? "button" : undefined}
                 style={on ? { background: "var(--color-primary-muted)" } : undefined}
             >
                 <span
@@ -214,7 +213,14 @@ export function MeLibraryV2({
                     </div>
                 </div>
                 {selecting ? (
-                    <input aria-label={`Pick ${it.name}`} checked={on} readOnly type="checkbox" />
+                    <label className="cursor-pointer" data-extended-action="">
+                        <input
+                            aria-label={`Pick ${it.name}`}
+                            checked={on}
+                            onChange={() => onToggle(it._id)}
+                            type="checkbox"
+                        />
+                    </label>
                 ) : (
                     <>
                         {link && (
@@ -228,7 +234,7 @@ export function MeLibraryV2({
                                 Open
                             </a>
                         )}
-                        <span onClick={(e) => e.stopPropagation()}>
+                        <span>
                             <V2MoreMenu items={menuFor(it)} label={`${it.name} options`} />
                         </span>
                     </>

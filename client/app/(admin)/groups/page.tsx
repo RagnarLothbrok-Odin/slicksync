@@ -890,7 +890,13 @@ export default function GroupsPage() {
                                                                         className="w-8"
                                                                     />
                                                                     <th className="w-12 px-4 py-4 text-left">
-                                                                        <div
+                                                                        <button
+                                                                            aria-label="Select all"
+                                                                            aria-pressed={
+                                                                                hasSelection &&
+                                                                                selectedIds.size ===
+                                                                                    filteredGroups.length
+                                                                            }
                                                                             className={`flex h-5 w-5 cursor-pointer items-center justify-center rounded border-2 transition-all ${
                                                                                 hasSelection &&
                                                                                 selectedIds.size ===
@@ -905,13 +911,14 @@ export default function GroupsPage() {
                                                                                     ? deselectAll()
                                                                                     : selectAll()
                                                                             }
+                                                                            type="button"
                                                                         >
                                                                             {hasSelection &&
                                                                                 selectedIds.size ===
                                                                                     filteredGroups.length && (
                                                                                     <CheckIcon className="h-3 w-3 text-white" />
                                                                                 )}
-                                                                        </div>
+                                                                        </button>
                                                                     </th>
                                                                     <th className="px-6 py-4 text-left font-medium text-muted text-sm">
                                                                         Group
@@ -1477,6 +1484,7 @@ function GroupCard({
                 <div
                     className="flex shrink-0 items-center gap-2"
                     onClick={(e) => e.stopPropagation()}
+                    role="none"
                 >
                     <LimitsButton forGroup id={group.id} name={group.name} summary={limits} />
                     <ToggleSwitch
@@ -1520,6 +1528,7 @@ function GroupCard({
                 <div
                     className="inline-flex shrink-0 items-center gap-2"
                     onClick={(e) => e.stopPropagation()}
+                    role="none"
                 >
                     {group.userCount > 0 && group.addonCount > 0 && (
                         <button

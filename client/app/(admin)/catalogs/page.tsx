@@ -1122,17 +1122,13 @@ export default function ListsPage() {
                                                     {/* A div, not a button: the card holds its own buttons (pin, cover, rename, delete). */}
                                                     <div
                                                         className="group relative block w-full cursor-pointer text-left"
-                                                        onClick={() =>
-                                                            router.push(`/catalogs/${hero.id}`)
-                                                        }
-                                                        onKeyDown={(e) => {
-                                                            if (e.key === "Enter") {
-                                                                router.push(`/catalogs/${hero.id}`);
-                                                            }
-                                                        }}
-                                                        role="link"
-                                                        tabIndex={0}
+                                                        data-action-area=""
                                                     >
+                                                        <Link
+                                                            aria-label={`Open ${hero.name}`}
+                                                            className="area-action"
+                                                            href={`/catalogs/${hero.id}`}
+                                                        />
                                                         <div className="relative h-48 bg-black md:h-72">
                                                             {hero.coverImageUrl ? (
                                                                 <>

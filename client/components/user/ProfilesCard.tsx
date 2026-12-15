@@ -498,24 +498,20 @@ export function ProfilesCard({
                                             ? "bg-surface-hover ring-1 ring-primary/50"
                                             : "hover:bg-surface-hover"
                                     }`}
+                                    data-action-area=""
                                     data-profile-tile
-                                    onClick={(e) => {
-                                        const target = e.target as HTMLElement;
-                                        // Presses inside the Limits pill or its box (a portal,
-                                        // whose events still come up through here) are its own.
-                                        if (
-                                            !e.currentTarget.contains(target) ||
-                                            target.closest("[data-tile-limits]")
-                                        ) {
-                                            return;
-                                        }
-                                        openMenu(profile.index, e.currentTarget);
-                                    }}
                                 >
                                     <button
                                         aria-expanded={isSelected}
                                         aria-haspopup="menu"
                                         className="flex min-w-0 max-w-full flex-col items-center gap-2 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                        data-extended-action=""
+                                        onClick={(event) => {
+                                            const tile = event.currentTarget.parentElement;
+                                            if (tile) {
+                                                openMenu(profile.index, tile);
+                                            }
+                                        }}
                                         type="button"
                                     >
                                         <span

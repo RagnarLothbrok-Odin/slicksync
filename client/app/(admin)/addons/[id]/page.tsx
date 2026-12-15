@@ -509,18 +509,24 @@ function SortableCatalogItem({
                 style={style}
             >
                 {/* Drag handle */}
-                <div
+                <button
+                    aria-label="Drag to reorder catalog"
+                    type="button"
                     {...attributes}
                     {...listeners}
                     className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
-                    onClick={(e) => e.stopPropagation()}
                     style={{ touchAction: "none" }}
                 >
                     <Bars3Icon className="h-5 w-5 text-subtle" />
-                </div>
+                </button>
 
                 {/* Content */}
-                <div className="min-w-0 flex-1" onClick={onToggle}>
+                <button
+                    aria-pressed={isSelected}
+                    className="min-w-0 flex-1"
+                    onClick={onToggle}
+                    type="button"
+                >
                     <div className="flex items-center gap-2">
                         <span
                             className={`truncate font-medium ${isSelected ? "text-default" : "text-subtle group-hover:text-default"}`}
@@ -531,7 +537,7 @@ function SortableCatalogItem({
                             {catalog.type}
                         </span>
                     </div>
-                </div>
+                </button>
 
                 {/* Selection indicator circle */}
                 <div
@@ -2203,7 +2209,8 @@ export default function AddonDetailPage() {
                                                         setIsEditModalOpen(true);
                                                     }}
                                                 >
-                                                    <div
+                                                    <button
+                                                        aria-label="Change addon logo"
                                                         className="cursor-pointer transition-transform hover:scale-105"
                                                         onClick={() => {
                                                             setEditForm({
@@ -2214,6 +2221,7 @@ export default function AddonDetailPage() {
                                                             });
                                                             setIsEditModalOpen(true);
                                                         }}
+                                                        type="button"
                                                     >
                                                         <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded-2xl border-2 border-default bg-surface shadow-lg">
                                                             {addon.logo && !logoError ? (
@@ -2231,7 +2239,7 @@ export default function AddonDetailPage() {
                                                                 <PuzzlePieceIcon className="h-12 w-12 text-primary" />
                                                             )}
                                                         </div>
-                                                    </div>
+                                                    </button>
                                                 </TVWrap>
                                             </motion.div>
 
@@ -3014,6 +3022,7 @@ export default function AddonDetailPage() {
                                                     <div
                                                         className="hover-reveal flex items-center gap-2 transition-opacity"
                                                         onClick={(e) => e.preventDefault()}
+                                                        role="none"
                                                     >
                                                         <TVWrap isTV={isTV} onEnter={syncGroupNow}>
                                                             <Button

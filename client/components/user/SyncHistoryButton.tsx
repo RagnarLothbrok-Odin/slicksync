@@ -208,6 +208,7 @@ export function SyncHistoryPopup({
             onKeyDown={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
+            role="none"
         >
             <HistoryPopup
                 anchor={anchor}
@@ -259,6 +260,7 @@ export function SyncHistoryButton({
             onKeyDown={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
+            role="none"
         >
             <ActionPill
                 icon={ClockIcon}

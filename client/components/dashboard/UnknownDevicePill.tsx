@@ -111,6 +111,7 @@ export function UnknownDevicePill({ device }: { device: UnknownDevice }) {
             className="inline-flex min-w-0 max-w-full"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
+            role="none"
         >
             <ActionPill icon={QuestionGlyph} onClick={toggle} open={open} ref={button} tone="warn">
                 Who is this?

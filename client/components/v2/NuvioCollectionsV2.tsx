@@ -470,25 +470,13 @@ function CollectionBox({
         <section aria-label={collection.title || "Collection"} className="arrange-section">
             <div
                 className={`flex items-center gap-2.5 min-w-0${nameTap ? "cursor-pointer" : ""}`}
-                onClick={
-                    nameTap
-                        ? (e) => {
-                              if (
-                                  (e.target as HTMLElement).closest(
-                                      "a, button, input, select, textarea, [role=menu]"
-                                  )
-                              ) {
-                                  return;
-                              }
-                              setFolded((v) => !v);
-                          }
-                        : undefined
-                }
+                data-action-area={nameTap ? "" : undefined}
             >
                 <button
                     aria-expanded={!folded}
                     aria-label={folded ? "Unfold this collection" : "Fold this collection"}
                     className="arrange-icon"
+                    data-extended-action=""
                     onClick={() => setFolded((v) => !v)}
                     type="button"
                 >

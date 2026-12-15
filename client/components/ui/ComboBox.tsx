@@ -68,7 +68,7 @@ export function ComboBox({
     return (
         <div
             className="relative"
-            onBlur={
+            onBlurCapture={
                 isTV
                     ? (e) => {
                           if (!containerRef.current?.contains(e.relatedTarget as Node | null)) {

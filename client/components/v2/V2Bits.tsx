@@ -348,6 +348,11 @@ function Panel({
                 e.preventDefault();
                 e.stopPropagation();
             }}
+            onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.stopPropagation();
+                }
+            }}
             onMouseDown={stop}
             onPointerDown={stop}
             onTouchMove={stop}
@@ -678,14 +683,7 @@ function ItemInner(p: V2ItemProps & { sort?: ReturnType<typeof useSortable> }) {
             : undefined;
 
     const menuButton = selecting ? (
-        <span
-            className="shrink-0"
-            onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onToggle?.(e);
-            }}
-        >
+        <span className="shrink-0">
             <SelectionCheckbox checked={!!selected} onChange={onToggle} pickId={p.pickId} />
         </span>
     ) : hasMenu ? (
@@ -866,6 +864,7 @@ export function V2NameField({
                 e.stopPropagation();
             }}
             onPointerDown={stop}
+            role="none"
         >
             <input
                 aria-label={label}

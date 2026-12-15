@@ -2264,7 +2264,7 @@ function AddonCard({
         </>
     );
     const selectBox = (
-        <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
+        <div className="shrink-0">
             <SelectionCheckbox checked={isSelected} onChange={onToggleSelect} pickId={addon.id} />
         </div>
     );
@@ -2537,7 +2537,7 @@ function AddonCard({
                 sat inline at the row's right edge instead of moving at all
                 (confirmed live: same line as the version tag, not under it). */}
                         <span aria-hidden="true" className="h-0 basis-full" />
-                        <span className="ml-auto shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <span className="ml-auto shrink-0">
                             <SelectionCheckbox
                                 checked={isSelected}
                                 onChange={onToggleSelect}

@@ -1318,23 +1318,17 @@ export function NotificationsDropdown({
                     onDismiss={() => dismissMany(ids)}
                 >
                     <div
-                        aria-expanded={open}
                         className={`cursor-pointer rounded-[14px] p-4 transition-colors duration-500 hover:bg-surface-hover ${fold.read ? "notif-read" : "notif-lit"}${open ? "bell-fold-open" : ""}`}
+                        data-action-area=""
                         data-mh-item=""
-                        onClick={() => toggleFold(fold.id)}
-                        onKeyDown={(e) => {
-                            if (
-                                (e.key === "Enter" || e.key === " ") &&
-                                e.target === e.currentTarget
-                            ) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                toggleFold(fold.id);
-                            }
-                        }}
-                        role="button"
-                        tabIndex={0}
                     >
+                        <button
+                            aria-expanded={open}
+                            aria-label={fold.title}
+                            className="area-action"
+                            onClick={() => toggleFold(fold.id)}
+                            type="button"
+                        />
                         <div className="flex items-start gap-3">
                             <span
                                 aria-hidden="true"
@@ -1450,13 +1444,16 @@ export function NotificationsDropdown({
                 {isOpen && (
                     <>
                         {/* Backdrop */}
-                        <div
+                        <button
+                            aria-label="Close popup"
                             className={
                                 v2
                                     ? "fixed inset-0 z-[55] max-sm:bg-black/50"
                                     : "fixed inset-0 z-40"
                             }
                             onClick={() => setIsOpen(false)}
+                            tabIndex={-1}
+                            type="button"
                         />
 
                         {/* Dropdown */}

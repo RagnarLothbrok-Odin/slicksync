@@ -507,6 +507,7 @@ export function SyncBadge({
                     e.stopPropagation();
                     e.preventDefault();
                 }}
+                role="none"
             >
                 {content}
             </span>

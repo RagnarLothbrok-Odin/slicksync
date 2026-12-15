@@ -225,13 +225,18 @@ export function KeyboardNav() {
                 </div>
             )}
             {sheet && (
-                <div className="shortcut-wrap" onClick={() => setSheet(false)}>
+                <div className="shortcut-wrap">
+                    <button
+                        aria-label="Close keyboard shortcuts"
+                        className="absolute inset-0"
+                        onClick={() => setSheet(false)}
+                        type="button"
+                    />
                     <div
                         aria-label="Keyboard shortcuts"
-                        className="popup-panel shortcut-sheet"
+                        className="popup-panel shortcut-sheet relative"
                         data-mh-off=""
                         data-shortcuts=""
-                        onClick={(e) => e.stopPropagation()}
                         role="dialog"
                     >
                         <p className="mb-2.5 font-bold font-display text-[17px] text-default">
@@ -350,7 +355,13 @@ export function AllSetMoment() {
         return null;
     }
     return createPortal(
-        <div className="all-set" onClick={() => setShow(false)} role="status">
+        <div className="all-set" role="status">
+            <button
+                aria-label="Dismiss confirmation"
+                className="absolute inset-0 z-10"
+                onClick={() => setShow(false)}
+                type="button"
+            />
             <div className="popup-panel all-set-card">
                 <span className="all-set-badge">
                     <svg

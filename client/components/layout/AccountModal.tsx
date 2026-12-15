@@ -867,7 +867,6 @@ export function AccountModal({
                             aria-label={getTitle()}
                             aria-modal="true"
                             className="pointer-events-auto w-full overflow-hidden rounded-2xl shadow-2xl outline-none"
-                            onClick={(e) => e.stopPropagation()}
                             ref={dialogRef}
                             role="dialog"
                             style={{

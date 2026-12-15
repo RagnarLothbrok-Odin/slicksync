@@ -2959,9 +2959,11 @@ export default function UserDetailPage() {
                                                     ref={avatarRef}
                                                     transition={{ stiffness: 200, type: "spring" }}
                                                 >
-                                                    <div
+                                                    <button
+                                                        aria-label="Change avatar"
                                                         className="group relative cursor-pointer transition-transform hover:scale-105"
                                                         onClick={() => setShowAvatarPicker(true)}
+                                                        type="button"
                                                     >
                                                         <UserAvatar
                                                             avatarClassName="rounded-xl md:rounded-2xl"
@@ -2981,7 +2983,7 @@ export default function UserDetailPage() {
                                                         <div className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/0 transition-colors group-hover:bg-black/30 md:rounded-2xl">
                                                             <PencilIcon className="h-4 w-4 text-white opacity-0 transition-opacity group-hover:opacity-100 md:h-6 md:w-6" />
                                                         </div>
-                                                    </div>
+                                                    </button>
                                                     <AvatarPickerModal
                                                         currentAvatarUrl={user.avatarUrl}
                                                         currentColorIndex={user.colorIndex || 0}

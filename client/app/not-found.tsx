@@ -123,15 +123,13 @@ export default function NotFound() {
                         {pathname}
                     </p>
                 )}
-                <div
-                    className="mt-5 flex flex-wrap items-center justify-center gap-2"
-                    onKeyDown={onKeyDown}
-                >
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                     <a
                         className={`rounded-lg px-4 py-2 text-sm font-medium${isTV ? "outline-none" : ""}`}
                         href={person ? "/user" : "/"}
                         onBlur={() => setFocused(null)}
                         onFocus={() => setFocused("home")}
+                        onKeyDown={onKeyDown}
                         ref={homeRef}
                         style={{
                             background: "var(--color-primary-solid)",
@@ -146,6 +144,7 @@ export default function NotFound() {
                         onBlur={() => setFocused(null)}
                         onClick={goBack}
                         onFocus={() => setFocused("back")}
+                        onKeyDown={onKeyDown}
                         ref={backRef}
                         style={{
                             background: "var(--color-surface-hover)",

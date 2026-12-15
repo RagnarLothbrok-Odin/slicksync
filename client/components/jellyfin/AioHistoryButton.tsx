@@ -235,6 +235,7 @@ export function AioHistoryPill({ userId, name }: { userId: string; name: string 
             onKeyDown={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
+            role="none"
         >
             <ActionPill
                 icon={ClockIcon}

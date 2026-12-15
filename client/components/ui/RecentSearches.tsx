@@ -300,6 +300,7 @@ export function RecentSearches({
                 }, 0);
             }}
             ref={panelRef}
+            role="none"
             style={{
                 left: place?.left ?? -9999,
                 top: place?.top ?? -9999,

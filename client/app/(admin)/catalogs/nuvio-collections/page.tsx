@@ -2627,23 +2627,8 @@ export default function NuvioCollectionsPage() {
                                                     <Card key={collection.id} padding="md">
                                                         <div
                                                             className={`flex items-center gap-2${nameTap ? "cursor-pointer" : ""}`}
-                                                            onClick={
-                                                                nameTap
-                                                                    ? (e) => {
-                                                                          if (
-                                                                              (
-                                                                                  e.target as HTMLElement
-                                                                              ).closest(
-                                                                                  "a, button, input, select, textarea, [role=menu]"
-                                                                              )
-                                                                          ) {
-                                                                              return;
-                                                                          }
-                                                                          toggleExpanded(
-                                                                              collection.id
-                                                                          );
-                                                                      }
-                                                                    : undefined
+                                                            data-action-area={
+                                                                nameTap ? "" : undefined
                                                             }
                                                         >
                                                             <TV
@@ -2652,7 +2637,9 @@ export default function NuvioCollectionsPage() {
                                                                 }
                                                             >
                                                                 <button
+                                                                    aria-label="Toggle collection"
                                                                     className="p-1 text-subtle hover:text-default"
+                                                                    data-extended-action=""
                                                                     onClick={() =>
                                                                         toggleExpanded(
                                                                             collection.id
@@ -2762,22 +2749,9 @@ export default function NuvioCollectionsPage() {
                                                                         >
                                                                             <div
                                                                                 className={`flex items-center gap-2${nameTap ? "cursor-pointer" : ""}`}
-                                                                                onClick={
+                                                                                data-action-area={
                                                                                     nameTap
-                                                                                        ? (e) => {
-                                                                                              if (
-                                                                                                  (
-                                                                                                      e.target as HTMLElement
-                                                                                                  ).closest(
-                                                                                                      "a, button, input, select, textarea, [role=menu]"
-                                                                                                  )
-                                                                                              ) {
-                                                                                                  return;
-                                                                                              }
-                                                                                              toggleExpanded(
-                                                                                                  folder.id
-                                                                                              );
-                                                                                          }
+                                                                                        ? ""
                                                                                         : undefined
                                                                                 }
                                                                             >
@@ -2789,7 +2763,9 @@ export default function NuvioCollectionsPage() {
                                                                                     }
                                                                                 >
                                                                                     <button
+                                                                                        aria-label="Toggle folder"
                                                                                         className="p-1 text-subtle hover:text-default"
+                                                                                        data-extended-action=""
                                                                                         onClick={() =>
                                                                                             toggleExpanded(
                                                                                                 folder.id

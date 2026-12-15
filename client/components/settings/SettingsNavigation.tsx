@@ -530,7 +530,13 @@ function SectionDropdown({
                 typeof document !== "undefined" &&
                 createPortal(
                     <>
-                        <div className="fixed inset-0 z-[9998]" onClick={close} />
+                        <button
+                            aria-label="Close popup"
+                            className="fixed inset-0 z-[9998]"
+                            onClick={close}
+                            tabIndex={-1}
+                            type="button"
+                        />
                         <div
                             aria-label="Settings sections"
                             className="popup-panel fixed z-[9999] grid grid-cols-2 gap-2 rounded-2xl p-2"

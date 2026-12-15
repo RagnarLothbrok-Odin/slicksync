@@ -279,16 +279,6 @@ export function HouseholdCard({
         setSelected(id);
         setPlacement(placeUnder(circle, profiles?.find((p) => p.id === id)?.ownRows ? 270 : 200));
     };
-    // A press anywhere on a tile but its Limits pill. Presses inside the Limits
-    // box (a portal, whose events still come up through the tile) are its own.
-    const onTileClick = (e: React.MouseEvent<HTMLElement>, id: string) => {
-        const target = e.target as HTMLElement;
-        if (!e.currentTarget.contains(target) || target.closest("[data-tile-limits]")) {
-            return;
-        }
-        openMenu(id, e.currentTarget);
-    };
-
     const perform = async (
         action: () => Promise<{ profiles: HouseholdProfile[] }>,
         message: string,
@@ -595,14 +585,21 @@ export function HouseholdCard({
                                         ? "bg-surface-hover ring-1 ring-primary/50"
                                         : "hover:bg-surface-hover"
                                 }`}
+                                data-action-area=""
                                 data-household-main
                                 data-household-tile
-                                onClick={(e) => onTileClick(e, MAIN_ID)}
                             >
                                 <button
                                     aria-expanded={selected === MAIN_ID}
                                     aria-haspopup="menu"
                                     className="flex min-w-0 max-w-full flex-col items-center gap-2 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                    data-extended-action=""
+                                    onClick={(event) => {
+                                        const tile = event.currentTarget.parentElement;
+                                        if (tile) {
+                                            openMenu(MAIN_ID, tile);
+                                        }
+                                    }}
                                     type="button"
                                 >
                                     <span
@@ -673,13 +670,20 @@ export function HouseholdCard({
                                             ? "bg-surface-hover ring-1 ring-primary/50"
                                             : "hover:bg-surface-hover"
                                     }`}
+                                    data-action-area=""
                                     data-household-tile
-                                    onClick={(e) => onTileClick(e, p.id)}
                                 >
                                     <button
                                         aria-expanded={isSelected}
                                         aria-haspopup="menu"
                                         className="flex min-w-0 max-w-full flex-col items-center gap-2 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                        data-extended-action=""
+                                        onClick={(event) => {
+                                            const tile = event.currentTarget.parentElement;
+                                            if (tile) {
+                                                openMenu(p.id, tile);
+                                            }
+                                        }}
                                         type="button"
                                     >
                                         <span

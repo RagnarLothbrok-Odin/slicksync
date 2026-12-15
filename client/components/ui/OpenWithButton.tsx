@@ -126,7 +126,13 @@ function TVPlayOnDevice({
                 typeof document !== "undefined" &&
                 createPortal(
                     <>
-                        <div className="fixed inset-0 z-[9998]" onClick={close} />
+                        <button
+                            aria-label="Close popup"
+                            className="fixed inset-0 z-[9998]"
+                            onClick={close}
+                            tabIndex={-1}
+                            type="button"
+                        />
                         <div
                             aria-label="Play on a device"
                             className="popup-panel fixed z-[9999] rounded-2xl p-1.5"

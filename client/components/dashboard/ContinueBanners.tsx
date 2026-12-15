@@ -590,7 +590,7 @@ function Frame({
             className={`cwb tap-card relative min-w-0 cursor-pointer select-none overflow-hidden ${className}`}
             data-continue-card={item.showId}
             draggable={false}
-            onDragStart={(e) => e.preventDefault()}
+            onDragStartCapture={(e) => e.preventDefault()}
             style={{ border: "1px solid var(--color-surface-border)", ...style }}
         >
             {children}

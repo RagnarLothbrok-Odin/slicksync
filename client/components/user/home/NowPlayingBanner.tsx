@@ -208,31 +208,20 @@ export function NowPlayingBanner({
         <section
             aria-label="Now Playing"
             className={`relative flex flex-col overflow-hidden rounded-[20px] ${canOpen ? "cursor-pointer" : ""}${flush || under || progressUnder ? "" : "mb-8"}${compact ? "min-h-[176px]" : "min-h-[230px] sm:min-h-[300px] min-[2000px]:min-h-[340px]"}`}
-            onClick={
-                canOpen
-                    ? (e) => {
-                          if (!(e.target as HTMLElement).closest("a,button")) {
-                              setDetailsOpen(true);
-                          }
-                      }
-                    : undefined
-            }
-            onKeyDown={
-                canOpen
-                    ? (e) => {
-                          if (e.key === "Enter") {
-                              setDetailsOpen(true);
-                          }
-                      }
-                    : undefined
-            }
-            role={canOpen ? "button" : undefined}
+            data-action-area=""
             style={{
                 background: "var(--color-surface)",
                 border: "1px solid var(--color-surface-border)",
             }}
-            tabIndex={canOpen ? 0 : undefined}
         >
+            {canOpen && (
+                <button
+                    aria-label={`Open ${row.item.name}`}
+                    className="area-action"
+                    onClick={() => setDetailsOpen(true)}
+                    type="button"
+                />
+            )}
             {art && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
@@ -333,18 +322,15 @@ export function NowPlayingBanner({
         <div className={`min-w-0 ${flush ? "" : "mb-8"}`}>
             {banner}
             {/* Part of the banner: a tap here opens the details too. */}
-            <div
-                className={canOpen ? "cursor-pointer" : undefined}
-                onClick={
-                    canOpen
-                        ? (e) => {
-                              if (!(e.target as HTMLElement).closest("a,button")) {
-                                  setDetailsOpen(true);
-                              }
-                          }
-                        : undefined
-                }
-            >
+            <div className={canOpen ? "cursor-pointer" : undefined} data-action-area="">
+                {canOpen && (
+                    <button
+                        aria-label={`Open ${row.item.name}`}
+                        className="area-action"
+                        onClick={() => setDetailsOpen(true)}
+                        type="button"
+                    />
+                )}
                 {progressUnder && progressBlock(false)}
                 {under && whoLine}
             </div>

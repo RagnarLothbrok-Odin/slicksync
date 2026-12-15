@@ -371,7 +371,6 @@ export function JfCollectionTile({
     const coverSrc = c.coverTitleId
         ? posterUrl({ id: c.coverTitleId, poster: c.cover }, rpdbEnabled)
         : cachedImageUrl(c.cover, 342);
-    const stop = (e: React.SyntheticEvent) => e.stopPropagation();
     const items: { label: string; icon: ReactNode; onClick: () => void; danger?: boolean }[] = [
         {
             icon: c.hidden ? <EyeIcon className="h-4 w-4" /> : <EyeSlashIcon className="h-4 w-4" />,
@@ -387,26 +386,24 @@ export function JfCollectionTile({
     ];
     return (
         <div
+            className={`v2-box cursor-pointer p-3 transition-colors hover:border-[var(--color-primary)] active:cursor-grabbing ${isDragging ? "shadow-lg ring-2 ring-primary" : ""}`}
+            data-action-area=""
             ref={setNodeRef}
             style={{
                 transform: CSS.Translate.toString(transform),
                 transition: isDragging ? "none" : transition,
                 zIndex: isDragging ? 10 : undefined,
             }}
-            {...attributes}
-            {...listeners}
-            aria-label={`Open ${c.name}`}
-            className={`v2-box cursor-pointer p-3 transition-colors hover:border-[var(--color-primary)] active:cursor-grabbing ${isDragging ? "shadow-lg ring-2 ring-primary" : ""}`}
-            onClick={onOpen}
-            onKeyDown={(e) => {
-                if (e.key === "Enter" && e.target === e.currentTarget) {
-                    onOpen();
-                }
-            }}
-            role="button"
-            tabIndex={0}
             title="Open, or drag to reorder"
         >
+            <button
+                className="area-action"
+                type="button"
+                {...attributes}
+                {...listeners}
+                aria-label={`Open ${c.name}`}
+                onClick={onOpen}
+            />
             <div className="relative h-[110px] overflow-hidden rounded-lg bg-[var(--color-surface-hover)]">
                 {coverSrc ? (
                     // eslint-disable-next-line @next/next/no-img-element
@@ -433,7 +430,7 @@ export function JfCollectionTile({
                         {c.hidden ? " · hidden" : ""}
                     </span>
                 </div>
-                <span onClick={stop} onKeyDown={stop} onPointerDown={stop}>
+                <span>
                     <V2MoreMenu items={items} label={`${c.name} options`} />
                 </span>
             </div>

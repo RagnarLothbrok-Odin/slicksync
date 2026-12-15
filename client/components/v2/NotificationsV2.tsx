@@ -166,21 +166,15 @@ export function NotificationsPanelV2({
             other menus; the one you are on lights with the menu highlight. */}
                     <div
                         className={`flex items-start gap-3 rounded-[14px] px-4 py-3 transition-colors duration-500 ${canOpen(n) ? "cursor-pointer" : ""} ${n.read ? "notif-read" : "notif-lit"}`}
+                        data-action-area=""
                         data-mh-item=""
-                        onClick={() => onOpen(n)}
-                        onKeyDown={
-                            tv
-                                ? (e) => {
-                                      if (e.key === "Enter" && e.target === e.currentTarget) {
-                                          e.preventDefault();
-                                          e.stopPropagation();
-                                          onOpen(n);
-                                      }
-                                  }
-                                : undefined
-                        }
-                        tabIndex={tv ? 0 : undefined}
                     >
+                        <button
+                            aria-label={n.title}
+                            className="area-action"
+                            onClick={() => onOpen(n)}
+                            type="button"
+                        />
                         {n.poster ? (
                             <div className="h-[52px] w-9 shrink-0 overflow-hidden rounded-lg border border-default">
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -293,23 +287,17 @@ export function NotificationsPanelV2({
                     onDismiss={() => onDismissMany?.(ids)}
                 >
                     <div
-                        aria-expanded={open}
                         className={`flex cursor-pointer items-start gap-3 rounded-[14px] px-4 py-3 transition-colors duration-500 ${f.read ? "notif-read" : "notif-lit"}${open ? "bell-fold-open" : ""}`}
+                        data-action-area=""
                         data-mh-item=""
-                        onClick={() => onToggleFold?.(f.id)}
-                        onKeyDown={(e) => {
-                            if (
-                                (e.key === "Enter" || e.key === " ") &&
-                                e.target === e.currentTarget
-                            ) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                onToggleFold?.(f.id);
-                            }
-                        }}
-                        role="button"
-                        tabIndex={0}
                     >
+                        <button
+                            aria-expanded={open}
+                            aria-label={f.title}
+                            className="area-action"
+                            onClick={() => onToggleFold?.(f.id)}
+                            type="button"
+                        />
                         {f.poster ? (
                             <div className="h-[52px] w-9 shrink-0 overflow-hidden rounded-lg border border-default">
                                 {/* eslint-disable-next-line @next/next/no-img-element */}

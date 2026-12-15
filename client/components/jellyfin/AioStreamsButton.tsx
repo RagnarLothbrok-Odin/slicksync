@@ -153,7 +153,13 @@ export function AioStreamsButton({ userId, name }: { userId: string; name: strin
                 typeof document !== "undefined" &&
                 createPortal(
                     <>
-                        <div className="fixed inset-0 z-[9998]" onClick={close} />
+                        <button
+                            aria-label="Close popup"
+                            className="fixed inset-0 z-[9998]"
+                            onClick={close}
+                            tabIndex={-1}
+                            type="button"
+                        />
                         <div
                             aria-label={`AIOStreams for ${name}`}
                             className="fixed z-[9999] space-y-3 rounded-2xl border border-default p-4 shadow-2xl"

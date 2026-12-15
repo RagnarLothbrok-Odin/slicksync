@@ -419,16 +419,15 @@ export default function ChangelogPage() {
                                             {/* Release Header */}
                                             <div
                                                 className="flex w-full cursor-pointer items-center justify-between px-6 py-4 transition-colors hover:bg-surface-hover"
-                                                onClick={() => toggleVersion(release.version)}
-                                                onKeyDown={(e) => {
-                                                    if (e.key === "Enter" || e.key === " ") {
-                                                        e.preventDefault();
-                                                        toggleVersion(release.version);
-                                                    }
-                                                }}
-                                                role="button"
-                                                tabIndex={0}
+                                                data-action-area=""
                                             >
+                                                <button
+                                                    aria-expanded={isExpanded}
+                                                    aria-label={`Release ${release.version}`}
+                                                    className="area-action"
+                                                    onClick={() => toggleVersion(release.version)}
+                                                    type="button"
+                                                />
                                                 <div className="flex items-center gap-4">
                                                     <TagIcon className="h-5 w-5 shrink-0 text-default" />
                                                     <div className="flex flex-col items-start gap-1 text-left">

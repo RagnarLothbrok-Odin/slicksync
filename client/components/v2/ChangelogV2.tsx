@@ -74,18 +74,16 @@ function ReleaseBox({
             style={current ? { borderColor: "var(--color-primary)" } : undefined}
         >
             <div
-                aria-expanded={open}
                 className="flex cursor-pointer flex-wrap items-center gap-x-2.5 gap-y-1 px-[18px] py-3.5"
-                onClick={onToggle}
-                onKeyDown={(e) => {
-                    if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
-                        e.preventDefault();
-                        onToggle();
-                    }
-                }}
-                role="button"
-                tabIndex={0}
+                data-action-area=""
             >
+                <button
+                    aria-expanded={open}
+                    aria-label={`Release ${release.version}`}
+                    className="area-action"
+                    onClick={onToggle}
+                    type="button"
+                />
                 <a
                     className="font-bold text-[17px] transition-colors hover:text-primary"
                     href={release.htmlUrl}

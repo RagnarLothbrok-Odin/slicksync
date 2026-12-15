@@ -57,18 +57,19 @@ export function ProfileOwnerPill({
     const title = `${line}. Opens ${owner.username}`;
     if (insideLink) {
         return (
-            <span
+            <button
+                aria-label={title}
                 className="inline-flex min-w-0 max-w-full cursor-pointer rounded-full"
                 onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     router.push(`/users/${owner.id}`);
                 }}
-                role="link"
                 title={title}
+                type="button"
             >
                 {pill}
-            </span>
+            </button>
         );
     }
     return (

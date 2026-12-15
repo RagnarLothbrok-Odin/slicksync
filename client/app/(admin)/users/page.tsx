@@ -1786,7 +1786,13 @@ export default function UsersPage() {
                                                                             className="w-8"
                                                                         />
                                                                         <th className="w-12 px-4 py-4 text-left">
-                                                                            <div
+                                                                            <button
+                                                                                aria-label="Select all"
+                                                                                aria-pressed={
+                                                                                    hasSelection &&
+                                                                                    selectedIds.size ===
+                                                                                        filteredUsers.length
+                                                                                }
                                                                                 className={`flex h-5 w-5 cursor-pointer items-center justify-center rounded border-2 transition-all ${
                                                                                     hasSelection &&
                                                                                     selectedIds.size ===
@@ -1801,13 +1807,14 @@ export default function UsersPage() {
                                                                                         ? deselectAll()
                                                                                         : selectAll()
                                                                                 }
+                                                                                type="button"
                                                                             >
                                                                                 {hasSelection &&
                                                                                     selectedIds.size ===
                                                                                         filteredUsers.length && (
                                                                                         <CheckIcon className="h-3 w-3 text-white" />
                                                                                     )}
-                                                                            </div>
+                                                                            </button>
                                                                         </th>
                                                                         <th className="px-6 py-4 text-left font-medium text-muted text-sm">
                                                                             User

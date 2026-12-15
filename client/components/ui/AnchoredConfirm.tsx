@@ -120,7 +120,7 @@ function Question({
         </button>
     );
     const body = (
-        <div onClick={(e) => e.stopPropagation()}>
+        <div onClick={(e) => e.stopPropagation()} role="none">
             <div className="flex items-start gap-2.5">
                 <span
                     aria-hidden="true"

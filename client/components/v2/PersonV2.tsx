@@ -30,19 +30,15 @@ export function PillTool({
 }) {
     const ref = useRef<HTMLDivElement>(null);
     return (
-        <div
-            className="cursor-pointer"
-            onClick={(e) => {
-                const box = ref.current;
-                const t = e.target as HTMLElement;
-                // Popups render in a portal: only clicks that landed on the tile itself count.
-                if (!box?.contains(t) || t.closest('button,a,input,select,[role="dialog"]')) {
-                    return;
+        <div className="cursor-pointer" data-action-area="" ref={ref}>
+            <button
+                aria-label={title}
+                className="area-action"
+                onClick={() =>
+                    ref.current?.querySelector<HTMLButtonElement>(".v2-tool button")?.click()
                 }
-                box.querySelector<HTMLButtonElement>("button")?.click();
-            }}
-            ref={ref}
-        >
+                type="button"
+            />
             <V2ToolTile
                 icon={icon}
                 line={line}

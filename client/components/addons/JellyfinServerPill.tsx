@@ -119,6 +119,7 @@ export function JellyfinServerPill({
             onContextMenu={keep}
             onMouseDown={keep}
             onPointerDown={keep}
+            role="none"
         >
             <button
                 aria-expanded={open}
@@ -140,9 +141,6 @@ export function JellyfinServerPill({
                 createPortal(
                     <div
                         className="rounded-xl border border-default bg-surface p-3 text-left text-default text-xs leading-relaxed shadow-lg"
-                        onClick={keep}
-                        onMouseDown={keep}
-                        onPointerDown={keep}
                         ref={popupRef}
                         role="dialog"
                         style={{

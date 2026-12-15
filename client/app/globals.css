@@ -5531,3 +5531,32 @@ html[data-motion="reduced"] [data-topbar-pinned] {
     transform: none;
   }
 }
+
+/* A card's primary action covers the empty space around its content.
+   Links, inputs and independent controls stay above that target. */
+:where([data-action-area]) {
+  position: relative;
+  isolation: isolate;
+}
+[data-action-area] > .area-action,
+[data-action-area] [data-extended-action]::after {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  cursor: pointer;
+  content: "";
+  border-radius: inherit;
+}
+:where([data-action-area])
+  :where(
+    button,
+    a,
+    input,
+    select,
+    textarea,
+    [data-tile-limits],
+    [data-row-actions]
+  ):not(:where(.area-action, [data-extended-action])) {
+  position: relative;
+  z-index: 2;
+}

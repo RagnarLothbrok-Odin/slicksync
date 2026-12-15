@@ -252,10 +252,7 @@ function LibraryCardItem({
           poster (not inside it) so on a TV it is its own remote stop. */}
             {menu.length > 0 && (
                 <div className="pointer-events-none absolute inset-x-0 top-0 aspect-[2/3]">
-                    <span
-                        className="[&_button]:!p-1.5 [&_button]:!rounded-full [&_button]:!bg-black/65 [&_button]:!border-transparent [&_button]:!text-white pointer-events-auto absolute right-2 bottom-2"
-                        onClick={(e) => e.stopPropagation()}
-                    >
+                    <span className="[&_button]:!p-1.5 [&_button]:!rounded-full [&_button]:!bg-black/65 [&_button]:!border-transparent [&_button]:!text-white pointer-events-auto absolute right-2 bottom-2">
                         <V2MoreMenu
                             focusKey={menuKey}
                             items={menu}

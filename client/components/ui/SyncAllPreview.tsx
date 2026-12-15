@@ -139,7 +139,7 @@ export function SyncAllPreview({
             onClose={onClose}
             width={360}
         >
-            <div onClick={(e) => e.stopPropagation()}>
+            <div onClick={(e) => e.stopPropagation()} role="none">
                 <div className="pop-row">
                     <b className="text-default">
                         {all ? "Everyone is already in sync" : "What Sync All will change"}
