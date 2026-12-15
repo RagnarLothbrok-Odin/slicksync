@@ -28,7 +28,7 @@ export function useTitleEdit({
     /** False while the page is still loading. */
     canEdit: boolean;
     /** Only the fields that changed. Return false to keep the fields open (the save failed). */
-    onSave: (patch: TitlePatch) => Promise<boolean | void> | boolean | void;
+    onSave: (patch: TitlePatch) => Promise<boolean>;
     descriptionHint?: string;
     label?: string;
 }): { title: ReactNode; description: ReactNode; editing: boolean } {

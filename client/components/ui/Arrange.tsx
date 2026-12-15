@@ -318,13 +318,16 @@ export function StretchHandle({
     const lim = STRETCH[kind];
     // What a pointer at `wanted` px wide gives: the size to keep, the outline to draw and its label.
     const measure = (wanted: number) => {
-        const h = host()!,
-            c = firstCard()!;
+        const h = host();
+        const c = firstCard();
+        if (!(h && c)) {
+            return null;
+        }
         const phone = window.innerWidth < PHONE;
         const cs = getComputedStyle(h);
         const gap = Number.parseFloat(cs.columnGap) || 12;
         const width = h.clientWidth;
-        const fit = (n: number) => (width - gap * (n - 1)) / n;
+        const fit = (columns: number) => (width - gap * (columns - 1)) / columns;
         if (phone || kind !== "row") {
             const most = phone
                 ? lim.phone[1]
@@ -370,6 +373,9 @@ export function StretchHandle({
         btn.setPointerCapture(e.pointerId);
         const move = (ev: PointerEvent) => {
             const m = measure(ev.clientX - left);
+            if (!m) {
+                return;
+            }
             pending.current = () => arrange.setCardSizing(id, m.keep);
             setDrag({ h: m.h, room, text: m.text, w: m.w, x0, y0 });
         };
@@ -402,7 +408,10 @@ export function StretchHandle({
             return;
         }
         const bigger = e.key === "ArrowRight";
-        const h = host()!;
+        const h = host();
+        if (!h) {
+            return;
+        }
         const gap = Number.parseFloat(getComputedStyle(h).columnGap) || 12;
         const now = Math.max(1, Math.round((h.clientWidth + gap) / (c.offsetWidth + gap)));
         const wanted =
@@ -410,7 +419,10 @@ export function StretchHandle({
                 ? c.offsetWidth + (bigger ? 40 : -40)
                 : (h.clientWidth - gap * (now + (bigger ? -2 : 0))) /
                   Math.max(1, now + (bigger ? -1 : 1));
-        arrange.setCardSizing(id, measure(wanted).keep);
+        const m = measure(wanted);
+        if (m) {
+            arrange.setCardSizing(id, m.keep);
+        }
     };
 
     const at = drag ? { x: drag.x0 + drag.w, y: drag.y0 + drag.h } : spot;

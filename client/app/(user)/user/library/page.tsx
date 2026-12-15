@@ -432,7 +432,9 @@ function LibraryListItem({
                     (isTV ? (
                         <TVFocusable
                             onEnterPress={() => {
-                                window.location.href = stremioLink!;
+                                if (stremioLink) {
+                                    window.location.href = stremioLink;
+                                }
                             }}
                         >
                             {open}

@@ -9,11 +9,11 @@
 
 /** The shape of what is pressed, so a test can stand in for a page element. */
 export interface SaveTargetLike {
-    click(): void;
+    click: () => void;
     disabled?: boolean;
-    getAttribute(name: string): string | null;
-    getClientRects?(): ArrayLike<unknown>;
-    requestSubmit?(): void;
+    getAttribute: (name: string) => string | null;
+    getClientRects?: () => ArrayLike<unknown>;
+    requestSubmit?: () => void;
     tagName: string;
 }
 
@@ -43,7 +43,9 @@ export function isSaveKey(e: {
  * Returns whether anything was pressed.
  */
 export function pressSave(marked: SaveTargetLike[]): boolean {
-    const shown = marked.filter((el) => !el.getClientRects || el.getClientRects().length > 0);
+    const shown = marked.filter(
+        (element) => !element.getClientRects || element.getClientRects().length > 0
+    );
     if (shown.length !== 1) {
         return false;
     }

@@ -171,7 +171,10 @@ const TOAST_OPTIONS: DefaultToastOptions = {
 
 // Every pop-up's timer is paused together (react-hot-toast keeps one pause for them all). The pointer over them
 // already does it; a finger held on one does it through these.
-const pauser = { end: () => {}, start: () => {} };
+const pauser: { end: () => void; start: () => void } = {
+    end: () => undefined,
+    start: () => undefined,
+};
 
 /** Hands the pause to the cards below, which do not own the Toaster's own hooks. */
 function PauseBridge() {
@@ -445,7 +448,17 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             position="bottom-right"
             toastOptions={TOAST_OPTIONS}
         >
-            {(t) => (t.type === "custom" ? <>{resolveValue(t.message, t)}</> : <ToastCard t={t} />)}
+            {(t) => {
+                if (t.type !== "custom") {
+                    return <ToastCard t={t} />;
+                }
+                const content = resolveValue(t.message, t);
+                return typeof content === "string" ? (
+                    <span>{content}</span>
+                ) : (
+                    (content ?? <span hidden />)
+                );
+            }}
         </Toaster>
     );
 

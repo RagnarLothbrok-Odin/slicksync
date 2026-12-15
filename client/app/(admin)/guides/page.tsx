@@ -35,7 +35,6 @@ import { useLayoutMode } from "@/lib/layout-mode";
 export default function GuidesPage() {
     const { layoutMode } = useLayoutMode();
     const [query, setQuery] = useState("");
-    const [category, setCategory] = useState<string | null>(null);
 
     // With a query we show a flat ranked list (relevance beats category
     // grouping when you've actually asked for something specific); without

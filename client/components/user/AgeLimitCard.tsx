@@ -68,8 +68,8 @@ export function AgeLimitCard({
                     ? api.setGroupAgeLimit(userId, value, blockUnrated)
                     : api.setAgeLimit(userId, value, blockUnrated))
             );
-        } catch (e: any) {
-            toast.error(e?.message || "Could not set the age limit");
+        } catch (e) {
+            toast.error(readErrorMessage(e, "Could not set the age limit"));
         } finally {
             setSaving(false);
         }

@@ -63,7 +63,7 @@ export function CopyHistoryTool({ userId, icon }: { userId: string; icon: ReactN
             .catch(() => setSides([]));
         api.getKeepInStep(userId)
             .then((k) => setInStep(k.enabled))
-            .catch(() => {});
+            .catch(() => undefined);
     }, [userId]);
     if (!sides || sides.length === 0) {
         return null;

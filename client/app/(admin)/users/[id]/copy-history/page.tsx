@@ -31,7 +31,7 @@ export default function PersonWatchSyncPage() {
                     setPerson(u);
                 }
             })
-            .catch(() => {});
+            .catch(() => undefined);
         return () => {
             cancelled = true;
         };

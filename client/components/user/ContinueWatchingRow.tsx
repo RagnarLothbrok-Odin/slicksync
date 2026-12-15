@@ -163,7 +163,7 @@ function ListFill({ card, percent }: { card: ContinueWatchingCardData; percent: 
     );
 }
 
-const ListRow = memo(function ListRow({
+const ListRow = memo(function ListRowView({
     card,
     menuOpen,
     onToggleMenu,
@@ -359,7 +359,7 @@ export function ContinueWatchingRow({
                         setLoaded({ forUser: userId, items: r.items });
                     }
                 })
-                .catch(() => {});
+                .catch(() => undefined);
         void look();
         const stopPoll = startAdaptivePoll(
             () => {
@@ -438,14 +438,15 @@ export function ContinueWatchingRow({
     // it, the one this device remembers (if it can), and that app's link.
     const resume = useMemo(() => {
         const card = menuFor || pickerFor;
-        const loaded = card && targets && targets.showId === card.showId ? targets.value : null;
-        if (!(card && choosesApp(card) && loaded)) {
-            return { apps: [], current: null, loaded, url: null as string | null };
+        const targetsLoaded =
+            card && targets && targets.showId === card.showId ? targets.value : null;
+        if (!(card && choosesApp(card) && targetsLoaded)) {
+            return { apps: [], current: null, loaded: targetsLoaded, url: null as string | null };
         }
-        const apps = availableApps(loaded, card.contentType);
+        const apps = availableApps(targetsLoaded, card.contentType);
         const current = apps.find((a) => a.id === chosen) || null;
-        const link = current ? linksFor(current.id, loaded, card.contentType)[0] : null;
-        return { apps, current, loaded, url: safeOpenUrl(link?.url) };
+        const link = current ? linksFor(current.id, targetsLoaded, card.contentType)[0] : null;
+        return { apps, current, loaded: targetsLoaded, url: safeOpenUrl(link?.url) };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- shortcutSaved: availableApps re-reads the saved Shortcut
     }, [menuFor, pickerFor, targets, chosen, shortcutSaved]);
 
@@ -493,7 +494,7 @@ export function ContinueWatchingRow({
             toggleMenu(card, anchor);
         }
     };
-    const noRemove = () => {};
+    const noRemove = () => undefined;
 
     if (cards.length === 0) {
         return null;

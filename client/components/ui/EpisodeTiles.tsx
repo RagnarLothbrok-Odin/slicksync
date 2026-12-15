@@ -72,7 +72,9 @@ export function EpisodeTiles({
         }
         try {
             setFocus(aboveFocusKey);
-        } catch {}
+        } catch {
+            // The target may already be unmounted.
+        }
         return false;
     };
     const [open, setOpen] = useState<number | null>(null);
@@ -92,7 +94,7 @@ export function EpisodeTiles({
                     setLengths(r.lengths || {});
                 }
             })
-            .catch(() => {});
+            .catch(() => undefined);
         return () => {
             live = false;
         };
@@ -284,7 +286,7 @@ export function EpisodeTiles({
                                 <div
                                     className={`flex flex-wrap gap-2 pt-1 pr-2 pb-2 ${isTV ? "pl-[260px]" : "pl-[138px] sm:pl-[196px]"}`}
                                 >
-                                    {apps.map((a, i) => {
+                                    {apps.map((a, appIndex) => {
                                         // Nuvio's link opens the show, not one episode (its app takes no episode).
                                         const href =
                                             a === "stremio"
@@ -297,10 +299,10 @@ export function EpisodeTiles({
                                                 : buildNuvioAppUrl(imdbId, "series");
                                         const link = (
                                             <a
-                                                className={`inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 font-semibold text-[13px] ${i === 0 ? "bg-primary-solid text-white" : "text-default"}`}
+                                                className={`inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 font-semibold text-[13px] ${appIndex === 0 ? "bg-primary-solid text-white" : "text-default"}`}
                                                 href={href}
                                                 style={
-                                                    i === 0
+                                                    appIndex === 0
                                                         ? undefined
                                                         : {
                                                               background:

@@ -88,14 +88,22 @@ export function pinnedStrategy(items: PinnedItem[]): SortingStrategy {
                             : 0;
                     let y = rects[0].top;
                     for (const k of next) {
-                        const r = rects[at.get(k)!];
+                        const sourceIndex = at.get(k);
+                        if (sourceIndex === undefined) {
+                            continue;
+                        }
+                        const r = rects[sourceIndex];
                         shift.set(k, { x: 0, y: y - r.top });
                         y += r.height + gap;
                     }
                 } else {
                     next.forEach((k, pos) => {
-                        const r = rects[at.get(k)!];
-                        shift!.set(k, { x: rects[pos].left - r.left, y: rects[pos].top - r.top });
+                        const sourceIndex = at.get(k);
+                        if (sourceIndex === undefined) {
+                            return;
+                        }
+                        const r = rects[sourceIndex];
+                        shift?.set(k, { x: rects[pos].left - r.left, y: rects[pos].top - r.top });
                     });
                 }
             }

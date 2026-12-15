@@ -104,7 +104,9 @@ function freshTick() {
         return;
     }
     freshNow = Date.now();
-    freshListeners.forEach((l) => l());
+    freshListeners.forEach((l) => {
+        l();
+    });
 }
 
 function freshSubscribe(listener: () => void) {

@@ -418,7 +418,7 @@ export function AddonsV2({
                     onCancel={() => setRenamingId(null)}
                     onSave={(name) => {
                         setRenamingId(null);
-                        actions.rename(a, name).catch(() => {});
+                        actions.rename(a, name).catch(() => undefined);
                     }}
                     size={16}
                     value={a.name}
@@ -438,7 +438,10 @@ export function AddonsV2({
                 onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    window.open(a.configUrl!, "_blank", "noopener,noreferrer");
+                    if (!a.configUrl) {
+                        return;
+                    }
+                    window.open(a.configUrl, "_blank", "noopener,noreferrer");
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 title="Open configuration"

@@ -357,26 +357,33 @@ export default function DiscoverPage() {
         } else if (tmdbSlug) {
             setSearchQuery(tmdbSlug.replace(/-/g, " "));
         } else if (imdbId) {
-            const nameOf = (d: { meta?: { name?: string }; name?: string } | null) =>
-                d?.meta?.name || d?.name;
+            const nameOf = (details: Awaited<ReturnType<typeof api.getMediaDetails>>) => {
+                if (!details) {
+                    return null;
+                }
+                if (
+                    "meta" in details &&
+                    details.meta &&
+                    typeof details.meta === "object" &&
+                    "name" in details.meta &&
+                    typeof details.meta.name === "string" &&
+                    details.meta.name
+                ) {
+                    return details.meta.name;
+                }
+                return "name" in details && typeof details.name === "string" && details.name
+                    ? details.name
+                    : details.title;
+            };
             api.getMediaDetails(imdbId, "movie")
-                .then((d) => {
-                    const n = nameOf(d as never);
-                    if (n) {
-                        setSearchQuery(n);
+                .catch(() => api.getMediaDetails(imdbId, "series"))
+                .then((details) => {
+                    const title = nameOf(details);
+                    if (title) {
+                        setSearchQuery(title);
                     }
                 })
-                .catch(() =>
-                    api
-                        .getMediaDetails(imdbId, "series")
-                        .then((d) => {
-                            const n = nameOf(d as never);
-                            if (n) {
-                                setSearchQuery(n);
-                            }
-                        })
-                        .catch(() => {})
-                );
+                .catch(() => undefined);
         }
     }, []);
 
@@ -471,7 +478,7 @@ export default function DiscoverPage() {
     const listingId = useRef(0);
     const pageRetries = useRef(0);
     const retryTimer = useRef<number | null>(null);
-    const loadMoreRef = useRef<() => void>(() => {});
+    const loadMoreRef = useRef<() => void>(() => undefined);
     const forgetRetry = useCallback(() => {
         if (retryTimer.current !== null) {
             window.clearTimeout(retryTimer.current);
@@ -709,7 +716,7 @@ export default function DiscoverPage() {
                         (users[1]?.id ?? users[0]?.id ?? "")
                 );
             })
-            .catch(() => {});
+            .catch(() => undefined);
     }, [lens, recUsers.length]);
     useEffect(() => {
         if (lens !== "foryou" || !enableRecommendations) {
@@ -850,19 +857,18 @@ export default function DiscoverPage() {
     useEffect(() => {
         let cancelled = false;
         api.getSyncSettings()
-            .then((ss) => {
+            .then(async (ss) => {
                 if (cancelled || ss.animeSeasonalRow !== true) {
                     return;
                 }
-                return api.getSeasonalAnime().then((r) => {
-                    if (cancelled) {
-                        return;
-                    }
-                    setSeasonalAnime(r.items || []);
-                    setSeasonalUnavailable(
-                        r.unavailable ? r.reason || "AniList is unavailable right now." : null
-                    );
-                });
+                const r = await api.getSeasonalAnime();
+                if (cancelled) {
+                    return;
+                }
+                setSeasonalAnime(r.items || []);
+                setSeasonalUnavailable(
+                    r.unavailable ? r.reason || "AniList is unavailable right now." : null
+                );
             })
             .catch(() => {
                 /* the row simply doesn't appear */
@@ -941,7 +947,7 @@ export default function DiscoverPage() {
                 );
                 setPersonFollow(hit ? { id: hit.id, muted: hit.muted } : null);
             })
-            .catch(() => {});
+            .catch(() => undefined);
         return () => {
             cancelled = true;
         };
@@ -1140,7 +1146,10 @@ export default function DiscoverPage() {
     const handleMarkNotInterested = useCallback(async (item: PosterCardItem) => {
         // Out of the rows at once, rather than refetching and reshuffling them all.
         setRecRows((prev) =>
-            prev.map((row) => ({ ...row, items: row.items.filter((i) => i.id !== item.id) }))
+            prev.map((itemRow) => ({
+                ...itemRow,
+                items: itemRow.items.filter((i) => i.id !== item.id),
+            }))
         );
         setHouseholdPicks((prev) =>
             prev ? { ...prev, items: prev.items.filter((i) => i.id !== item.id) } : prev
@@ -1283,7 +1292,9 @@ export default function DiscoverPage() {
         { layout: "tiles" }
     );
     const lenses = v2
-        ? lensArrange.shown.map((k) => lensesAvail.find((l) => l.key === k)!).filter(Boolean)
+        ? lensArrange.shown
+              .map((k) => lensesAvail.find((l) => l.key === k))
+              .filter((option) => option !== undefined)
         : lensesAvail;
     // Hiding the open lens moves to the first one kept; Undo or Cancel bringing
     // it back (while arranging) returns to it. Picking a lens forgets it.
@@ -2882,21 +2893,19 @@ export default function DiscoverPage() {
                                             row(
                                                 id,
                                                 "Nobody here has seen these",
-                                                <>
-                                                    {householdPicks.sharedAppeal &&
-                                                        householdPicks.memberCount > 1 && (
-                                                            <Badge
-                                                                icon={
-                                                                    <SparklesIcon className="h-3 w-3" />
-                                                                }
-                                                                size="sm"
-                                                                title="In genres several people here like"
-                                                                variant="primary"
-                                                            >
-                                                                House pick
-                                                            </Badge>
-                                                        )}
-                                                </>,
+                                                householdPicks.sharedAppeal &&
+                                                    householdPicks.memberCount > 1 && (
+                                                        <Badge
+                                                            icon={
+                                                                <SparklesIcon className="h-3 w-3" />
+                                                            }
+                                                            size="sm"
+                                                            title="In genres several people here like"
+                                                            variant="primary"
+                                                        >
+                                                            House pick
+                                                        </Badge>
+                                                    ),
                                                 <>
                                                     <p className="mb-3 text-[13px] text-muted">
                                                         {householdPicks.genres.join(", ")}, the

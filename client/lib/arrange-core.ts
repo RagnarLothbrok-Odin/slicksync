@@ -156,7 +156,7 @@ export function pinFirst<T>(
     const rank = new Map(pinned.map((k, i) => [k, i]));
     const pins = items
         .filter((it) => rank.has(keyOf(it)))
-        .sort((a, b) => rank.get(keyOf(a))! - rank.get(keyOf(b))!);
+        .sort((a, b) => (rank.get(keyOf(a)) ?? 0) - (rank.get(keyOf(b)) ?? 0));
     return [...pins, ...items.filter((it) => !rank.has(keyOf(it)))];
 }
 

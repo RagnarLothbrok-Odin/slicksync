@@ -155,9 +155,9 @@ export function MeLibraryV2({
     // One title's ⋯: open it in their app, or take it out of the library.
     const menuFor = (it: LibraryItem): V2MenuItem[] => {
         const link = linkOf(it);
-        const items: V2MenuItem[] = [{ label: "View details", onClick: () => onDetails(it) }];
+        const menuItems: V2MenuItem[] = [{ label: "View details", onClick: () => onDetails(it) }];
         if (link && appName) {
-            items.push({
+            menuItems.push({
                 icon: <ArrowTopRightOnSquareIcon className="h-4 w-4" />,
                 label: `Open in ${appName}`,
                 onClick: () => {
@@ -166,7 +166,7 @@ export function MeLibraryV2({
             });
         }
         if (canDelete && onDeleteOne) {
-            items.push({
+            menuItems.push({
                 confirm: { line: libraryDeleteLine(provider), title: `Delete ${it.name}?` },
                 danger: true,
                 icon: <TrashIcon className="h-4 w-4" />,
@@ -174,7 +174,7 @@ export function MeLibraryV2({
                 onClick: () => onDeleteOne(it._id),
             });
         }
-        return items;
+        return menuItems;
     };
 
     const row = (it: LibraryItem, kind: string) => {
@@ -352,68 +352,66 @@ export function MeLibraryV2({
             })()}
 
             {selecting && (
-                <>
-                    <div
-                        aria-label="Picked titles"
-                        className="fixed right-4 bottom-4 left-4 z-[35] mx-auto flex items-center gap-3 rounded-xl p-3"
-                        role="region"
-                        style={{
-                            background:
-                                "linear-gradient(var(--color-primary-muted), var(--color-primary-muted)), var(--color-surface)",
-                            border: "1px solid var(--color-surface-border)",
-                            boxShadow: "0 12px 32px -8px rgba(0,0,0,.65)",
-                            maxWidth: "36rem",
-                        }}
+                <div
+                    aria-label="Picked titles"
+                    className="fixed right-4 bottom-4 left-4 z-[35] mx-auto flex items-center gap-3 rounded-xl p-3"
+                    role="region"
+                    style={{
+                        background:
+                            "linear-gradient(var(--color-primary-muted), var(--color-primary-muted)), var(--color-surface)",
+                        border: "1px solid var(--color-surface-border)",
+                        boxShadow: "0 12px 32px -8px rgba(0,0,0,.65)",
+                        maxWidth: "36rem",
+                    }}
+                >
+                    <span className="font-medium text-default text-sm">
+                        {selected.length === 0
+                            ? "Tap titles to pick them"
+                            : `${selected.length} picked`}
+                    </span>
+                    <button
+                        className="text-primary text-sm underline"
+                        onClick={allPicked ? onClear : onSelectAll}
+                        type="button"
                     >
-                        <span className="font-medium text-default text-sm">
-                            {selected.length === 0
-                                ? "Tap titles to pick them"
-                                : `${selected.length} picked`}
+                        {allPicked ? "Pick none" : "Pick all"}
+                    </button>
+                    <span className="flex-1" />
+                    {canDelete && (
+                        <span ref={deleteManyRef}>
+                            <V2Button
+                                disabled={selected.length === 0 || deleting}
+                                icon={<TrashIcon className="h-4 w-4" />}
+                                onClick={() => setAskMany((v) => !v)}
+                                primary
+                            >
+                                Delete
+                            </V2Button>
                         </span>
-                        <button
-                            className="text-primary text-sm underline"
-                            onClick={allPicked ? onClear : onSelectAll}
-                            type="button"
-                        >
-                            {allPicked ? "Pick none" : "Pick all"}
-                        </button>
-                        <span className="flex-1" />
-                        {canDelete && (
-                            <span ref={deleteManyRef}>
-                                <V2Button
-                                    disabled={selected.length === 0 || deleting}
-                                    icon={<TrashIcon className="h-4 w-4" />}
-                                    onClick={() => setAskMany((v) => !v)}
-                                    primary
-                                >
-                                    Delete
-                                </V2Button>
-                            </span>
-                        )}
-                        <AnchoredConfirm
-                            anchorRef={deleteManyRef}
-                            ask={
-                                selected.length === 1
-                                    ? {
-                                          line: libraryDeleteLine(provider),
-                                          title: "Delete 1 title?",
-                                      }
-                                    : {
-                                          confirmLabel: `Delete ${selected.length}`,
-                                          keepLabel: "Keep them",
-                                          line: libraryDeleteLine(provider, selected.length),
-                                          title: `Delete ${selected.length} titles?`,
-                                      }
-                            }
-                            onConfirm={() => {
-                                setAskMany(false);
-                                onDeleteSelected();
-                            }}
-                            onKeep={() => setAskMany(false)}
-                            open={askMany && selected.length > 0}
-                        />
-                    </div>
-                </>
+                    )}
+                    <AnchoredConfirm
+                        anchorRef={deleteManyRef}
+                        ask={
+                            selected.length === 1
+                                ? {
+                                      line: libraryDeleteLine(provider),
+                                      title: "Delete 1 title?",
+                                  }
+                                : {
+                                      confirmLabel: `Delete ${selected.length}`,
+                                      keepLabel: "Keep them",
+                                      line: libraryDeleteLine(provider, selected.length),
+                                      title: `Delete ${selected.length} titles?`,
+                                  }
+                        }
+                        onConfirm={() => {
+                            setAskMany(false);
+                            onDeleteSelected();
+                        }}
+                        onKeep={() => setAskMany(false)}
+                        open={askMany && selected.length > 0}
+                    />
+                </div>
             )}
 
             {arrange.shown.map((key) => {

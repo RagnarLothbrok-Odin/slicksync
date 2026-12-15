@@ -83,8 +83,10 @@ export function UserLifecycleCard({ lifecycle, userJoins }: UserLifecycleCardPro
                         <YAxis fontSize={12} stroke="#64748b" />
                         <Tooltip
                             contentStyle={CHART_TOOLTIP_STYLE}
-                            labelFormatter={(value: any) => {
-                                const date = new Date(value);
+                            labelFormatter={(value) => {
+                                const date = new Date(
+                                    typeof value === "number" ? value : String(value)
+                                );
                                 return date.toLocaleDateString("en-US", {
                                     day: "numeric",
                                     month: "long",

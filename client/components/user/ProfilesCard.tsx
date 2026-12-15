@@ -352,9 +352,9 @@ export function ProfilesCard({
             closeMenu();
             setView(next);
             toast.success(`${profileName(profile)} is unlocked`);
-        } catch (e: any) {
+        } catch (e) {
             setPin("");
-            setPinError(e?.message || "That PIN didn't open the profile");
+            setPinError(readErrorMessage(e, "That PIN didn't open the profile"));
             setPinMisses((n) => n + 1);
         } finally {
             setBusy(false);
@@ -455,324 +455,312 @@ export function ProfilesCard({
             </div>
 
             <Glide open={open}>
-                <>
-                    {view.misplaced && (
-                        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-warning-muted px-4 py-2.5">
-                            <div className="flex min-w-0 items-center gap-2">
-                                <SparklesIcon className="h-4 w-4 shrink-0 text-warning" />
-                                <p className="text-default text-sm">
-                                    {view.misplaced.titles} title
-                                    {view.misplaced.titles === 1 ? " is" : "s are"} on the wrong
-                                    person from an older version.
-                                </p>
-                            </div>
-                            <Button disabled={busy} onClick={tidy} size="sm" variant="secondary">
-                                Put it right
-                            </Button>
+                {view.misplaced && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-warning-muted px-4 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <SparklesIcon className="h-4 w-4 shrink-0 text-warning" />
+                            <p className="text-default text-sm">
+                                {view.misplaced.titles} title
+                                {view.misplaced.titles === 1 ? " is" : "s are"} on the wrong person
+                                from an older version.
+                            </p>
                         </div>
-                    )}
-
-                    <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                        {view.profiles.map((profile) => {
-                            const tracked = !!profile.ownerId;
-                            const owner = personById(profile.ownerId);
-                            const isSelected = profile.index === selected;
-                            const n = profile.titles.movies + profile.titles.episodes;
-                            let caption = count(n);
-                            if (profile.index !== 1) {
-                                caption = profile.ownPersonId
-                                    ? `Separated · ${caption}`
-                                    : `Merged · ${caption}`;
-                            }
-                            return (
-                                // The tile: picture and name, its Limits pill, then who it
-                                // counts as. The picture and name are the button (keyboard,
-                                // remote); a press anywhere else on the tile opens its menu
-                                // too, except on Limits, which is a pill of its own.
-                                <div
-                                    className="flex min-w-0 flex-col items-center pb-2"
-                                    key={profile.index}
-                                >
-                                    <div
-                                        className={`group flex w-full min-w-0 cursor-pointer flex-col items-center gap-2 rounded-2xl px-2 pt-4 pb-2 transition-colors ${
-                                            isSelected
-                                                ? "bg-surface-hover ring-1 ring-primary/50"
-                                                : "hover:bg-surface-hover"
-                                        }`}
-                                        data-profile-tile
-                                        onClick={(e) => {
-                                            const target = e.target as HTMLElement;
-                                            // Presses inside the Limits pill or its box (a portal,
-                                            // whose events still come up through here) are its own.
-                                            if (
-                                                !e.currentTarget.contains(target) ||
-                                                target.closest("[data-tile-limits]")
-                                            ) {
-                                                return;
-                                            }
-                                            openMenu(profile.index, e.currentTarget);
-                                        }}
-                                    >
-                                        <button
-                                            aria-expanded={isSelected}
-                                            aria-haspopup="menu"
-                                            className="flex min-w-0 max-w-full flex-col items-center gap-2 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                                            type="button"
-                                        >
-                                            <span
-                                                className="relative transition-transform group-hover:scale-105"
-                                                data-profile-circle
-                                            >
-                                                <ProfileMark profile={profile} size={64} />
-                                                {profile.index === 1 && (
-                                                    <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-primary-solid px-1.5 py-0.5 font-semibold text-[9px] text-white uppercase tracking-wide">
-                                                        Main
-                                                    </span>
-                                                )}
-                                                {!tracked && (
-                                                    <span className="absolute inset-0 flex items-center justify-center">
-                                                        {profile.locked ? (
-                                                            <LockClosedIcon className="h-6 w-6 text-muted" />
-                                                        ) : (
-                                                            <EyeSlashIcon className="h-6 w-6 text-muted" />
-                                                        )}
-                                                    </span>
-                                                )}
-                                            </span>
-                                            <span
-                                                className={`fx-name max-w-full truncate font-medium text-sm ${tracked ? "text-default" : "text-muted"}`}
-                                            >
-                                                {profileName(profile)}
-                                            </span>
-                                        </button>
-                                        {profile.limitId && (
-                                            <span
-                                                className="inline-flex max-w-full"
-                                                data-tile-limits
-                                            >
-                                                <LimitsButton
-                                                    id={profile.limitId}
-                                                    name={profileName(profile)}
-                                                    summary={limits?.[profile.limitId] || null}
-                                                />
-                                            </span>
-                                        )}
-                                        {tracked && owner ? (
-                                            <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-surface-hover py-0.5 pr-2 pl-0.5">
-                                                <UserAvatar
-                                                    colorIndex={owner.colorIndex}
-                                                    email={owner.email || undefined}
-                                                    name={owner.username}
-                                                    size="xs"
-                                                    src={owner.avatarUrl || undefined}
-                                                    useGravatar={owner.useGravatar}
-                                                    userId={owner.id}
-                                                />
-                                                <span className="truncate text-[11px] text-default">
-                                                    {owner.username}
-                                                </span>
-                                            </span>
-                                        ) : (
-                                            <span className="inline-flex items-center rounded-full bg-surface-hover px-2 py-0.5 text-[11px] text-muted">
-                                                Not tracked
-                                            </span>
-                                        )}
-                                        {tracked && (
-                                            <span className="max-w-full truncate text-[11px] text-subtle">
-                                                {caption}
-                                            </span>
-                                        )}
-                                    </div>
-                                </div>
-                            );
-                        })}
+                        <Button disabled={busy} onClick={tidy} size="sm" variant="secondary">
+                            Put it right
+                        </Button>
                     </div>
+                )}
 
-                    {sel &&
-                        placement &&
-                        typeof document !== "undefined" &&
-                        createPortal(
-                            <motion.div
-                                animate={{ opacity: 1, scale: 1, y: 0 }}
-                                className="popup-panel fixed z-[9999] rounded-2xl p-1.5"
-                                initial={{ opacity: 0, scale: 0.97, y: placement.above ? 4 : -4 }}
-                                ref={popoverRef}
-                                role="menu"
-                                style={{
-                                    bottom: placement.bottom,
-                                    left: placement.left,
-                                    top: placement.top,
-                                    transformOrigin: `${placement.arrowX}px ${placement.above ? "100%" : "0%"}`,
-                                    width: POPOVER_WIDTH,
-                                }}
-                                transition={{ duration: 0.12 }}
+                <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                    {view.profiles.map((profile) => {
+                        const tracked = !!profile.ownerId;
+                        const owner = personById(profile.ownerId);
+                        const isSelected = profile.index === selected;
+                        const n = profile.titles.movies + profile.titles.episodes;
+                        let caption = count(n);
+                        if (profile.index !== 1) {
+                            caption = profile.ownPersonId
+                                ? `Separated · ${caption}`
+                                : `Merged · ${caption}`;
+                        }
+                        return (
+                            // The tile: picture and name, its Limits pill, then who it
+                            // counts as. The picture and name are the button (keyboard,
+                            // remote); a press anywhere else on the tile opens its menu
+                            // too, except on Limits, which is a pill of its own.
+                            <div
+                                className="flex min-w-0 flex-col items-center pb-2"
+                                key={profile.index}
                             >
-                                {/* The pointer to the circle it belongs to. */}
-                                <span
-                                    aria-hidden
-                                    className="popup-caret absolute h-3 w-3 rotate-45 bg-surface"
-                                    style={{
-                                        left: placement.arrowX - 6,
-                                        ...(placement.above
-                                            ? {
-                                                  borderBottomWidth: 1,
-                                                  borderRightWidth: 1,
-                                                  bottom: -6,
-                                              }
-                                            : { borderLeftWidth: 1, borderTopWidth: 1, top: -6 }),
-                                    }}
-                                />
-                                <div className="mb-1 border-default border-b px-3 pt-2 pb-2">
-                                    <p className="truncate font-semibold text-default text-sm">
-                                        {profileName(sel)}
-                                    </p>
-                                    <p className="mt-0.5 text-muted text-xs">{selStatus}</p>
-                                </div>
-                                {selIsMain && (
-                                    <p className="px-3 py-2 text-subtle text-xs">
-                                        The main profile always stays its own person.
-                                    </p>
-                                )}
-                                {selLocked && (
-                                    <form
-                                        className="px-3 pt-1 pb-2"
-                                        onSubmit={(e) => {
-                                            e.preventDefault();
-                                            unlock(sel);
-                                        }}
-                                    >
-                                        <div className="flex items-center gap-2">
-                                            <input
-                                                aria-label={`PIN for ${profileName(sel)}`}
-                                                autoComplete="off"
-                                                autoFocus
-                                                className="input-base w-24 px-3 py-1.5 text-sm"
-                                                inputMode="numeric"
-                                                maxLength={8}
-                                                onChange={(e) => {
-                                                    setPin(e.target.value.replace(/\D/g, ""));
-                                                    setPinError("");
-                                                }}
-                                                placeholder="PIN"
-                                                ref={pinRef}
-                                                type="password"
-                                                value={pin}
-                                            />
-                                            <Button
-                                                disabled={busy}
-                                                size="sm"
-                                                type="submit"
-                                                variant="primary"
-                                            >
-                                                Unlock
-                                            </Button>
-                                        </div>
-                                        {pinError ? (
-                                            <p
-                                                className="mt-1.5 text-error text-xs"
-                                                ref={pinMessageRef}
-                                            >
-                                                {pinError}
-                                            </p>
-                                        ) : (
-                                            <p className="mt-1.5 text-subtle text-xs">
-                                                Kept here so this profile can be read.
-                                            </p>
-                                        )}
-                                    </form>
-                                )}
-                                {!(selLocked || selOwn) && sel.merged && (
-                                    <button
-                                        autoFocus
-                                        className={MENU_ITEM}
-                                        onClick={() => {
-                                            closeMenu();
-                                            makeOwnPerson(sel);
-                                        }}
-                                        type="button"
-                                    >
-                                        <ArrowUturnLeftIcon className="h-4 w-4 text-muted" />{" "}
-                                        Separate
-                                    </button>
-                                )}
-                                {!(selLocked || selOwn || sel.merged) && (
-                                    <button
-                                        autoFocus
-                                        className={MENU_ITEM}
-                                        onClick={() => {
-                                            closeMenu();
-                                            makeOwnPerson(sel);
-                                        }}
-                                        type="button"
-                                    >
-                                        <UserPlusIcon className="h-4 w-4 text-muted" /> Separate
-                                    </button>
-                                )}
-                                {!selIsMain &&
-                                    selTargets.map((p) => (
-                                        <button
-                                            className={MENU_ITEM}
-                                            key={p.id}
-                                            onClick={() => {
-                                                closeMenu();
-                                                mergeInto(sel, p.id);
-                                            }}
-                                            type="button"
-                                        >
-                                            <ArrowsPointingInIcon className="h-4 w-4 text-muted" />{" "}
-                                            <span className="truncate">
-                                                {sel.ownPersonId && p.id === mainPersonId
-                                                    ? `Merge back into ${p.username}`
-                                                    : `Merge into ${p.username}`}
-                                            </span>
-                                        </button>
-                                    ))}
-                                {!selOwn && sel.ownerId && (
-                                    <button
-                                        className={MENU_ITEM}
-                                        onClick={() => {
-                                            closeMenu();
-                                            stopTracking(sel);
-                                        }}
-                                        type="button"
-                                    >
-                                        <EyeSlashIcon className="h-4 w-4 text-muted" /> Stop
-                                        tracking
-                                    </button>
-                                )}
-                                {!(selLocked || selOwn || sel.ownerId) && (
-                                    <button
-                                        className={MENU_ITEM}
-                                        onClick={() =>
-                                            perform(
-                                                () =>
-                                                    api.setProfileOwner(
-                                                        userId,
-                                                        sel.index,
-                                                        "default"
-                                                    ),
-                                                `${profileName(sel)} is tracked again`
-                                            )
+                                <div
+                                    className={`group flex w-full min-w-0 cursor-pointer flex-col items-center gap-2 rounded-2xl px-2 pt-4 pb-2 transition-colors ${
+                                        isSelected
+                                            ? "bg-surface-hover ring-1 ring-primary/50"
+                                            : "hover:bg-surface-hover"
+                                    }`}
+                                    data-profile-tile
+                                    onClick={(e) => {
+                                        const target = e.target as HTMLElement;
+                                        // Presses inside the Limits pill or its box (a portal,
+                                        // whose events still come up through here) are its own.
+                                        if (
+                                            !e.currentTarget.contains(target) ||
+                                            target.closest("[data-tile-limits]")
+                                        ) {
+                                            return;
                                         }
+                                        openMenu(profile.index, e.currentTarget);
+                                    }}
+                                >
+                                    <button
+                                        aria-expanded={isSelected}
+                                        aria-haspopup="menu"
+                                        className="flex min-w-0 max-w-full flex-col items-center gap-2 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                                         type="button"
                                     >
-                                        <EyeIcon className="h-4 w-4 text-muted" /> Track it again
+                                        <span
+                                            className="relative transition-transform group-hover:scale-105"
+                                            data-profile-circle
+                                        >
+                                            <ProfileMark profile={profile} size={64} />
+                                            {profile.index === 1 && (
+                                                <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-primary-solid px-1.5 py-0.5 font-semibold text-[9px] text-white uppercase tracking-wide">
+                                                    Main
+                                                </span>
+                                            )}
+                                            {!tracked && (
+                                                <span className="absolute inset-0 flex items-center justify-center">
+                                                    {profile.locked ? (
+                                                        <LockClosedIcon className="h-6 w-6 text-muted" />
+                                                    ) : (
+                                                        <EyeSlashIcon className="h-6 w-6 text-muted" />
+                                                    )}
+                                                </span>
+                                            )}
+                                        </span>
+                                        <span
+                                            className={`fx-name max-w-full truncate font-medium text-sm ${tracked ? "text-default" : "text-muted"}`}
+                                        >
+                                            {profileName(profile)}
+                                        </span>
                                     </button>
-                                )}
-                                {(selOwn || sel.ownerId) && (
-                                    <Link
+                                    {profile.limitId && (
+                                        <span className="inline-flex max-w-full" data-tile-limits>
+                                            <LimitsButton
+                                                id={profile.limitId}
+                                                name={profileName(profile)}
+                                                summary={limits?.[profile.limitId] || null}
+                                            />
+                                        </span>
+                                    )}
+                                    {tracked && owner ? (
+                                        <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-surface-hover py-0.5 pr-2 pl-0.5">
+                                            <UserAvatar
+                                                colorIndex={owner.colorIndex}
+                                                email={owner.email || undefined}
+                                                name={owner.username}
+                                                size="xs"
+                                                src={owner.avatarUrl || undefined}
+                                                useGravatar={owner.useGravatar}
+                                                userId={owner.id}
+                                            />
+                                            <span className="truncate text-[11px] text-default">
+                                                {owner.username}
+                                            </span>
+                                        </span>
+                                    ) : (
+                                        <span className="inline-flex items-center rounded-full bg-surface-hover px-2 py-0.5 text-[11px] text-muted">
+                                            Not tracked
+                                        </span>
+                                    )}
+                                    {tracked && (
+                                        <span className="max-w-full truncate text-[11px] text-subtle">
+                                            {caption}
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+
+                {sel &&
+                    placement &&
+                    typeof document !== "undefined" &&
+                    createPortal(
+                        <motion.div
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            className="popup-panel fixed z-[9999] rounded-2xl p-1.5"
+                            initial={{ opacity: 0, scale: 0.97, y: placement.above ? 4 : -4 }}
+                            ref={popoverRef}
+                            role="menu"
+                            style={{
+                                bottom: placement.bottom,
+                                left: placement.left,
+                                top: placement.top,
+                                transformOrigin: `${placement.arrowX}px ${placement.above ? "100%" : "0%"}`,
+                                width: POPOVER_WIDTH,
+                            }}
+                            transition={{ duration: 0.12 }}
+                        >
+                            {/* The pointer to the circle it belongs to. */}
+                            <span
+                                aria-hidden
+                                className="popup-caret absolute h-3 w-3 rotate-45 bg-surface"
+                                style={{
+                                    left: placement.arrowX - 6,
+                                    ...(placement.above
+                                        ? {
+                                              borderBottomWidth: 1,
+                                              borderRightWidth: 1,
+                                              bottom: -6,
+                                          }
+                                        : { borderLeftWidth: 1, borderTopWidth: 1, top: -6 }),
+                                }}
+                            />
+                            <div className="mb-1 border-default border-b px-3 pt-2 pb-2">
+                                <p className="truncate font-semibold text-default text-sm">
+                                    {profileName(sel)}
+                                </p>
+                                <p className="mt-0.5 text-muted text-xs">{selStatus}</p>
+                            </div>
+                            {selIsMain && (
+                                <p className="px-3 py-2 text-subtle text-xs">
+                                    The main profile always stays its own person.
+                                </p>
+                            )}
+                            {selLocked && (
+                                <form
+                                    className="px-3 pt-1 pb-2"
+                                    onSubmit={(e) => {
+                                        e.preventDefault();
+                                        unlock(sel);
+                                    }}
+                                >
+                                    <div className="flex items-center gap-2">
+                                        <input
+                                            aria-label={`PIN for ${profileName(sel)}`}
+                                            autoComplete="off"
+                                            autoFocus
+                                            className="input-base w-24 px-3 py-1.5 text-sm"
+                                            inputMode="numeric"
+                                            maxLength={8}
+                                            onChange={(e) => {
+                                                setPin(e.target.value.replace(/\D/g, ""));
+                                                setPinError("");
+                                            }}
+                                            placeholder="PIN"
+                                            ref={pinRef}
+                                            type="password"
+                                            value={pin}
+                                        />
+                                        <Button
+                                            disabled={busy}
+                                            size="sm"
+                                            type="submit"
+                                            variant="primary"
+                                        >
+                                            Unlock
+                                        </Button>
+                                    </div>
+                                    {pinError ? (
+                                        <p
+                                            className="mt-1.5 text-error text-xs"
+                                            ref={pinMessageRef}
+                                        >
+                                            {pinError}
+                                        </p>
+                                    ) : (
+                                        <p className="mt-1.5 text-subtle text-xs">
+                                            Kept here so this profile can be read.
+                                        </p>
+                                    )}
+                                </form>
+                            )}
+                            {!(selLocked || selOwn) && sel.merged && (
+                                <button
+                                    autoFocus
+                                    className={MENU_ITEM}
+                                    onClick={() => {
+                                        closeMenu();
+                                        makeOwnPerson(sel);
+                                    }}
+                                    type="button"
+                                >
+                                    <ArrowUturnLeftIcon className="h-4 w-4 text-muted" /> Separate
+                                </button>
+                            )}
+                            {!(selLocked || selOwn || sel.merged) && (
+                                <button
+                                    autoFocus
+                                    className={MENU_ITEM}
+                                    onClick={() => {
+                                        closeMenu();
+                                        makeOwnPerson(sel);
+                                    }}
+                                    type="button"
+                                >
+                                    <UserPlusIcon className="h-4 w-4 text-muted" /> Separate
+                                </button>
+                            )}
+                            {!selIsMain &&
+                                selTargets.map((p) => (
+                                    <button
                                         className={MENU_ITEM}
-                                        href={`/users/${selOwn?.id || sel.ownerId}`}
-                                        onClick={closeMenu}
+                                        key={p.id}
+                                        onClick={() => {
+                                            closeMenu();
+                                            mergeInto(sel, p.id);
+                                        }}
+                                        type="button"
                                     >
-                                        <ArrowTopRightOnSquareIcon className="h-4 w-4 text-muted" />{" "}
-                                        Open {selOwn?.username || nameOf(sel.ownerId)}
-                                    </Link>
-                                )}
-                            </motion.div>,
-                            document.body
-                        )}
-                </>
+                                        <ArrowsPointingInIcon className="h-4 w-4 text-muted" />{" "}
+                                        <span className="truncate">
+                                            {sel.ownPersonId && p.id === mainPersonId
+                                                ? `Merge back into ${p.username}`
+                                                : `Merge into ${p.username}`}
+                                        </span>
+                                    </button>
+                                ))}
+                            {!selOwn && sel.ownerId && (
+                                <button
+                                    className={MENU_ITEM}
+                                    onClick={() => {
+                                        closeMenu();
+                                        stopTracking(sel);
+                                    }}
+                                    type="button"
+                                >
+                                    <EyeSlashIcon className="h-4 w-4 text-muted" /> Stop tracking
+                                </button>
+                            )}
+                            {!(selLocked || selOwn || sel.ownerId) && (
+                                <button
+                                    className={MENU_ITEM}
+                                    onClick={() =>
+                                        perform(
+                                            () => api.setProfileOwner(userId, sel.index, "default"),
+                                            `${profileName(sel)} is tracked again`
+                                        )
+                                    }
+                                    type="button"
+                                >
+                                    <EyeIcon className="h-4 w-4 text-muted" /> Track it again
+                                </button>
+                            )}
+                            {(selOwn || sel.ownerId) && (
+                                <Link
+                                    className={MENU_ITEM}
+                                    href={`/users/${selOwn?.id || sel.ownerId}`}
+                                    onClick={closeMenu}
+                                >
+                                    <ArrowTopRightOnSquareIcon className="h-4 w-4 text-muted" />{" "}
+                                    Open {selOwn?.username || nameOf(sel.ownerId)}
+                                </Link>
+                            )}
+                        </motion.div>,
+                        document.body
+                    )}
             </Glide>
 
             <ConfirmModal

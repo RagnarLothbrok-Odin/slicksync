@@ -281,7 +281,7 @@ export default function AddonsPage() {
     const loadHouseholdServers = useCallback(() => {
         api.householdServers()
             .then((r) => setHouseholdServers(r.servers || []))
-            .catch(() => {});
+            .catch(() => undefined);
     }, []);
     useEffect(() => {
         loadHouseholdServers();
@@ -314,13 +314,13 @@ export default function AddonsPage() {
     useEffect(() => {
         api.configServerLinks()
             .then((r) => setServerLinks(new Map((r.links || []).map((l) => [l.key, l]))))
-            .catch(() => {});
+            .catch(() => undefined);
     }, []);
     const serverLinkOf = (addon: { manifestUrl?: string | null }) => {
         const key = configKeyOf(addon.manifestUrl);
         return key ? serverLinks.get(key) : undefined;
     };
-    const [groups, setGroups] = useState<any[]>([]);
+    const [groups, setGroups] = useState<Group[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
 
@@ -567,7 +567,8 @@ export default function AddonsPage() {
             > = {};
             for (const { g, ids } of rows) {
                 for (const id of ids) {
-                    (next[id] ||= []).push({
+                    next[id] ||= [];
+                    next[id].push({
                         avatarUrl: g.avatarUrl,
                         colorIndex: g.colorIndex,
                         name: g.name,
@@ -2130,7 +2131,7 @@ function AddonCard({
     serverLink?: ConfigServerLink;
 }) {
     const router = useRouter();
-    const [isReloading, setIsReloading] = useState(false);
+    const [, setIsReloading] = useState(false);
     const { isOpen, position, handleContextMenu, close } = useContextMenu();
     const [showActions, setShowActions] = useState(false);
     // Long-press → context menu on mobile - a plain JS timer, not the DOM

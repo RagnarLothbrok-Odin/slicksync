@@ -124,7 +124,10 @@ export function MenuArranger({ topNavi }: { topNavi: boolean }) {
                 style={{ border: "1px solid var(--color-surface-border)" }}
             >
                 {ordered.map((href, i) => {
-                    const item = byHref.get(href)!;
+                    const item = byHref.get(href);
+                    if (!item) {
+                        return null;
+                    }
                     const Icon = item.icon;
                     const off = hidden.has(href);
                     return (

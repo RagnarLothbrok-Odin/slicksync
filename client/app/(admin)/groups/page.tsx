@@ -176,7 +176,7 @@ export default function GroupsPage() {
             setUsers(usersData);
             api.getGroupLimitsOverview()
                 .then(setLimits)
-                .catch(() => {});
+                .catch(() => undefined);
         },
         { busy: isLoading || selectedIds.size > 0 || isSyncing || isDeleting }
     );
@@ -300,7 +300,7 @@ export default function GroupsPage() {
         if (groupIdsKey) {
             api.getGroupLimitsOverview()
                 .then(setLimits)
-                .catch(() => {});
+                .catch(() => undefined);
         }
     }, [groupIdsKey]);
     useEffect(() => {
@@ -436,7 +436,7 @@ export default function GroupsPage() {
             const refresh = () => {
                 api.getGroups()
                     .then(setGroups)
-                    .catch(() => {});
+                    .catch(() => undefined);
             };
             showUndoable(`${name} deleted`, res?.trashId, `${name} is back`, refresh);
             // Refresh groups
@@ -1082,10 +1082,12 @@ export default function GroupsPage() {
                                                                                                         toast.success(
                                                                                                             `Synced ${group.name} successfully`
                                                                                                         );
-                                                                                                    } catch (err: any) {
+                                                                                                    } catch (err) {
                                                                                                         toast.error(
-                                                                                                            err.message ||
+                                                                                                            readErrorMessage(
+                                                                                                                err,
                                                                                                                 `Failed to sync ${group.name}`
+                                                                                                            )
                                                                                                         );
                                                                                                     }
                                                                                                 }}
@@ -1411,8 +1413,8 @@ function GroupCard({
         try {
             await api.syncGroup(group.id);
             toast.success(`Synced ${group.name} successfully`);
-        } catch (err: any) {
-            toast.error(err.message || `Failed to sync ${group.name}`);
+        } catch (err) {
+            toast.error(readErrorMessage(err, `Failed to sync ${group.name}`));
         } finally {
             setIsSyncing(false);
         }
@@ -1677,7 +1679,7 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
                 colorIndex: selectedColorIndex,
                 description: description.trim() || undefined,
                 name: name.trim(),
-            } as any);
+            });
             dropDraft(GROUP_DRAFT);
             setShowSuccess(true);
             setTimeout(() => {

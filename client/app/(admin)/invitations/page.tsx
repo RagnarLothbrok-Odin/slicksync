@@ -18,7 +18,7 @@ import {
     TrashIcon,
     XMarkIcon,
 } from "@heroicons/react/24/outline";
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { EditInvitationForm } from "@/components/invitations/EditInvitationForm";
@@ -169,11 +169,11 @@ export default function InvitationsPage() {
         setGroupsLoaded(true);
 
         // Extract requests from invitations (they may be embedded)
-        const allRequests: any[] = [];
+        const allRequests: InviteRequest[] = [];
         for (const inv of invitationsData) {
             if (inv.requests && Array.isArray(inv.requests)) {
                 allRequests.push(
-                    ...inv.requests.map((req: any) => ({
+                    ...inv.requests.map((req) => ({
                         ...req,
                         invitationId: inv.id,
                     }))
@@ -184,7 +184,7 @@ export default function InvitationsPage() {
                     const invRequests = await api.getInvitationRequests(inv.id);
                     if (Array.isArray(invRequests)) {
                         allRequests.push(
-                            ...invRequests.map((req: any) => ({
+                            ...invRequests.map((req) => ({
                                 ...req,
                                 invitationId: inv.id,
                             }))
@@ -391,7 +391,7 @@ export default function InvitationsPage() {
             );
             api.getInvitations()
                 .then(setInvitations)
-                .catch(() => {});
+                .catch(() => undefined);
         } catch (err) {
             toast.error(
                 action === "accept" ? `Couldn’t approve ${r.name}` : `Couldn’t reject ${r.name}`,
@@ -1923,7 +1923,7 @@ function CreateInvitationModal({
 }) {
     const groupLabelId1 = useId();
     const fieldId1 = useId();
-    const reduceMotion = useReducedMotion();
+
     const [isLoading, setIsLoading] = useState(false);
     // Pages and cards → Back closes the open window.
     useBackCloses(isOpen, onClose);
@@ -2037,7 +2037,7 @@ function CreateInvitationModal({
         setIsLoading(true);
         try {
             const selectedGroup = groups.find((g) => g.id === formData.groupId);
-            const created = await api.createInvitation({
+            await api.createInvitation({
                 autoApprove: formData.autoApprove,
                 expiresAt: formData.expiresAt || undefined,
                 groupId: formData.groupId || undefined,

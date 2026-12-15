@@ -19,7 +19,7 @@ interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size">
     hint?: string;
     label?: string;
     leftIcon?: React.ReactNode;
-    onPasteButton?: (text: string) => boolean | void;
+    onPasteButton?: (text: string) => boolean;
     onRevealClick?: () => void;
     // Fires right before the eye icon reveals (not on hide) a password field -
     // lets a caller lazy-fetch a real stored value first instead of the eye

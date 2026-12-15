@@ -240,10 +240,14 @@ export function AlertsSection() {
                     return;
                 }
                 const res = await post("/alerts/push/status", { endpoint: sub.endpoint });
-                const d = await res.json().catch(() => ({}));
-                setPushOn(!!d.subscribed);
+                try {
+                    const d = await res.json();
+                    setPushOn(!!d.subscribed);
+                } catch {
+                    setPushOn(false);
+                }
             })
-            .catch(() => {});
+            .catch(() => undefined);
     }, [pushSupported]);
 
     const flip = async (key: keyof AlertSettings) => {

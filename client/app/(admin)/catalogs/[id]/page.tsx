@@ -655,8 +655,8 @@ export default function ListDetailPage() {
             toast.success(`Added ${result.added} title${result.added === 1 ? "" : "s"} to SIMKL`, {
                 line: `They’re in ${result.username}’s Plan to Watch.`,
             });
-        } catch (e: any) {
-            toast.error(e?.message || "Failed to export to SIMKL");
+        } catch (e) {
+            toast.error(readErrorMessage(e, "Failed to export to SIMKL"));
         } finally {
             setExportingSimkl(false);
         }
@@ -719,8 +719,8 @@ export default function ListDetailPage() {
             } else {
                 toast.success("Auto-refresh turned off");
             }
-        } catch (e: any) {
-            toast.error(e?.message || "Failed to update auto-refresh");
+        } catch (e) {
+            toast.error(readErrorMessage(e, "Failed to update auto-refresh"));
         } finally {
             setSavingAutoRefresh(false);
         }
@@ -977,8 +977,8 @@ export default function ListDetailPage() {
             } else {
                 toast.success("Policy saved", { line: "Nothing needed removing." });
             }
-        } catch (e: any) {
-            toast.error(e?.message || "Failed to apply content rating");
+        } catch (e) {
+            toast.error(readErrorMessage(e, "Failed to apply content rating"));
         } finally {
             setApplying(false);
         }
@@ -2630,7 +2630,7 @@ export default function ListDetailPage() {
                 <div className="space-y-4">
                     {loadingSuggestions ? (
                         <div className="grid grid-cols-3 gap-4 sm:grid-cols-4">
-                            {[...Array(8)].map((_, i) => (
+                            {[...new Array(8)].map((_, i) => (
                                 <div className="skeleton-fill aspect-[2/3] rounded-md" key={i} />
                             ))}
                         </div>

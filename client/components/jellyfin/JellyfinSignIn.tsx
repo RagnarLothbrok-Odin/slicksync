@@ -42,7 +42,7 @@ function Stop({
             {children}
         </TVFocusable>
     ) : (
-        <>{children}</>
+        children
     );
 }
 const focusField = (id: string) => () => document.getElementById(id)?.focus();

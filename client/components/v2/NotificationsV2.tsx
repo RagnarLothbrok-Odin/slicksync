@@ -145,7 +145,7 @@ export function NotificationsPanelV2({
 
     const row = (n: BellItem) => {
         const tint = TINT[n.type] || "#60a5fa";
-        const isRequest = n.type === "request" && n.data;
+        const requestId = n.type === "request" && typeof n.data?.id === "string" ? n.data.id : null;
         const order = rowIndex++;
         return (
             <div
@@ -228,18 +228,18 @@ export function NotificationsPanelV2({
                             {n.data?.membership && (
                                 <MembershipBellActions data={n.data.membership} rowId={n.id} v2 />
                             )}
-                            {isRequest && (
+                            {requestId && (
                                 <div className="mt-2.5 flex gap-1.5">
                                     <button
                                         className="v2-btn v2-btn-main"
-                                        onClick={(e) => onAccept(e, n.data!.id as string)}
+                                        onClick={(e) => onAccept(e, requestId)}
                                         type="button"
                                     >
                                         Accept
                                     </button>
                                     <button
                                         className="v2-btn"
-                                        onClick={(e) => onReject(e, n.data!.id as string)}
+                                        onClick={(e) => onReject(e, requestId)}
                                         type="button"
                                     >
                                         Reject

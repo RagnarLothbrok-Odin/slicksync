@@ -36,14 +36,14 @@ export function backStep(
     from: WindowMarks | null | undefined,
     to: WindowMarks | null | undefined,
     isOpen: (token: string) => boolean,
-    skipping = false
+    skipBack = false
 ): BackStep {
     const left = from?.slickWindow;
     if (left && to?.slickBase === left) {
         if (isOpen(left)) {
             return "close";
         }
-        if (!skipping) {
+        if (!skipBack) {
             return "back";
         }
         // Passing over: stop here unless this is a closed window's entry too.

@@ -557,7 +557,7 @@ export default function ListsPage() {
         ) : (
             node
         );
-    const { viewMode, setViewMode } = useDefaultViewMode();
+    const { viewMode } = useDefaultViewMode();
     const catalogKeys = useMemo(
         () =>
             [...lists.filter((l) => l.pinned), ...lists.filter((l) => !l.pinned)].map((l) => l.id),
@@ -986,21 +986,19 @@ export default function ListsPage() {
                         )}
 
                         {v2 && lists.length > 0 && (
-                            <>
-                                <CatalogsV2
-                                    arrange={catalogArrangeOwn}
-                                    coverStyle={coverColorStyle}
-                                    lists={lists}
-                                    onCover={setCoverPicker}
-                                    onDelete={setDeleting}
-                                    onRename={(l) => {
-                                        setRenaming(l);
-                                        setRenameValue(l.name);
-                                    }}
-                                    onTogglePin={handleTogglePin}
-                                    view={viewMode === "list" ? "list" : "grid"}
-                                />
-                            </>
+                            <CatalogsV2
+                                arrange={catalogArrangeOwn}
+                                coverStyle={coverColorStyle}
+                                lists={lists}
+                                onCover={setCoverPicker}
+                                onDelete={setDeleting}
+                                onRename={(l) => {
+                                    setRenaming(l);
+                                    setRenameValue(l.name);
+                                }}
+                                onTogglePin={handleTogglePin}
+                                view={viewMode === "list" ? "list" : "grid"}
+                            />
                         )}
                         {v2 && (
                             <HiddenTray
@@ -1264,7 +1262,7 @@ export default function ListsPage() {
                               strip; otherwise the up-to-4-poster collage / empty
                               placeholder from before. h-40 (was h-24) on the image
                               variant specifically - object-contain on a 2:3 poster
-                              needs real height to read as anything but a tiny
+                              needs real height to readthing but a tiny
                               centered sliver; the other two variants match it so
                               cards in the same grid row stay the same height. */}
                                                                 {list.coverImageUrl ? (

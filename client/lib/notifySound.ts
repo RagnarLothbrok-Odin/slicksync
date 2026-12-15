@@ -31,9 +31,7 @@ export type SoundSaved = Partial<SoundSetting>;
 export const SOUND_DEFAULT: SoundSetting = { kind: "rise", on: true, volume: 0.5 };
 
 export function soundChoice(saved: SoundSaved | undefined): SoundSetting {
-    const kind = SOUNDS.some((s) => s.id === saved?.kind)
-        ? (saved!.kind as SoundId)
-        : SOUND_DEFAULT.kind;
+    const kind = SOUNDS.find((s) => s.id === saved?.kind)?.id ?? SOUND_DEFAULT.kind;
     const volume =
         typeof saved?.volume === "number" && saved.volume >= 0 && saved.volume <= 1
             ? saved.volume
@@ -81,7 +79,7 @@ function wake(ac: AudioContext): void {
     }
     const r = ac.resume() as Promise<void> | undefined;
     if (r && typeof r.catch === "function") {
-        r.catch(() => {});
+        r.catch(() => undefined);
     }
 }
 
@@ -93,10 +91,13 @@ function wake(ac: AudioContext): void {
  */
 export function armSound(): () => void {
     if (typeof document === "undefined") {
-        return () => {};
+        return () => undefined;
     }
     const events = ["pointerdown", "touchend", "keydown"] as const;
-    const off = () => events.forEach((e) => document.removeEventListener(e, on, true));
+    const off = () =>
+        events.forEach((e) => {
+            document.removeEventListener(e, on, true);
+        });
     const on = () => {
         try {
             const ac = context();
@@ -117,7 +118,9 @@ export function armSound(): () => void {
             off();
         }
     };
-    events.forEach((e) => document.addEventListener(e, on, true));
+    events.forEach((e) => {
+        document.addEventListener(e, on, true);
+    });
     return off;
 }
 

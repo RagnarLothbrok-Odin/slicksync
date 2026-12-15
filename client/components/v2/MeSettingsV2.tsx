@@ -276,7 +276,9 @@ export function MeSettingsV2(p: SettingsV2Props) {
                                 title="Out now"
                             >
                                 <MeSeg
-                                    onChange={(p) => setOutNow(p === "above" ? "above" : "corner")}
+                                    onChange={(placement) =>
+                                        setOutNow(placement === "above" ? "above" : "corner")
+                                    }
                                     options={[
                                         { key: "corner", label: "Corner" },
                                         { key: "above", label: "Above the poster" },

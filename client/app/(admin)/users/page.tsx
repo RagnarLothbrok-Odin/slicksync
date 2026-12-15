@@ -187,7 +187,7 @@ export default function UsersPage() {
     );
     const { design } = usePageDesign();
     const v2 = design === "v2" && !isTV;
-    const { viewMode, setViewMode } = useDefaultViewMode();
+    const { viewMode } = useDefaultViewMode();
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
     // Data state
@@ -336,7 +336,7 @@ export default function UsersPage() {
                 name: userName,
                 nuvioProfileId: user.nuvioProfileId ?? 1,
                 profileOwner: user.profileOwner || null,
-                providerConnectionError: (user as any).providerConnectionError || null,
+                providerConnectionError: user.providerConnectionError || null,
                 providerType: user.providerType || "stremio",
                 secondaryProviderType: user.secondaryProviderType || null,
                 status,
@@ -1037,7 +1037,7 @@ export default function UsersPage() {
             void showPersonDeletedWithUndo(deleteTarget.name, () => {
                 api.getUsers()
                     .then(setUsers)
-                    .catch(() => {});
+                    .catch(() => undefined);
             });
             // Refresh users
             try {
@@ -1841,375 +1841,379 @@ export default function UsersPage() {
                                                                     >
                                                                         <AnimatePresence mode="popLayout">
                                                                             {filteredUsers.map(
-                                                                                (user) => (
-                                                                                    <SortableUserRow
-                                                                                        className={`cursor-pointer border-default border-b transition-colors ${
-                                                                                            selectedIds.has(
-                                                                                                user.id
-                                                                                            )
-                                                                                                ? "bg-primary-muted"
-                                                                                                : "row-hover"
-                                                                                        }`}
-                                                                                        id={user.id}
-                                                                                        key={
-                                                                                            user.id
-                                                                                        }
-                                                                                        onClick={(
-                                                                                            e
-                                                                                        ) =>
-                                                                                            toggleSelect(
-                                                                                                user.id,
-                                                                                                e
-                                                                                            )
-                                                                                        }
-                                                                                    >
-                                                                                        <td className="px-4 py-4">
-                                                                                            <div
-                                                                                                className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-all ${
-                                                                                                    selectedIds.has(
-                                                                                                        user.id
-                                                                                                    )
-                                                                                                        ? "border-primary-solid bg-primary-solid"
-                                                                                                        : "border-default"
-                                                                                                }`}
-                                                                                            >
-                                                                                                {selectedIds.has(
+                                                                                (user) => {
+                                                                                    const historyAccount =
+                                                                                        syncHistoryAccount(
+                                                                                            user.providerType ||
+                                                                                                "stremio",
+                                                                                            user.secondaryProviderType
+                                                                                        );
+                                                                                    return (
+                                                                                        <SortableUserRow
+                                                                                            className={`cursor-pointer border-default border-b transition-colors ${
+                                                                                                selectedIds.has(
                                                                                                     user.id
-                                                                                                ) && (
-                                                                                                    <CheckIcon className="h-3 w-3 text-white" />
-                                                                                                )}
-                                                                                            </div>
-                                                                                        </td>
-                                                                                        <td className="px-6 py-4">
-                                                                                            <TVLink
-                                                                                                className="group flex items-center gap-3"
-                                                                                                href={`/users/${user.id}`}
-                                                                                                onClick={(
+                                                                                                )
+                                                                                                    ? "bg-primary-muted"
+                                                                                                    : "row-hover"
+                                                                                            }`}
+                                                                                            id={
+                                                                                                user.id
+                                                                                            }
+                                                                                            key={
+                                                                                                user.id
+                                                                                            }
+                                                                                            onClick={(
+                                                                                                e
+                                                                                            ) =>
+                                                                                                toggleSelect(
+                                                                                                    user.id,
                                                                                                     e
-                                                                                                ) =>
-                                                                                                    e.stopPropagation()
-                                                                                                }
-                                                                                            >
-                                                                                                <UserAvatar
-                                                                                                    className="shrink-0"
-                                                                                                    colorIndex={
-                                                                                                        user.colorIndex
-                                                                                                    }
-                                                                                                    email={
-                                                                                                        user.email
-                                                                                                    }
-                                                                                                    name={
-                                                                                                        user.name
-                                                                                                    }
-                                                                                                    size="sm"
-                                                                                                    src={
-                                                                                                        user.avatarUrl ||
-                                                                                                        undefined
-                                                                                                    }
-                                                                                                    useGravatar={
-                                                                                                        user.useGravatar
-                                                                                                    }
-                                                                                                    userId={
-                                                                                                        user.id
-                                                                                                    }
-                                                                                                />
-                                                                                                <div>
-                                                                                                    {/* A long "Sam's profile" pill moves under the name when the row is short of room, so Actions keeps its space. */}
-                                                                                                    <div
-                                                                                                        className={
-                                                                                                            user.profileOwner
-                                                                                                                ? "flex flex-wrap items-center gap-x-2 gap-y-1"
-                                                                                                                : "flex items-center gap-2"
-                                                                                                        }
-                                                                                                    >
-                                                                                                        <p className="fx-name truncate font-medium text-default transition-colors group-hover:text-primary">
-                                                                                                            <Highlight
-                                                                                                                text={
-                                                                                                                    user.name
-                                                                                                                }
-                                                                                                            />
-                                                                                                        </p>
-                                                                                                        <Badge
-                                                                                                            size="sm"
-                                                                                                            variant={providerBadgeVariant(
-                                                                                                                user
-                                                                                                            )}
-                                                                                                        >
-                                                                                                            {providerLabel(
-                                                                                                                user
-                                                                                                            )}
-                                                                                                        </Badge>
-                                                                                                        {user.profileOwner ? (
-                                                                                                            <ProfileOwnerPill
-                                                                                                                insideLink
-                                                                                                                name={
-                                                                                                                    user.name
-                                                                                                                }
-                                                                                                                owner={
-                                                                                                                    user.profileOwner
-                                                                                                                }
-                                                                                                            />
-                                                                                                        ) : (
-                                                                                                            <>
-                                                                                                                {user.providerType ===
-                                                                                                                    "nuvio" &&
-                                                                                                                    (user.nuvioProfileId ??
-                                                                                                                        1) !==
-                                                                                                                        1 && (
-                                                                                                                        <Badge
-                                                                                                                            size="sm"
-                                                                                                                            variant="secondary"
-                                                                                                                        >
-                                                                                                                            Profile{" "}
-                                                                                                                            {
-                                                                                                                                user.nuvioProfileId
-                                                                                                                            }
-                                                                                                                        </Badge>
-                                                                                                                    )}
-                                                                                                                {user.stremioProfileId && (
-                                                                                                                    <Badge
-                                                                                                                        size="sm"
-                                                                                                                        variant="secondary"
-                                                                                                                    >
-                                                                                                                        Profile
-                                                                                                                    </Badge>
-                                                                                                                )}
-                                                                                                            </>
-                                                                                                        )}
-                                                                                                        {user.secondaryProviderType && (
-                                                                                                            <Badge
-                                                                                                                size="sm"
-                                                                                                                variant={providerBadgeVariant(
-                                                                                                                    {
-                                                                                                                        providerType:
-                                                                                                                            user.secondaryProviderType,
-                                                                                                                    }
-                                                                                                                )}
-                                                                                                            >
-                                                                                                                {providerTypeLabel(
-                                                                                                                    user.secondaryProviderType
-                                                                                                                )}
-                                                                                                            </Badge>
-                                                                                                        )}
-                                                                                                        {user.providerConnectionError && (
-                                                                                                            <SignInPill
-                                                                                                                onReconnect={
-                                                                                                                    openReconnect
-                                                                                                                }
-                                                                                                                user={
-                                                                                                                    user
-                                                                                                                }
-                                                                                                            />
-                                                                                                        )}
-                                                                                                    </div>
-                                                                                                    <p className="flex items-center gap-1.5 text-sm text-subtle">
-                                                                                                        {hideSensitive &&
-                                                                                                        !shownEmails.has(
+                                                                                                )
+                                                                                            }
+                                                                                        >
+                                                                                            <td className="px-4 py-4">
+                                                                                                <div
+                                                                                                    className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-all ${
+                                                                                                        selectedIds.has(
                                                                                                             user.id
                                                                                                         )
-                                                                                                            ? "••••••••"
-                                                                                                            : displayEmail(
-                                                                                                                  user.email
-                                                                                                              )}
-                                                                                                        {hideSensitive &&
-                                                                                                            !isTV &&
-                                                                                                            user.email && (
-                                                                                                                <button
-                                                                                                                    aria-label={
-                                                                                                                        shownEmails.has(
-                                                                                                                            user.id
-                                                                                                                        )
-                                                                                                                            ? "Hide email"
-                                                                                                                            : "Show email"
-                                                                                                                    }
-                                                                                                                    className="-m-0.5 rounded p-0.5 transition-colors hover:text-default"
-                                                                                                                    onClick={(
-                                                                                                                        e
-                                                                                                                    ) => {
-                                                                                                                        e.preventDefault();
-                                                                                                                        e.stopPropagation();
-                                                                                                                        setShownEmails(
-                                                                                                                            (
-                                                                                                                                prev
-                                                                                                                            ) => {
-                                                                                                                                const next =
-                                                                                                                                    new Set(
-                                                                                                                                        prev
-                                                                                                                                    );
-                                                                                                                                if (
-                                                                                                                                    next.has(
-                                                                                                                                        user.id
-                                                                                                                                    )
-                                                                                                                                ) {
-                                                                                                                                    next.delete(
-                                                                                                                                        user.id
-                                                                                                                                    );
-                                                                                                                                } else {
-                                                                                                                                    next.add(
-                                                                                                                                        user.id
-                                                                                                                                    );
-                                                                                                                                }
-                                                                                                                                return next;
-                                                                                                                            }
-                                                                                                                        );
-                                                                                                                    }}
-                                                                                                                    title={
-                                                                                                                        shownEmails.has(
-                                                                                                                            user.id
-                                                                                                                        )
-                                                                                                                            ? "Hide email"
-                                                                                                                            : "Show email"
-                                                                                                                    }
-                                                                                                                    type="button"
-                                                                                                                >
-                                                                                                                    {shownEmails.has(
-                                                                                                                        user.id
-                                                                                                                    ) ? (
-                                                                                                                        <EyeSlashIcon className="h-4 w-4" />
-                                                                                                                    ) : (
-                                                                                                                        <EyeIcon className="h-4 w-4" />
-                                                                                                                    )}
-                                                                                                                </button>
-                                                                                                            )}
-                                                                                                    </p>
-                                                                                                </div>
-                                                                                            </TVLink>
-                                                                                        </td>
-                                                                                        <td className="px-6 py-4">
-                                                                                            <StatusBadge
-                                                                                                status={
-                                                                                                    user.status
-                                                                                                }
-                                                                                            />
-                                                                                        </td>
-                                                                                        <td className="px-6 py-4 text-muted">
-                                                                                            {formatWatchTime(
-                                                                                                user.watchTime
-                                                                                            )}
-                                                                                        </td>
-                                                                                        <td className="px-6 py-4 text-muted text-sm">
-                                                                                            {
-                                                                                                user.lastSeen
-                                                                                            }
-                                                                                        </td>
-                                                                                        <td className="px-6 py-4">
-                                                                                            <div className="flex gap-1">
-                                                                                                {user.groups
-                                                                                                    .slice(
-                                                                                                        0,
-                                                                                                        2
-                                                                                                    )
-                                                                                                    .map(
-                                                                                                        (
-                                                                                                            group,
-                                                                                                            i
-                                                                                                        ) => (
-                                                                                                            <Badge
-                                                                                                                key={
-                                                                                                                    i
-                                                                                                                }
-                                                                                                                size="sm"
-                                                                                                                variant="primary"
-                                                                                                            >
-                                                                                                                {
-                                                                                                                    group
-                                                                                                                }
-                                                                                                            </Badge>
-                                                                                                        )
-                                                                                                    )}
-                                                                                                {user
-                                                                                                    .groups
-                                                                                                    .length >
-                                                                                                    2 && (
-                                                                                                    <Badge
-                                                                                                        size="sm"
-                                                                                                        variant="neutral"
-                                                                                                    >
-                                                                                                        +
-                                                                                                        {user
-                                                                                                            .groups
-                                                                                                            .length -
-                                                                                                            2}
-                                                                                                    </Badge>
-                                                                                                )}
-                                                                                            </div>
-                                                                                        </td>
-                                                                                        <td className="px-6 py-4 text-muted text-sm">
-                                                                                            {
-                                                                                                user.lastSync
-                                                                                            }
-                                                                                        </td>
-                                                                                        <td className="px-6 py-4">
-                                                                                            <div className="flex items-center gap-2">
-                                                                                                <LimitsButton
-                                                                                                    id={
+                                                                                                            ? "border-primary-solid bg-primary-solid"
+                                                                                                            : "border-default"
+                                                                                                    }`}
+                                                                                                >
+                                                                                                    {selectedIds.has(
                                                                                                         user.id
+                                                                                                    ) && (
+                                                                                                        <CheckIcon className="h-3 w-3 text-white" />
+                                                                                                    )}
+                                                                                                </div>
+                                                                                            </td>
+                                                                                            <td className="px-6 py-4">
+                                                                                                <TVLink
+                                                                                                    className="group flex items-center gap-3"
+                                                                                                    href={`/users/${user.id}`}
+                                                                                                    onClick={(
+                                                                                                        e
+                                                                                                    ) =>
+                                                                                                        e.stopPropagation()
                                                                                                     }
-                                                                                                    name={
-                                                                                                        user.name
-                                                                                                    }
-                                                                                                    summary={
-                                                                                                        limits[
-                                                                                                            user
-                                                                                                                .id
-                                                                                                        ] ||
-                                                                                                        null
-                                                                                                    }
-                                                                                                />
-                                                                                                {syncHistoryAccount(
-                                                                                                    user.providerType ||
-                                                                                                        "stremio",
-                                                                                                    user.secondaryProviderType
-                                                                                                ) && (
-                                                                                                    <SyncHistoryButton
-                                                                                                        account={
-                                                                                                            syncHistoryAccount(
-                                                                                                                user.providerType ||
-                                                                                                                    "stremio",
-                                                                                                                user.secondaryProviderType
-                                                                                                            )!
+                                                                                                >
+                                                                                                    <UserAvatar
+                                                                                                        className="shrink-0"
+                                                                                                        colorIndex={
+                                                                                                            user.colorIndex
+                                                                                                        }
+                                                                                                        email={
+                                                                                                            user.email
                                                                                                         }
                                                                                                         name={
                                                                                                             user.name
                                                                                                         }
-                                                                                                        pointer
                                                                                                         size="sm"
+                                                                                                        src={
+                                                                                                            user.avatarUrl ||
+                                                                                                            undefined
+                                                                                                        }
+                                                                                                        useGravatar={
+                                                                                                            user.useGravatar
+                                                                                                        }
                                                                                                         userId={
                                                                                                             user.id
                                                                                                         }
                                                                                                     />
-                                                                                                )}
-                                                                                                <Button
-                                                                                                    leftIcon={
-                                                                                                        <ArrowPathIcon className="h-4 w-4" />
-                                                                                                    }
-                                                                                                    onClick={async (
-                                                                                                        e
-                                                                                                    ) => {
-                                                                                                        e.stopPropagation();
-                                                                                                        try {
-                                                                                                            await api.syncUser(
+                                                                                                    <div>
+                                                                                                        {/* A long "Sam's profile" pill moves under the name when the row is short of room, so Actions keeps its space. */}
+                                                                                                        <div
+                                                                                                            className={
+                                                                                                                user.profileOwner
+                                                                                                                    ? "flex flex-wrap items-center gap-x-2 gap-y-1"
+                                                                                                                    : "flex items-center gap-2"
+                                                                                                            }
+                                                                                                        >
+                                                                                                            <p className="fx-name truncate font-medium text-default transition-colors group-hover:text-primary">
+                                                                                                                <Highlight
+                                                                                                                    text={
+                                                                                                                        user.name
+                                                                                                                    }
+                                                                                                                />
+                                                                                                            </p>
+                                                                                                            <Badge
+                                                                                                                size="sm"
+                                                                                                                variant={providerBadgeVariant(
+                                                                                                                    user
+                                                                                                                )}
+                                                                                                            >
+                                                                                                                {providerLabel(
+                                                                                                                    user
+                                                                                                                )}
+                                                                                                            </Badge>
+                                                                                                            {user.profileOwner ? (
+                                                                                                                <ProfileOwnerPill
+                                                                                                                    insideLink
+                                                                                                                    name={
+                                                                                                                        user.name
+                                                                                                                    }
+                                                                                                                    owner={
+                                                                                                                        user.profileOwner
+                                                                                                                    }
+                                                                                                                />
+                                                                                                            ) : (
+                                                                                                                <>
+                                                                                                                    {user.providerType ===
+                                                                                                                        "nuvio" &&
+                                                                                                                        (user.nuvioProfileId ??
+                                                                                                                            1) !==
+                                                                                                                            1 && (
+                                                                                                                            <Badge
+                                                                                                                                size="sm"
+                                                                                                                                variant="secondary"
+                                                                                                                            >
+                                                                                                                                Profile{" "}
+                                                                                                                                {
+                                                                                                                                    user.nuvioProfileId
+                                                                                                                                }
+                                                                                                                            </Badge>
+                                                                                                                        )}
+                                                                                                                    {user.stremioProfileId && (
+                                                                                                                        <Badge
+                                                                                                                            size="sm"
+                                                                                                                            variant="secondary"
+                                                                                                                        >
+                                                                                                                            Profile
+                                                                                                                        </Badge>
+                                                                                                                    )}
+                                                                                                                </>
+                                                                                                            )}
+                                                                                                            {user.secondaryProviderType && (
+                                                                                                                <Badge
+                                                                                                                    size="sm"
+                                                                                                                    variant={providerBadgeVariant(
+                                                                                                                        {
+                                                                                                                            providerType:
+                                                                                                                                user.secondaryProviderType,
+                                                                                                                        }
+                                                                                                                    )}
+                                                                                                                >
+                                                                                                                    {providerTypeLabel(
+                                                                                                                        user.secondaryProviderType
+                                                                                                                    )}
+                                                                                                                </Badge>
+                                                                                                            )}
+                                                                                                            {user.providerConnectionError && (
+                                                                                                                <SignInPill
+                                                                                                                    onReconnect={
+                                                                                                                        openReconnect
+                                                                                                                    }
+                                                                                                                    user={
+                                                                                                                        user
+                                                                                                                    }
+                                                                                                                />
+                                                                                                            )}
+                                                                                                        </div>
+                                                                                                        <p className="flex items-center gap-1.5 text-sm text-subtle">
+                                                                                                            {hideSensitive &&
+                                                                                                            !shownEmails.has(
                                                                                                                 user.id
-                                                                                                            );
-                                                                                                            toast.success(
-                                                                                                                `Synced ${user.name} successfully`
-                                                                                                            );
-                                                                                                        } catch (err: any) {
-                                                                                                            toast.error(
-                                                                                                                err.message ||
-                                                                                                                    `Failed to sync ${user.name}`
-                                                                                                            );
+                                                                                                            )
+                                                                                                                ? "••••••••"
+                                                                                                                : displayEmail(
+                                                                                                                      user.email
+                                                                                                                  )}
+                                                                                                            {hideSensitive &&
+                                                                                                                !isTV &&
+                                                                                                                user.email && (
+                                                                                                                    <button
+                                                                                                                        aria-label={
+                                                                                                                            shownEmails.has(
+                                                                                                                                user.id
+                                                                                                                            )
+                                                                                                                                ? "Hide email"
+                                                                                                                                : "Show email"
+                                                                                                                        }
+                                                                                                                        className="-m-0.5 rounded p-0.5 transition-colors hover:text-default"
+                                                                                                                        onClick={(
+                                                                                                                            e
+                                                                                                                        ) => {
+                                                                                                                            e.preventDefault();
+                                                                                                                            e.stopPropagation();
+                                                                                                                            setShownEmails(
+                                                                                                                                (
+                                                                                                                                    prev
+                                                                                                                                ) => {
+                                                                                                                                    const next =
+                                                                                                                                        new Set(
+                                                                                                                                            prev
+                                                                                                                                        );
+                                                                                                                                    if (
+                                                                                                                                        next.has(
+                                                                                                                                            user.id
+                                                                                                                                        )
+                                                                                                                                    ) {
+                                                                                                                                        next.delete(
+                                                                                                                                            user.id
+                                                                                                                                        );
+                                                                                                                                    } else {
+                                                                                                                                        next.add(
+                                                                                                                                            user.id
+                                                                                                                                        );
+                                                                                                                                    }
+                                                                                                                                    return next;
+                                                                                                                                }
+                                                                                                                            );
+                                                                                                                        }}
+                                                                                                                        title={
+                                                                                                                            shownEmails.has(
+                                                                                                                                user.id
+                                                                                                                            )
+                                                                                                                                ? "Hide email"
+                                                                                                                                : "Show email"
+                                                                                                                        }
+                                                                                                                        type="button"
+                                                                                                                    >
+                                                                                                                        {shownEmails.has(
+                                                                                                                            user.id
+                                                                                                                        ) ? (
+                                                                                                                            <EyeSlashIcon className="h-4 w-4" />
+                                                                                                                        ) : (
+                                                                                                                            <EyeIcon className="h-4 w-4" />
+                                                                                                                        )}
+                                                                                                                    </button>
+                                                                                                                )}
+                                                                                                        </p>
+                                                                                                    </div>
+                                                                                                </TVLink>
+                                                                                            </td>
+                                                                                            <td className="px-6 py-4">
+                                                                                                <StatusBadge
+                                                                                                    status={
+                                                                                                        user.status
+                                                                                                    }
+                                                                                                />
+                                                                                            </td>
+                                                                                            <td className="px-6 py-4 text-muted">
+                                                                                                {formatWatchTime(
+                                                                                                    user.watchTime
+                                                                                                )}
+                                                                                            </td>
+                                                                                            <td className="px-6 py-4 text-muted text-sm">
+                                                                                                {
+                                                                                                    user.lastSeen
+                                                                                                }
+                                                                                            </td>
+                                                                                            <td className="px-6 py-4">
+                                                                                                <div className="flex gap-1">
+                                                                                                    {user.groups
+                                                                                                        .slice(
+                                                                                                            0,
+                                                                                                            2
+                                                                                                        )
+                                                                                                        .map(
+                                                                                                            (
+                                                                                                                group,
+                                                                                                                i
+                                                                                                            ) => (
+                                                                                                                <Badge
+                                                                                                                    key={
+                                                                                                                        i
+                                                                                                                    }
+                                                                                                                    size="sm"
+                                                                                                                    variant="primary"
+                                                                                                                >
+                                                                                                                    {
+                                                                                                                        group
+                                                                                                                    }
+                                                                                                                </Badge>
+                                                                                                            )
+                                                                                                        )}
+                                                                                                    {user
+                                                                                                        .groups
+                                                                                                        .length >
+                                                                                                        2 && (
+                                                                                                        <Badge
+                                                                                                            size="sm"
+                                                                                                            variant="neutral"
+                                                                                                        >
+                                                                                                            +
+                                                                                                            {user
+                                                                                                                .groups
+                                                                                                                .length -
+                                                                                                                2}
+                                                                                                        </Badge>
+                                                                                                    )}
+                                                                                                </div>
+                                                                                            </td>
+                                                                                            <td className="px-6 py-4 text-muted text-sm">
+                                                                                                {
+                                                                                                    user.lastSync
+                                                                                                }
+                                                                                            </td>
+                                                                                            <td className="px-6 py-4">
+                                                                                                <div className="flex items-center gap-2">
+                                                                                                    <LimitsButton
+                                                                                                        id={
+                                                                                                            user.id
                                                                                                         }
-                                                                                                    }}
-                                                                                                    size="sm"
-                                                                                                    variant="secondary"
-                                                                                                >
-                                                                                                    Sync
-                                                                                                </Button>
-                                                                                            </div>
-                                                                                        </td>
-                                                                                    </SortableUserRow>
-                                                                                )
+                                                                                                        name={
+                                                                                                            user.name
+                                                                                                        }
+                                                                                                        summary={
+                                                                                                            limits[
+                                                                                                                user
+                                                                                                                    .id
+                                                                                                            ] ||
+                                                                                                            null
+                                                                                                        }
+                                                                                                    />
+                                                                                                    {historyAccount && (
+                                                                                                        <SyncHistoryButton
+                                                                                                            account={
+                                                                                                                historyAccount
+                                                                                                            }
+                                                                                                            name={
+                                                                                                                user.name
+                                                                                                            }
+                                                                                                            pointer
+                                                                                                            size="sm"
+                                                                                                            userId={
+                                                                                                                user.id
+                                                                                                            }
+                                                                                                        />
+                                                                                                    )}
+                                                                                                    <Button
+                                                                                                        leftIcon={
+                                                                                                            <ArrowPathIcon className="h-4 w-4" />
+                                                                                                        }
+                                                                                                        onClick={async (
+                                                                                                            e
+                                                                                                        ) => {
+                                                                                                            e.stopPropagation();
+                                                                                                            try {
+                                                                                                                await api.syncUser(
+                                                                                                                    user.id
+                                                                                                                );
+                                                                                                                toast.success(
+                                                                                                                    `Synced ${user.name} successfully`
+                                                                                                                );
+                                                                                                            } catch (err) {
+                                                                                                                toast.error(
+                                                                                                                    readErrorMessage(
+                                                                                                                        err,
+                                                                                                                        `Failed to sync ${user.name}`
+                                                                                                                    )
+                                                                                                                );
+                                                                                                            }
+                                                                                                        }}
+                                                                                                        size="sm"
+                                                                                                        variant="secondary"
+                                                                                                    >
+                                                                                                        Sync
+                                                                                                    </Button>
+                                                                                                </div>
+                                                                                            </td>
+                                                                                        </SortableUserRow>
+                                                                                    );
+                                                                                }
                                                                             )}
                                                                         </AnimatePresence>
                                                                     </SortableContext>
@@ -2670,7 +2674,6 @@ function UserCard({
     /** Their Limits pill's state, from the page's overview. */
     limits?: LimitsSummary | null;
 }) {
-    const { hideSensitive } = useTheme();
     const router = useRouter();
     const { isOpen, position, handleContextMenu, close } = useContextMenu();
     const [showActions, setShowActions] = useState(false);
@@ -2846,8 +2849,10 @@ function UserCard({
                                 try {
                                     await api.syncUser(id);
                                     toast.success(`Synced ${user.name} successfully`);
-                                } catch (err: any) {
-                                    toast.error(err.message || `Failed to sync ${user.name}`);
+                                } catch (err) {
+                                    toast.error(
+                                        readErrorMessage(err, `Failed to sync ${user.name}`)
+                                    );
                                 } finally {
                                     onSyncEnd(id);
                                 }
@@ -2981,7 +2986,7 @@ function UserCard({
                                       label: "Sync",
                                       onClick: () => {
                                           void handleSync({
-                                              stopPropagation: () => {},
+                                              stopPropagation: () => undefined,
                                           } as React.MouseEvent);
                                       },
                                       tone: "main" as const,

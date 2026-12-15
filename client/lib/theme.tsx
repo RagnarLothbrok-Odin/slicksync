@@ -431,10 +431,10 @@ function solidFor(hex: string): { solid: string; hover: string } {
     }
     const toHex = (c: { r: number; g: number; b: number }) =>
         `#${[c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
-    const darker = (c: { r: number; g: number; b: number }, t: number) => ({
-        b: c.b * (1 - t),
-        g: c.g * (1 - t),
-        r: c.r * (1 - t),
+    const darker = (c: { r: number; g: number; b: number }, amount: number) => ({
+        b: c.b * (1 - amount),
+        g: c.g * (1 - amount),
+        r: c.r * (1 - amount),
     });
     let t = 0;
     let solid = rgb;

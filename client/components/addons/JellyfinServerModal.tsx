@@ -492,7 +492,7 @@ export function JellyfinServerModal({
                         <div>
                             <span className={label}>Already in SlickSync</span>
                             <div className="space-y-2">
-                                {known!.map((k) => {
+                                {known?.map((k) => {
                                     const on = picked?.url === k.url;
                                     const who =
                                         k.people.length <= 2

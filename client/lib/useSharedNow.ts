@@ -15,7 +15,9 @@ function tick() {
         return;
     }
     now = Date.now();
-    listeners.forEach((l) => l());
+    listeners.forEach((l) => {
+        l();
+    });
 }
 
 function subscribe(listener: () => void) {

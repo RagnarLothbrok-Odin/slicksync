@@ -27,7 +27,7 @@ function Stop({
             {children}
         </TVFocusable>
     ) : (
-        <>{children}</>
+        children
     );
 }
 const focusIn = (e: HTMLElement | null) => e?.querySelector<HTMLElement>("input")?.focus();

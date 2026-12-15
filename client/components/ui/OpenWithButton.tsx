@@ -8,7 +8,7 @@
 // only "Play on a device" shows (TVPlayOnDevice).
 
 import { ChevronDownIcon, PlayIcon, TvIcon } from "@heroicons/react/24/outline";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { TVFocusable } from "@/components/tv/TVFocusable";
 import { useTVModal } from "@/components/tv/useTVModal";
@@ -175,7 +175,6 @@ export function OpenWithButton({
     type: "movie" | "series";
     isTV?: boolean;
 }) {
-    const fieldId1 = useId();
     const [targets, setTargets] = useState<OpenTargets | null>(null);
     // Read straight away: nothing renders until the targets load, on the client.
     const [chosen, setChosen] = useState<OpenWithAppId | null>(() =>

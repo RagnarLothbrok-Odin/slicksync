@@ -74,7 +74,7 @@ export default function GuideTopicPage() {
             ) : entry.href ? (
                 <V2Button
                     icon={<ArrowTopRightOnSquareIcon className="h-4 w-4" />}
-                    onClick={() => router.push(entry.href!)}
+                    onClick={() => entry.href && router.push(entry.href)}
                     primary
                 >
                     {entry.linkLabel || "Go there"}
@@ -245,7 +245,10 @@ export default function GuideTopicPage() {
                                                 {(() => {
                                                     const go = (
                                                         <Button
-                                                            onClick={() => router.push(entry.href!)}
+                                                            onClick={() =>
+                                                                entry.href &&
+                                                                router.push(entry.href)
+                                                            }
                                                             rightIcon={
                                                                 <ArrowTopRightOnSquareIcon className="h-4 w-4" />
                                                             }
@@ -259,7 +262,8 @@ export default function GuideTopicPage() {
                                                         <div className="inline-block">
                                                             <TVFocusable
                                                                 onEnterPress={() =>
-                                                                    router.push(entry.href!)
+                                                                    entry.href &&
+                                                                    router.push(entry.href)
                                                                 }
                                                             >
                                                                 {go}

@@ -32,7 +32,7 @@ export function PersonPushRow({
     const [supported, setSupported] = useState<boolean | null>(null);
     const [available, setAvailable] = useState<boolean | null>(null);
     const [on, setOn] = useState(false);
-    const [revision, setRevision] = useState(0);
+    const [, setRevision] = useState(0);
     useEffect(() => {
         const refresh = () => setRevision((value) => value + 1);
         window.addEventListener("personal-devices-changed", refresh);

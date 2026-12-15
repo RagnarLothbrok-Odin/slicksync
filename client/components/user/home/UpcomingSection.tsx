@@ -57,7 +57,7 @@ export function UpcomingSection({ view }: { view: "grid" | "list" }) {
                     setItems({ forUser: userId, list: r.items });
                 }
             })
-            .catch(() => {});
+            .catch(() => undefined);
         return () => {
             stale = true;
         };

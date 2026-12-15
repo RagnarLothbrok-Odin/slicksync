@@ -119,9 +119,9 @@ import {
     type User,
 } from "@/lib/api";
 import { usePageArrangement, usePageDesign } from "@/lib/arrange";
-import { CHART_TOOLTIP_LABEL_STYLE, CHART_TOOLTIP_STYLE } from "@/lib/chartTooltip";
 import { copyToClipboard } from "@/lib/clipboard";
 import { fxCollapseRow, fxOn } from "@/lib/effects";
+import { readErrorMessage } from "@/lib/errors";
 import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLayoutMode } from "@/lib/layout-mode";
 import { MEMBERSHIP_PICKS } from "@/lib/membershipPicks";
@@ -191,11 +191,9 @@ function formatMinutes(minutes: number): string {
 }
 
 // Memoized tooltip style to avoid recreating on each render (Vercel best practice: rerender-memo-with-default-value)
-const TOOLTIP_STYLE = CHART_TOOLTIP_STYLE;
-const TOOLTIP_LABEL_STYLE = CHART_TOOLTIP_LABEL_STYLE;
 
 // Memoized chart components to prevent unnecessary re-renders (Vercel best practice: rerender-memo)
-const WatchTimeChart = memo(function WatchTimeChart({ data }: { data: WatchTimeDataPoint[] }) {
+const WatchTimeChart = memo(function WatchTimeChartView({ data }: { data: WatchTimeDataPoint[] }) {
     // Calculate max minutes to determine ticks dynamically
     const maxMinutes = Math.max(...data.map((d) => d.minutes), 60);
     const hourTicks = Math.ceil(maxMinutes / 30);
@@ -235,7 +233,7 @@ const WatchTimeChart = memo(function WatchTimeChart({ data }: { data: WatchTimeD
     );
 });
 
-const ContentBreakdownChart = memo(function ContentBreakdownChart({
+const ContentBreakdownChart = memo(function ContentBreakdownChartView({
     data,
 }: {
     data: WatchTimeDataPoint[];
@@ -364,8 +362,8 @@ export default function UserDetailPage() {
             a.click();
             URL.revokeObjectURL(url);
             toast.success("History exported");
-        } catch (err: any) {
-            toast.error(err.message || "Failed to export history");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to export history"));
         } finally {
             setIsExportingHistory(false);
         }
@@ -382,7 +380,7 @@ export default function UserDetailPage() {
                     setMergeInfo(res.info);
                 }
             })
-            .catch(() => {});
+            .catch(() => undefined);
         return () => {
             cancelled = true;
         };
@@ -402,8 +400,8 @@ export default function UserDetailPage() {
             const preview = await api.getMergePreview(params.id as string, candidate.id);
             setMergePreview(preview);
             setIsMergeModalOpen(true);
-        } catch (err: any) {
-            toast.error(err.message || "Failed to load merge preview");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to load merge preview"));
         }
     };
 
@@ -423,8 +421,8 @@ export default function UserDetailPage() {
             ]);
             setUser(userData);
             setMergeInfo(infoRes.info);
-        } catch (err: any) {
-            toast.error(err.message || "Failed to merge accounts");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to merge accounts"));
         } finally {
             setIsMerging(false);
         }
@@ -470,8 +468,8 @@ export default function UserDetailPage() {
             const userData = await api.getUser(params.id as string);
             setUser(userData);
             setMergeCandidate(null);
-        } catch (err: any) {
-            toast.error(err.message || "Failed to undo merge");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to undo merge"));
         } finally {
             setIsUndoing(false);
         }
@@ -486,7 +484,7 @@ export default function UserDetailPage() {
     }, []);
 
     // Data state
-    const [user, setUser] = useState<any>(null);
+    const [user, setUser] = useState<Awaited<ReturnType<typeof api.getUser>> | null>(null);
 
     // Page design v2 (Themes → Page design): the same page and the same handlers,
     // drawn as a header, a numbers strip and three sections the account can move,
@@ -581,8 +579,8 @@ export default function UserDetailPage() {
             toast.success("Cinemeta patched", { line: r.summary });
             setCinemetaOpen(false);
             await loadCinemeta();
-        } catch (e: any) {
-            toast.error(e?.message || "Could not patch Cinemeta");
+        } catch (e) {
+            toast.error(readErrorMessage(e, "Could not patch Cinemeta"));
         } finally {
             setCinemetaBusy(false);
         }
@@ -598,8 +596,8 @@ export default function UserDetailPage() {
             toast.success("Cinemeta restored to its original state");
             setCinemetaOpen(false);
             await loadCinemeta();
-        } catch (e: any) {
-            toast.error(e?.message || "Could not restore Cinemeta");
+        } catch (e) {
+            toast.error(readErrorMessage(e, "Could not restore Cinemeta"));
         } finally {
             setCinemetaBusy(false);
         }
@@ -613,7 +611,7 @@ export default function UserDetailPage() {
         setIsTogglingTrax(true);
         try {
             const r = await api.setTraxAddon(params.id as string, next);
-            setUser((prev: any) => (prev ? { ...prev, traxAddonEnabled: r.enabled } : prev));
+            setUser((prev) => (prev ? { ...prev, traxAddonEnabled: r.enabled } : prev));
             setTraxManifestUrl(r.manifestUrl || null);
             if (r.enabled) {
                 toast.success(
@@ -624,17 +622,20 @@ export default function UserDetailPage() {
             } else {
                 toast.success("SlickTrax addon turned off", { line: "The next sync removes it." });
             }
-        } catch (err: any) {
-            toast.error(err.message || "Failed to toggle SlickTrax Addon");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to toggle SlickTrax Addon"));
         } finally {
             setIsTogglingTrax(false);
         }
     };
-    const [groups, setGroups] = useState<any[]>([]);
+    const [groups, setGroups] = useState<Awaited<ReturnType<typeof api.getGroups>>>([]);
     const [watchTimeData, setWatchTimeData] = useState<WatchTimeDataPoint[]>([]);
-    const [totalWatchTimeSeconds, setTotalWatchTimeSeconds] = useState(0);
-    const [streaks, setStreaks] = useState<any>(null);
-    const [metricsData, setMetricsData] = useState<any>(null);
+    const [streaks, setStreaks] = useState<Awaited<ReturnType<typeof api.getUserStreaks>> | null>(
+        null
+    );
+    const [metricsData, setMetricsData] = useState<Awaited<
+        ReturnType<typeof api.getMetrics>
+    > | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [providerAddonsLoading, setProviderAddonsLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
@@ -688,9 +689,9 @@ export default function UserDetailPage() {
         try {
             const plan = await api.getUserSyncPlan(params.id as string);
             setSyncPlan(plan);
-        } catch (err: any) {
+        } catch (err) {
             console.error("Failed to fetch sync plan:", err);
-            setSyncPlanError(err?.message || "Failed to fetch sync plan");
+            setSyncPlanError(readErrorMessage(err, "Failed to fetch sync plan"));
         } finally {
             setSyncPlanLoading(false);
         }
@@ -729,7 +730,7 @@ export default function UserDetailPage() {
         const targetId = String(params.id);
         const targetUsername = user?.username?.toLowerCase();
 
-        return metricsData.watchSessions.filter((s: any) => {
+        return metricsData.watchSessions.filter((s) => {
             const sessionId = String(s.user.id);
             const sessionUsername = s.user.username?.toLowerCase();
 
@@ -738,8 +739,13 @@ export default function UserDetailPage() {
     }, [metricsData, params.id, user]);
 
     const userTopItems = useMemo(() => {
-        const itemsMap = new Map<string, any>();
-        userSessions.forEach((s: any) => {
+        const itemsMap = new Map<
+            string,
+            Pick<(typeof userSessions)[number]["item"], "id" | "name" | "poster" | "type"> & {
+                watchTime: number;
+            }
+        >();
+        userSessions.forEach((s) => {
             if (!itemsMap.has(s.item.id)) {
                 itemsMap.set(s.item.id, {
                     id: s.item.id,
@@ -752,12 +758,13 @@ export default function UserDetailPage() {
             const item = itemsMap.get(s.item.id);
             // Use durationSeconds if session is complete, otherwise use elapsed time
             const sessionStart = new Date(s.startTime).getTime();
-            const sessionEnd = s.endTime ? new Date(s.endTime).getTime() : nowTick;
             const duration = s.endTime
                 ? s.durationSeconds || 0
                 : Math.max(0, (nowTick - sessionStart) / 1000);
 
-            item.watchTime += duration / 60;
+            if (item) {
+                item.watchTime += duration / 60;
+            }
         });
         const sorted = Array.from(itemsMap.values()).sort((a, b) => b.watchTime - a.watchTime);
         const maxTime = sorted[0]?.watchTime || 1;
@@ -769,10 +776,7 @@ export default function UserDetailPage() {
     const userRecentActivity = useMemo(
         () =>
             [...userSessions]
-                .sort(
-                    (a: any, b: any) =>
-                        new Date(b.startTime).getTime() - new Date(a.startTime).getTime()
-                )
+                .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime())
                 .slice(0, 5),
         [userSessions]
     );
@@ -782,7 +786,7 @@ export default function UserDetailPage() {
     // and never while the tab is hidden. It used to run once a second for
     // the life of the page, re-rendering everything on it each time.
     const hasLiveSession =
-        (metricsData?.nowPlaying?.length ?? 0) > 0 || userSessions.some((s: any) => !s.endTime);
+        (metricsData?.nowPlaying?.length ?? 0) > 0 || userSessions.some((s) => !s.endTime);
     useEffect(() => {
         if (!hasLiveSession) {
             return;
@@ -797,7 +801,7 @@ export default function UserDetailPage() {
 
     const liveTodayMinutes = useMemo(() => {
         let totalSeconds = 0;
-        userSessions.forEach((s: any) => {
+        userSessions.forEach((s) => {
             const sessionStart = new Date(s.startTime).getTime();
             const sessionEnd = s.endTime ? new Date(s.endTime).getTime() : nowTick;
             const start = Math.max(sessionStart, dateBoundaries.todayStart);
@@ -810,7 +814,7 @@ export default function UserDetailPage() {
 
     const liveWeekMinutes = useMemo(() => {
         let totalSeconds = 0;
-        userSessions.forEach((s: any) => {
+        userSessions.forEach((s) => {
             const sessionStart = new Date(s.startTime).getTime();
             const sessionEnd = s.endTime ? new Date(s.endTime).getTime() : nowTick;
             const start = Math.max(sessionStart, dateBoundaries.weekStart);
@@ -830,8 +834,8 @@ export default function UserDetailPage() {
         let extraSeconds = 0;
         if (metricsData?.nowPlaying) {
             metricsData.nowPlaying
-                .filter((np: any) => np.user.id === params.id || np.user.username === user.username)
-                .forEach((np: any) => {
+                .filter((np) => np.user.id === params.id || np.user.username === user.username)
+                .forEach((np) => {
                     const startMs = np.watchedAtTimestamp || new Date(np.watchedAt).getTime();
                     if (startMs) {
                         extraSeconds += Math.max(0, (nowTick - startMs) / 1000);
@@ -843,9 +847,7 @@ export default function UserDetailPage() {
     }, [user, metricsData, nowTick, params.id]);
 
     // UI state for user detail page
-    const [showColorPicker, setShowColorPicker] = useState(false);
     const [showAvatarPicker, setShowAvatarPicker] = useState(false);
-    const [expiresAtValue, setExpiresAtValue] = useState("");
     const avatarRef = useRef<HTMLDivElement>(null);
 
     // DnD sensors (now handled by DraggableList)
@@ -876,23 +878,15 @@ export default function UserDetailPage() {
                     }
                 });
             try {
-                const [
-                    userData,
-                    groupsData,
-                    watchTime,
-                    topItemsData,
-                    streaksData,
-                    metrics,
-                    groupAddonsData,
-                ] = await Promise.all([
-                    api.getUser(params.id as string),
-                    api.getGroups(),
-                    api.getUserWatchTime(params.id as string, "year").catch(() => null),
-                    api.getUserTopItems(params.id as string, 5).catch(() => []),
-                    api.getUserStreaks(params.id as string).catch(() => null),
-                    api.getMetrics("7d").catch(() => null),
-                    api.getUserGroupAddons(params.id as string).catch(() => []),
-                ]);
+                const [userData, groupsData, watchTime, streaksData, metrics, groupAddonsData] =
+                    await Promise.all([
+                        api.getUser(params.id as string),
+                        api.getGroups(),
+                        api.getUserWatchTime(params.id as string, "year").catch(() => null),
+                        api.getUserStreaks(params.id as string).catch(() => null),
+                        api.getMetrics("7d").catch(() => null),
+                        api.getUserGroupAddons(params.id as string).catch(() => []),
+                    ]);
                 if (cancelled) {
                     return;
                 }
@@ -901,13 +895,6 @@ export default function UserDetailPage() {
                 setStreaks(streaksData);
                 setMetricsData(metrics);
                 setGroupAddons(groupAddonsData || []);
-
-                // Set total watch time from absolute user total (minutes -> seconds)
-                if ((userData as any)?.watchTime !== undefined) {
-                    setTotalWatchTimeSeconds((userData as any).watchTime * 60);
-                } else if (watchTime) {
-                    setTotalWatchTimeSeconds(watchTime.totalWatchTimeSeconds || 0);
-                }
 
                 // Set excluded and protected addons from user data
                 if (userData?.excludedAddons) {
@@ -922,18 +909,15 @@ export default function UserDetailPage() {
                     // Use byDate from API response (fixed interface)
                     const periods = watchTime.byDate || [];
                     // Sort by date just in case
-                    periods.sort(
-                        (a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()
-                    );
+                    periods.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-                    const transformed = periods.map((p: any) => ({
+                    const transformed = periods.map((p) => ({
                         date: p.date,
                         minutes: Math.round((p.watchTimeSeconds || 0) / 60),
                         movies: p.movies || 0,
                         series: p.shows || 0,
                     }));
                     setWatchTimeData(transformed);
-                    setTotalWatchTimeSeconds(watchTime.totalWatchTimeSeconds || 0);
                 }
             } catch (err) {
                 if (!cancelled) {
@@ -976,7 +960,9 @@ export default function UserDetailPage() {
             return;
         }
         const byKey = new Map([...prev, ...next].map((a) => [keyOf(a), a] as const));
-        setStremioAddons(plan.order.map((k) => byKey.get(k)!));
+        setStremioAddons(
+            plan.order.map((k) => byKey.get(k)).filter((value) => value !== undefined)
+        );
         setSyncChanged({ added: new Set(plan.added), removed: new Set(plan.removed) });
         // The removed ones are said so for a moment, then close up; the green edge fades by itself.
         window.setTimeout(async () => {
@@ -1035,7 +1021,7 @@ export default function UserDetailPage() {
             colorIndex?: number;
             alsoOnServer?: boolean;
         }) => {
-            setUser((prev: any) => (prev ? { ...prev, ...data } : null));
+            setUser((prev) => (prev ? { ...prev, ...data } : null));
             await api.updateUser(params.id as string, data);
             // Their server too, when asked (server/utils/serverAvatars.js). The
             // picture is saved here either way; only the server half can fail.
@@ -1053,30 +1039,6 @@ export default function UserDetailPage() {
         [params.id]
     );
 
-    // Handle color change
-    const handleColorChange = useCallback(
-        async (colorIndex: number) => {
-            // Optimistic update
-            setUser((prev: any) => (prev ? { ...prev, colorIndex } : null));
-
-            try {
-                await api.updateUser(params.id as string, { colorIndex });
-                toast.success("User color updated");
-            } catch (err: any) {
-                toast.error(err.message || "Failed to update user color");
-                // Refresh to revert; if that fails too, the optimistic colour stays
-                try {
-                    const userData = await api.getUser(params.id as string);
-                    setUser(userData);
-                } catch {
-                    /* leave as is */
-                }
-            }
-        },
-        [params.id]
-    );
-
-    // Handle username update
     const handleUsernameUpdate = useCallback(
         async (newUsername: string) => {
             try {
@@ -1085,8 +1047,8 @@ export default function UserDetailPage() {
                 // Refresh user data
                 const userData = await api.getUser(params.id as string);
                 setUser(userData);
-            } catch (err: any) {
-                toast.error(err.message || "Failed to update username");
+            } catch (err) {
+                toast.error(readErrorMessage(err, "Failed to update username"));
             }
         },
         [params.id]
@@ -1095,15 +1057,14 @@ export default function UserDetailPage() {
     // Handle expiresAt change
     const handleExpiresAtChange = useCallback(
         async (value: string) => {
-            setExpiresAtValue(value);
             try {
                 await api.updateUser(params.id as string, { expiresAt: value || null });
                 toast.success("Expiration date updated");
                 // Refresh user data
                 const userData = await api.getUser(params.id as string);
                 setUser(userData);
-            } catch (err: any) {
-                toast.error(err.message || "Failed to update expiration date");
+            } catch (err) {
+                toast.error(readErrorMessage(err, "Failed to update expiration date"));
             }
         },
         [params.id]
@@ -1146,8 +1107,8 @@ export default function UserDetailPage() {
                 // Refresh user data
                 const userData = await api.getUser(params.id as string);
                 setUser(userData);
-            } catch (err: any) {
-                toast.error(err.message || "Failed to update group");
+            } catch (err) {
+                toast.error(readErrorMessage(err, "Failed to update group"));
             }
         },
         [params.id]
@@ -1162,8 +1123,8 @@ export default function UserDetailPage() {
             // Refresh user data
             const userData = await api.getUser(params.id as string);
             setUser(userData);
-        } catch (err: any) {
-            toast.error(err.message || "Failed to toggle user status");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to toggle user status"));
         }
     }, [params.id, user?.isActive]);
 
@@ -1185,8 +1146,8 @@ export default function UserDetailPage() {
             // Refresh user data
             const stremioAddonsData = await api.getUserStremioAddons(params.id as string);
             setStremioAddons(stremioAddonsData || []);
-        } catch (err: any) {
-            toast.error(err.message || "Could not clear their addons");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Could not clear their addons"));
         }
     }, [params.id, stremioAddons]);
 
@@ -1207,7 +1168,7 @@ export default function UserDetailPage() {
             try {
                 await api.updateUserExcludedAddons(params.id as string, Array.from(newExcluded));
                 toast.success(wasExcluded ? "Addon included" : "Addon excluded");
-            } catch (err: any) {
+            } catch (err) {
                 // Revert on error - a new Set, so React sees the change
                 const reverted = new Set(newExcluded);
                 if (wasExcluded) {
@@ -1216,7 +1177,7 @@ export default function UserDetailPage() {
                     reverted.delete(addonId);
                 }
                 setExcludedAddonIds(reverted);
-                toast.error(err.message || "Failed to update addon");
+                toast.error(readErrorMessage(err, "Failed to update addon"));
             }
         },
         [params.id, excludedAddonIds]
@@ -1235,8 +1196,8 @@ export default function UserDetailPage() {
                 }
                 setProtectedAddonNames(newProtected);
                 toast.success(result.message);
-            } catch (err: any) {
-                toast.error(err.message || "Failed to update addon protection");
+            } catch (err) {
+                toast.error(readErrorMessage(err, "Failed to update addon protection"));
             }
         },
         [params.id, protectedAddonNames]
@@ -1252,8 +1213,8 @@ export default function UserDetailPage() {
                     prev.filter((a) => a.transportUrl !== addonRef && a.manifest?.name !== addonRef)
                 );
                 toast.success("Addon removed from account");
-            } catch (err: any) {
-                toast.error(err.message || "Failed to remove addon");
+            } catch (err) {
+                toast.error(readErrorMessage(err, "Failed to remove addon"));
             }
         },
         [params.id]
@@ -1265,7 +1226,7 @@ export default function UserDetailPage() {
             return;
         }
         try {
-            toast.success(`Importing addons from ${user.username || user.name}...`);
+            toast.success(`Importing addons from ${user.username || user.name || "User"}...`);
             const result = await api.importUserAddons(user.id);
             toast.success(
                 result.message ||
@@ -1286,8 +1247,8 @@ export default function UserDetailPage() {
             } catch (e) {
                 console.error("Failed to refresh addons after import", e);
             }
-        } catch (err: any) {
-            toast.error(err.message || "Failed to import addons");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to import addons"));
         }
     }, [user, params.id]);
 
@@ -1312,15 +1273,15 @@ export default function UserDetailPage() {
 
             try {
                 const groupId =
-                    user.groupIds && user.groupIds.length > 0 ? user.groupIds[0] : user.groupId;
+                    user?.groupIds && user.groupIds.length > 0 ? user.groupIds[0] : user?.groupId;
                 if (groupId) {
                     const stringIds = newAddons.map((a) => String(a.id));
                     await api.reorderGroupAddons(groupId, stringIds);
                     toast.success("Group addon order updated");
                 }
-            } catch (err: any) {
+            } catch (err) {
                 setGroupAddons(groupAddons);
-                toast.error(err.message || "Failed to update addon order");
+                toast.error(readErrorMessage(err, "Failed to update addon order"));
             }
         },
         [groupAddons, user]
@@ -1358,10 +1319,10 @@ export default function UserDetailPage() {
                 const orderedNames = newAddons.map((a) => a.manifest?.name || "Unknown");
                 await api.reorderUserStremioAddons(params.id as string, orderedNames);
                 toast.success("Addon order updated");
-            } catch (err: any) {
+            } catch (err) {
                 // Revert on error
                 setStremioAddons(stremioAddons);
-                toast.error(err.message || "Failed to update addon order");
+                toast.error(readErrorMessage(err, "Failed to update addon order"));
             }
         },
         [params.id, stremioAddons]
@@ -1450,477 +1411,690 @@ export default function UserDetailPage() {
         </div>
     );
 
-    const renderSyncDebug = () => (
-        <div className="rounded-xl border border-yellow-500/30 bg-surface p-4">
-            <div className="mb-3 flex items-center justify-between">
-                <h3 className="font-semibold text-yellow-400">Sync Debug Info</h3>
+    const renderSyncDebug = () =>
+        user && (
+            <div className="rounded-xl border border-yellow-500/30 bg-surface p-4">
+                <div className="mb-3 flex items-center justify-between">
+                    <h3 className="font-semibold text-yellow-400">Sync Debug Info</h3>
+                    {syncPlan && (
+                        <Badge size="sm" variant={syncPlan.alreadySynced ? "success" : "error"}>
+                            {syncPlan.alreadySynced ? "Synced" : "Unsynced"}
+                        </Badge>
+                    )}
+                </div>
+                {syncPlanLoading && <div className="text-muted text-sm">Loading...</div>}
+                {syncPlanError && (
+                    <div className="text-red-400 text-sm">Error: {syncPlanError}</div>
+                )}
                 {syncPlan && (
-                    <Badge size="sm" variant={syncPlan.alreadySynced ? "success" : "error"}>
-                        {syncPlan.alreadySynced ? "Synced" : "Unsynced"}
-                    </Badge>
+                    <>
+                        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                            <div>
+                                <h4 className="mb-2 font-medium text-muted text-sm">
+                                    Current Addons ({syncPlan.currentCount})
+                                </h4>
+                                <div className="max-h-48 space-y-1 overflow-y-auto">
+                                    {syncPlan.current.map((addon, idx) => (
+                                        <div
+                                            className="break-all rounded bg-surface-hover p-2 font-mono text-xs"
+                                            key={idx}
+                                        >
+                                            <span className="text-primary">{addon.name}</span>
+                                            <div className="truncate text-muted">
+                                                {addon.transportUrl}
+                                            </div>
+                                            <div
+                                                className="truncate text-gray-500 text-xs"
+                                                title={addon.fingerprint}
+                                            >
+                                                FP: {addon.fingerprint.slice(0, 50)}...
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                            <div>
+                                <h4 className="mb-2 font-medium text-muted text-sm">
+                                    Desired Addons ({syncPlan.desiredCount})
+                                </h4>
+                                <div className="max-h-48 space-y-1 overflow-y-auto">
+                                    {syncPlan.desired.map((addon, idx) => (
+                                        <div
+                                            className="break-all rounded bg-surface-hover p-2 font-mono text-xs"
+                                            key={idx}
+                                        >
+                                            <span className="text-green-400">{addon.name}</span>
+                                            <div className="truncate text-muted">
+                                                {addon.transportUrl}
+                                            </div>
+                                            <div
+                                                className="truncate text-gray-500 text-xs"
+                                                title={addon.fingerprint}
+                                            >
+                                                FP: {addon.fingerprint.slice(0, 50)}...
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                        <button
+                            className="mt-3 mr-2 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary-solid hover:text-white"
+                            onClick={refreshSyncPlan}
+                        >
+                            Refresh
+                        </button>
+                        <button
+                            className="mt-3 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary-solid hover:text-white"
+                            onClick={() => {
+                                const text = JSON.stringify(
+                                    { current: syncPlan.current, desired: syncPlan.desired },
+                                    null,
+                                    2
+                                );
+                                copyToClipboard(text);
+                                toast.success("Copied to clipboard");
+                            }}
+                        >
+                            Copy
+                        </button>
+                    </>
                 )}
             </div>
-            {syncPlanLoading && <div className="text-muted text-sm">Loading...</div>}
-            {syncPlanError && <div className="text-red-400 text-sm">Error: {syncPlanError}</div>}
-            {syncPlan && (
-                <>
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                        <div>
-                            <h4 className="mb-2 font-medium text-muted text-sm">
-                                Current Addons ({syncPlan.currentCount})
-                            </h4>
-                            <div className="max-h-48 space-y-1 overflow-y-auto">
-                                {syncPlan.current.map((addon, idx) => (
-                                    <div
-                                        className="break-all rounded bg-surface-hover p-2 font-mono text-xs"
-                                        key={idx}
-                                    >
-                                        <span className="text-primary">{addon.name}</span>
-                                        <div className="truncate text-muted">
-                                            {addon.transportUrl}
-                                        </div>
-                                        <div
-                                            className="truncate text-gray-500 text-xs"
-                                            title={addon.fingerprint}
-                                        >
-                                            FP: {addon.fingerprint.substring(0, 50)}...
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                        <div>
-                            <h4 className="mb-2 font-medium text-muted text-sm">
-                                Desired Addons ({syncPlan.desiredCount})
-                            </h4>
-                            <div className="max-h-48 space-y-1 overflow-y-auto">
-                                {syncPlan.desired.map((addon, idx) => (
-                                    <div
-                                        className="break-all rounded bg-surface-hover p-2 font-mono text-xs"
-                                        key={idx}
-                                    >
-                                        <span className="text-green-400">{addon.name}</span>
-                                        <div className="truncate text-muted">
-                                            {addon.transportUrl}
-                                        </div>
-                                        <div
-                                            className="truncate text-gray-500 text-xs"
-                                            title={addon.fingerprint}
-                                        >
-                                            FP: {addon.fingerprint.substring(0, 50)}...
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    </div>
-                    <button
-                        className="mt-3 mr-2 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary-solid hover:text-white"
-                        onClick={refreshSyncPlan}
-                    >
-                        Refresh
-                    </button>
-                    <button
-                        className="mt-3 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary-solid hover:text-white"
-                        onClick={() => {
-                            const text = JSON.stringify(
-                                { current: syncPlan.current, desired: syncPlan.desired },
-                                null,
-                                2
-                            );
-                            copyToClipboard(text);
-                            toast.success("Copied to clipboard");
-                        }}
-                    >
-                        Copy
-                    </button>
-                </>
-            )}
-        </div>
-    );
+        );
 
-    const renderTrackingBody = () => (
-        <>
-            <div className="flex flex-wrap items-center justify-between gap-4 py-3">
-                <div className="flex items-center gap-3">
-                    <div
-                        className={`flex h-10 w-10 items-center justify-center rounded-xl ${user.simklConnected ? "bg-success-muted" : "bg-primary-muted"}`}
-                    >
-                        <ArrowPathIcon
-                            className={`h-5 w-5 ${user.simklConnected ? "text-success" : "text-primary"}`}
-                        />
-                    </div>
-                    <div>
-                        <div className="flex items-center gap-2">
-                            <h4 className="font-semibold text-default">SIMKL</h4>
-                            {user.simklConnected && (
-                                <Badge size="sm" variant="success">
-                                    Linked
-                                </Badge>
-                            )}
-                        </div>
-                        <p className="text-muted text-sm">
-                            {user.simklConnected
-                                ? `Watch history syncs both ways with SIMKL${user.simklConnectedAt ? ` since ${new Date(user.simklConnectedAt).toLocaleDateString()}` : ""}.`
-                                : "Pull watch history from SIMKL and push everything this user watches back to it - a two-way sync, checked every 30 minutes."}
-                        </p>
-                    </div>
-                </div>
-                {user.simklConnected
-                    ? (() => {
-                          const disconnectSimkl = async () => {
-                              if (
-                                  !confirm(
-                                      "Disconnect SIMKL? Watch history already pulled stays in place, only the link stops."
-                                  )
-                              ) {
-                                  return;
-                              }
-                              setIsDisconnectingSimkl(true);
-                              try {
-                                  await api.disconnectSimkl(user.id);
-                                  toast.success("SIMKL disconnected");
-                                  setUser((prev: any) =>
-                                      prev
-                                          ? {
-                                                ...prev,
-                                                simklConnected: false,
-                                                simklConnectedAt: null,
-                                            }
-                                          : prev
-                                  );
-                              } catch (err: any) {
-                                  toast.error(err.message || "Failed to disconnect SIMKL");
-                              } finally {
-                                  setIsDisconnectingSimkl(false);
-                              }
-                          };
-                          const btn = (
-                              <Button
-                                  isLoading={isDisconnectingSimkl}
-                                  onClick={disconnectSimkl}
-                                  size="sm"
-                                  variant="ghost"
-                              >
-                                  Disconnect
-                              </Button>
-                          );
-                          return isTV ? (
-                              <TVFocusable onEnterPress={disconnectSimkl}>{btn}</TVFocusable>
-                          ) : (
-                              btn
-                          );
-                      })()
-                    : (() => {
-                          const btn = (
-                              <Button
-                                  leftIcon={<LinkIcon className="h-4 w-4" />}
-                                  onClick={() => setIsSimklModalOpen(true)}
-                                  size="sm"
-                                  variant="primary"
-                              >
-                                  Link SIMKL
-                              </Button>
-                          );
-                          return isTV ? (
-                              <TVFocusable onEnterPress={() => setIsSimklModalOpen(true)}>
-                                  {btn}
-                              </TVFocusable>
-                          ) : (
-                              btn
-                          );
-                      })()}
-            </div>
-
-            <div className="border-t" style={{ borderColor: "var(--color-surface-border)" }} />
-
-            {/* SlickTrax Addon - SlickSync AS a Stremio addon: one
-                    per-user manifest URL serving Continue Watching /
-                    Watchlist / Catalogs as live rows inside Stremio and
-                    Nuvio. Enabled here, installed by the next sync. */}
-            <div className="py-3">
-                <div className="flex flex-wrap items-center justify-between gap-4">
+    const renderTrackingBody = () =>
+        user && (
+            <>
+                <div className="flex flex-wrap items-center justify-between gap-4 py-3">
                     <div className="flex items-center gap-3">
                         <div
-                            className={`flex h-10 w-10 items-center justify-center rounded-xl ${user.traxAddonEnabled ? "bg-success-muted" : "bg-primary-muted"}`}
+                            className={`flex h-10 w-10 items-center justify-center rounded-xl ${user.simklConnected ? "bg-success-muted" : "bg-primary-muted"}`}
                         >
-                            <PuzzlePieceIcon
-                                className={`h-5 w-5 ${user.traxAddonEnabled ? "text-success" : "text-primary"}`}
+                            <ArrowPathIcon
+                                className={`h-5 w-5 ${user.simklConnected ? "text-success" : "text-primary"}`}
                             />
                         </div>
                         <div>
                             <div className="flex items-center gap-2">
-                                <h4 className="font-semibold text-default">SlickTrax Addon</h4>
-                                {user.traxAddonEnabled && (
+                                <h4 className="font-semibold text-default">SIMKL</h4>
+                                {user.simklConnected && (
                                     <Badge size="sm" variant="success">
-                                        Enabled
+                                        Linked
                                     </Badge>
                                 )}
                             </div>
                             <p className="text-muted text-sm">
-                                {user.traxAddonEnabled
-                                    ? "Continue Watching, Watchlist and Catalogs appear as rows inside Stremio/Nuvio. Kept installed by sync."
-                                    : "Put SlickTrax inside the apps: Continue Watching, Watchlist and every Catalog as real rows on this user's devices."}
+                                {user.simklConnected
+                                    ? `Watch history syncs both ways with SIMKL${user.simklConnectedAt ? ` since ${new Date(user.simklConnectedAt).toLocaleDateString()}` : ""}.`
+                                    : "Pull watch history from SIMKL and push everything this user watches back to it - a two-way sync, checked every 30 minutes."}
                             </p>
-                            {user.traxAddonEnabled && traxManifestUrl && (
-                                <button
-                                    className="mt-1 break-all text-left text-muted text-xs underline underline-offset-2 hover:text-default"
-                                    onClick={async () => {
-                                        (await copyToClipboard(traxManifestUrl))
-                                            ? toast.success("Manifest URL copied")
-                                            : toast.error("Couldn’t copy the link", {
-                                                  line: "Select the text and copy it by hand.",
-                                              });
-                                    }}
-                                    title="Copy manifest URL"
-                                    type="button"
+                        </div>
+                    </div>
+                    {user.simklConnected
+                        ? (() => {
+                              const disconnectSimkl = async () => {
+                                  if (
+                                      !confirm(
+                                          "Disconnect SIMKL? Watch history already pulled stays in place, only the link stops."
+                                      )
+                                  ) {
+                                      return;
+                                  }
+                                  setIsDisconnectingSimkl(true);
+                                  try {
+                                      await api.disconnectSimkl(user.id);
+                                      toast.success("SIMKL disconnected");
+                                      setUser((prev) =>
+                                          prev
+                                              ? {
+                                                    ...prev,
+                                                    simklConnected: false,
+                                                    simklConnectedAt: null,
+                                                }
+                                              : prev
+                                      );
+                                  } catch (err) {
+                                      toast.error(
+                                          readErrorMessage(err, "Failed to disconnect SIMKL")
+                                      );
+                                  } finally {
+                                      setIsDisconnectingSimkl(false);
+                                  }
+                              };
+                              const btn = (
+                                  <Button
+                                      isLoading={isDisconnectingSimkl}
+                                      onClick={disconnectSimkl}
+                                      size="sm"
+                                      variant="ghost"
+                                  >
+                                      Disconnect
+                                  </Button>
+                              );
+                              return isTV ? (
+                                  <TVFocusable onEnterPress={disconnectSimkl}>{btn}</TVFocusable>
+                              ) : (
+                                  btn
+                              );
+                          })()
+                        : (() => {
+                              const btn = (
+                                  <Button
+                                      leftIcon={<LinkIcon className="h-4 w-4" />}
+                                      onClick={() => setIsSimklModalOpen(true)}
+                                      size="sm"
+                                      variant="primary"
+                                  >
+                                      Link SIMKL
+                                  </Button>
+                              );
+                              return isTV ? (
+                                  <TVFocusable onEnterPress={() => setIsSimklModalOpen(true)}>
+                                      {btn}
+                                  </TVFocusable>
+                              ) : (
+                                  btn
+                              );
+                          })()}
+                </div>
+
+                <div className="border-t" style={{ borderColor: "var(--color-surface-border)" }} />
+
+                {/* SlickTrax Addon - SlickSync AS a Stremio addon: one
+                    per-user manifest URL serving Continue Watching /
+                    Watchlist / Catalogs as live rows inside Stremio and
+                    Nuvio. Enabled here, installed by the next sync. */}
+                <div className="py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-3">
+                            <div
+                                className={`flex h-10 w-10 items-center justify-center rounded-xl ${user.traxAddonEnabled ? "bg-success-muted" : "bg-primary-muted"}`}
+                            >
+                                <PuzzlePieceIcon
+                                    className={`h-5 w-5 ${user.traxAddonEnabled ? "text-success" : "text-primary"}`}
+                                />
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <h4 className="font-semibold text-default">SlickTrax Addon</h4>
+                                    {user.traxAddonEnabled && (
+                                        <Badge size="sm" variant="success">
+                                            Enabled
+                                        </Badge>
+                                    )}
+                                </div>
+                                <p className="text-muted text-sm">
+                                    {user.traxAddonEnabled
+                                        ? "Continue Watching, Watchlist and Catalogs appear as rows inside Stremio/Nuvio. Kept installed by sync."
+                                        : "Put SlickTrax inside the apps: Continue Watching, Watchlist and every Catalog as real rows on this user's devices."}
+                                </p>
+                                {user.traxAddonEnabled && traxManifestUrl && (
+                                    <button
+                                        className="mt-1 break-all text-left text-muted text-xs underline underline-offset-2 hover:text-default"
+                                        onClick={async () => {
+                                            if (await copyToClipboard(traxManifestUrl)) {
+                                                toast.success("Manifest URL copied");
+                                            } else {
+                                                toast.error("Couldn’t copy the link", {
+                                                    line: "Select the text and copy it by hand.",
+                                                });
+                                            }
+                                        }}
+                                        title="Copy manifest URL"
+                                        type="button"
+                                    >
+                                        {traxManifestUrl}
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                        {(() => {
+                            const btn = (
+                                <Button
+                                    isLoading={isTogglingTrax}
+                                    onClick={handleToggleTraxAddon}
+                                    size="sm"
+                                    variant={user.traxAddonEnabled ? "ghost" : "primary"}
                                 >
-                                    {traxManifestUrl}
-                                </button>
+                                    {user.traxAddonEnabled ? "Disable" : "Enable"}
+                                </Button>
+                            );
+                            return isTV ? (
+                                <TVFocusable onEnterPress={handleToggleTraxAddon}>
+                                    {btn}
+                                </TVFocusable>
+                            ) : (
+                                btn
+                            );
+                        })()}
+                    </div>
+
+                    {user.traxAddonEnabled && (
+                        <TraxFollowCatalogsRow
+                            isTV={isTV}
+                            name={user.username || user.name || "them"}
+                            userId={user.id}
+                        />
+                    )}
+
+                    {user.traxAddonEnabled && (
+                        <div className="pl-13">
+                            <TraxRowsEditor userId={user.id} />
+                        </div>
+                    )}
+                </div>
+
+                <div className="border-t" style={{ borderColor: "var(--color-surface-border)" }} />
+
+                {/* AIOStreams watch history - the Watch State exchange.
+                    See server/utils/watchState.js. */}
+                <WatchStateRow userId={user.id} />
+
+                {/* Played marks pushed to their real Jellyfin server; only
+                    shows for someone who has one. */}
+                <MarkPlayedRow userId={user.id} />
+
+                {/* Opt-in: Vault key changes reach their AIOStreams setup. */}
+                <AioRotateKeysRow name={user.username || user.name || "them"} userId={user.id} />
+            </>
+        );
+
+    const renderHistoryBody = () =>
+        user && (
+            <>
+                <div className="mb-4 flex items-center justify-between">
+                    <div>
+                        {/* Each service is linked straight to its own export
+                        page. Telling someone to "go to Settings -> Data"
+                        still leaves them hunting through a site they may
+                        not use often; the link just takes them there. */}
+                        <p className="mt-0.5 text-muted text-sm">
+                            Bring in an export from another service &mdash; get yours from{" "}
+                            <a
+                                className="text-primary hover:underline"
+                                href="https://www.imdb.com/exports/"
+                                rel="noopener noreferrer"
+                                target="_blank"
+                            >
+                                IMDb
+                            </a>
+                            ,{" "}
+                            <a
+                                className="text-primary hover:underline"
+                                href="https://letterboxd.com/settings/data/"
+                                rel="noopener noreferrer"
+                                target="_blank"
+                            >
+                                Letterboxd
+                            </a>
+                            , or{" "}
+                            <a
+                                className="text-primary hover:underline"
+                                href="https://trakt.tv/settings/data"
+                                rel="noopener noreferrer"
+                                target="_blank"
+                            >
+                                Trakt
+                            </a>
+                            .
+                        </p>
+                        <p className="mt-1 text-muted text-sm">
+                            IMDb and Letterboxd give you a CSV you can import directly. Trakt gives
+                            you a ZIP &mdash; unzip it and select every file inside at once; only
+                            the history and ratings JSON actually carry anything importable,
+                            everything else is skipped automatically. Netflix (Account &rarr;
+                            Viewing activity &rarr; Download all), TV Time, Plex/Tautulli and Movary
+                            CSV exports work through the same button too. Movies and their ratings
+                            are imported; episode history is skipped. You can also export this
+                            user&apos;s history as a Letterboxd-compatible CSV.
+                        </p>
+                    </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                    {/* A file chooser cannot be driven from a TV remote, so the import is left out there; Export CSV stays. */}
+                    {!isTV && (
+                        <>
+                            {!v2 && (
+                                <HistoryImportFlow
+                                    anchorRef={historyImportBtnRef}
+                                    onClose={() => setHistoryImportOpen(false)}
+                                    onOpen={() => setHistoryImportOpen(true)}
+                                    open={historyImportOpen}
+                                    owner="their"
+                                    ref={historyImportFlowRef}
+                                    send={(kind, file) =>
+                                        api.importUserHistory(
+                                            params.id as string,
+                                            file,
+                                            kind === "preview"
+                                        )
+                                    }
+                                    title="Import watch history"
+                                />
                             )}
+                            <Button
+                                leftIcon={<ArrowUpTrayIcon className="h-4 w-4" />}
+                                onClick={() => {
+                                    importAnchorRef.current = historyImportBtnRef.current;
+                                    historyImportFlowRef.current?.pick();
+                                }}
+                                ref={historyImportBtnRef}
+                                size="sm"
+                                variant="secondary"
+                            >
+                                Import history
+                            </Button>
+                        </>
+                    )}
+                    {(() => {
+                        const btn = (
+                            <Button
+                                isLoading={isExportingHistory}
+                                leftIcon={<ArrowDownTrayIcon className="h-4 w-4" />}
+                                onClick={handleExportHistory}
+                                size="sm"
+                                variant="secondary"
+                            >
+                                Export CSV
+                            </Button>
+                        );
+                        return isTV ? (
+                            <TVFocusable onEnterPress={handleExportHistory}>{btn}</TVFocusable>
+                        ) : (
+                            btn
+                        );
+                    })()}
+                </div>
+            </>
+        );
+
+    const renderGroupAddonsCard = () =>
+        user && (
+            <Card padding="lg">
+                <div className="mb-6 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/20">
+                            <PuzzlePieceIcon className="h-5 w-5 text-primary" />
+                        </div>
+                        <div>
+                            <h3 className="font-semibold text-default text-lg">Group Addons</h3>
+                            <p className="text-muted text-sm">
+                                {groupAddons.length} addon{groupAddons.length === 1 ? "" : "s"} from
+                                your group
+                                {excludedAddonIds.size > 0 &&
+                                    ` • ${excludedAddonIds.size} excluded`}
+                            </p>
                         </div>
                     </div>
                     {(() => {
                         const btn = (
                             <Button
-                                isLoading={isTogglingTrax}
-                                onClick={handleToggleTraxAddon}
+                                disabled={isRefreshingAddons}
+                                onClick={() => refreshGroupAddons(true)}
                                 size="sm"
-                                variant={user.traxAddonEnabled ? "ghost" : "primary"}
+                                title="Refresh addons"
+                                variant="ghost"
                             >
-                                {user.traxAddonEnabled ? "Disable" : "Enable"}
+                                <ArrowPathIcon
+                                    className={`h-4 w-4 ${isRefreshingAddons ? "animate-spin" : ""}`}
+                                />
                             </Button>
                         );
                         return isTV ? (
-                            <TVFocusable onEnterPress={handleToggleTraxAddon}>{btn}</TVFocusable>
+                            <TVFocusable onEnterPress={() => refreshGroupAddons(true)}>
+                                {btn}
+                            </TVFocusable>
                         ) : (
                             btn
                         );
                     })()}
                 </div>
 
-                {user.traxAddonEnabled && (
-                    <TraxFollowCatalogsRow
-                        isTV={isTV}
-                        name={user.username || user.name || "them"}
-                        userId={user.id}
+                {groupAddons.length > 0 ? (
+                    <DraggableList
+                        items={groupAddons.map((addon) => addon.id)}
+                        onDragEnd={handleGroupAddonDragEnd}
+                        renderItem={({ id, dragHandleProps, itemProps, isDragging }) => {
+                            const addon = groupAddons.find((a) => a.id === id);
+                            if (!addon) {
+                                return null;
+                            }
+                            const isExcluded = excludedAddonIds.has(addon.id);
+                            return (
+                                <motion.div
+                                    className={`group flex items-center gap-3 rounded-xl border bg-surface-hover p-4 transition-all hover:bg-surface ${
+                                        isExcluded
+                                            ? "border-default opacity-50"
+                                            : "border-default hover:border-primary"
+                                    } ${isDragging ? "shadow-lg ring-2 ring-primary" : ""}`}
+                                    ref={itemProps.ref}
+                                    style={itemProps.style}
+                                >
+                                    <div
+                                        {...dragHandleProps}
+                                        className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
+                                    >
+                                        <Bars3Icon className="h-5 w-5 text-subtle" />
+                                    </div>
+                                    <TVLink
+                                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
+                                        focusWrapperClassName="flex-1 min-w-0"
+                                        href={`/addons/${addon.id}`}
+                                        onClick={(e) => e.stopPropagation()}
+                                    >
+                                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-muted">
+                                            {addon.customLogo ? (
+                                                <img
+                                                    alt={addon.name}
+                                                    className="h-6 w-6 object-contain"
+                                                    src={addon.customLogo}
+                                                />
+                                            ) : addon.logo ? (
+                                                <img
+                                                    alt={addon.name}
+                                                    className="h-6 w-6 object-contain"
+                                                    src={addon.logo}
+                                                />
+                                            ) : (
+                                                <PuzzlePieceIcon className="h-5 w-5 text-primary" />
+                                            )}
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                            <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                <h4
+                                                    className={`min-w-[10rem] flex-1 break-words font-medium ${isExcluded ? "text-muted line-through" : "text-default"}`}
+                                                >
+                                                    {addon.name}
+                                                </h4>
+                                                {addon.version && (
+                                                    <VersionBadge
+                                                        size="sm"
+                                                        version={addon.version}
+                                                    />
+                                                )}
+                                                {addon.isBackup && (
+                                                    <Badge
+                                                        size="sm"
+                                                        title={`Primary (${addon.primaryAddonName}) is offline`}
+                                                        variant="warning"
+                                                    >
+                                                        Backup
+                                                    </Badge>
+                                                )}
+                                                {isExcluded && (
+                                                    <Badge size="sm" variant="error">
+                                                        Excluded
+                                                    </Badge>
+                                                )}
+                                            </div>
+                                            {addon.isBackup && addon.primaryAddonName && (
+                                                <p className="mb-1 truncate text-warning text-xs">
+                                                    Primary offline: {addon.primaryAddonName}
+                                                </p>
+                                            )}
+                                            {addon.description && (
+                                                <p className="mb-1 truncate text-muted text-xs">
+                                                    {addon.description}
+                                                </p>
+                                            )}
+                                            {addon.resources && addon.resources.length > 0 && (
+                                                <div className="mt-1 flex flex-wrap gap-1.5">
+                                                    {addon.resources
+                                                        .slice(0, 4)
+                                                        .map((res: string) => (
+                                                            <ResourceBadge
+                                                                key={res}
+                                                                resource={res}
+                                                            />
+                                                        ))}
+                                                    {addon.resources.length > 4 && (
+                                                        <Badge
+                                                            className="bg-surface"
+                                                            size="sm"
+                                                            variant="muted"
+                                                        >
+                                                            +{addon.resources.length - 4}
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </TVLink>
+                                    {(() => {
+                                        const btn = (
+                                            <button
+                                                className={`rounded-lg p-2 transition-colors ${
+                                                    isExcluded
+                                                        ? "bg-error-muted text-error"
+                                                        : "text-muted hover:bg-error-muted hover:text-error"
+                                                }`}
+                                                onClick={() => handleToggleExclude(addon.id)}
+                                            >
+                                                {isExcluded ? (
+                                                    <ArrowPathIcon className="h-4 w-4" />
+                                                ) : (
+                                                    <XMarkIcon className="h-4 w-4" />
+                                                )}
+                                            </button>
+                                        );
+                                        return isTV ? (
+                                            <TVFocusable
+                                                onEnterPress={() => handleToggleExclude(addon.id)}
+                                            >
+                                                {btn}
+                                            </TVFocusable>
+                                        ) : (
+                                            btn
+                                        );
+                                    })()}
+                                </motion.div>
+                            );
+                        }}
                     />
-                )}
-
-                {user.traxAddonEnabled && (
-                    <div className="pl-13">
-                        <TraxRowsEditor userId={user.id} />
-                    </div>
-                )}
-            </div>
-
-            <div className="border-t" style={{ borderColor: "var(--color-surface-border)" }} />
-
-            {/* AIOStreams watch history - the Watch State exchange.
-                    See server/utils/watchState.js. */}
-            <WatchStateRow userId={user.id} />
-
-            {/* Played marks pushed to their real Jellyfin server; only
-                    shows for someone who has one. */}
-            <MarkPlayedRow userId={user.id} />
-
-            {/* Opt-in: Vault key changes reach their AIOStreams setup. */}
-            <AioRotateKeysRow name={user.username || user.name || "them"} userId={user.id} />
-        </>
-    );
-
-    const renderHistoryBody = () => (
-        <>
-            <div className="mb-4 flex items-center justify-between">
-                <div>
-                    {/* Each service is linked straight to its own export
-                        page. Telling someone to "go to Settings -> Data"
-                        still leaves them hunting through a site they may
-                        not use often; the link just takes them there. */}
-                    <p className="mt-0.5 text-muted text-sm">
-                        Bring in an export from another service &mdash; get yours from{" "}
-                        <a
-                            className="text-primary hover:underline"
-                            href="https://www.imdb.com/exports/"
-                            rel="noopener noreferrer"
-                            target="_blank"
-                        >
-                            IMDb
-                        </a>
-                        ,{" "}
-                        <a
-                            className="text-primary hover:underline"
-                            href="https://letterboxd.com/settings/data/"
-                            rel="noopener noreferrer"
-                            target="_blank"
-                        >
-                            Letterboxd
-                        </a>
-                        , or{" "}
-                        <a
-                            className="text-primary hover:underline"
-                            href="https://trakt.tv/settings/data"
-                            rel="noopener noreferrer"
-                            target="_blank"
-                        >
-                            Trakt
-                        </a>
-                        .
-                    </p>
-                    <p className="mt-1 text-muted text-sm">
-                        IMDb and Letterboxd give you a CSV you can import directly. Trakt gives you
-                        a ZIP &mdash; unzip it and select every file inside at once; only the
-                        history and ratings JSON actually carry anything importable, everything else
-                        is skipped automatically. Netflix (Account &rarr; Viewing activity &rarr;
-                        Download all), TV Time, Plex/Tautulli and Movary CSV exports work through
-                        the same button too. Movies and their ratings are imported; episode history
-                        is skipped. You can also export this user&apos;s history as a
-                        Letterboxd-compatible CSV.
-                    </p>
-                </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-                {/* A file chooser cannot be driven from a TV remote, so the import is left out there; Export CSV stays. */}
-                {!isTV && (
-                    <>
-                        {!v2 && (
-                            <HistoryImportFlow
-                                anchorRef={historyImportBtnRef}
-                                onClose={() => setHistoryImportOpen(false)}
-                                onOpen={() => setHistoryImportOpen(true)}
-                                open={historyImportOpen}
-                                owner="their"
-                                ref={historyImportFlowRef}
-                                send={(kind, file) =>
-                                    api.importUserHistory(
-                                        params.id as string,
-                                        file,
-                                        kind === "preview"
-                                    )
-                                }
-                                title="Import watch history"
-                            />
-                        )}
-                        <Button
-                            leftIcon={<ArrowUpTrayIcon className="h-4 w-4" />}
-                            onClick={() => {
-                                importAnchorRef.current = historyImportBtnRef.current;
-                                historyImportFlowRef.current?.pick();
-                            }}
-                            ref={historyImportBtnRef}
-                            size="sm"
-                            variant="secondary"
-                        >
-                            Import history
-                        </Button>
-                    </>
-                )}
-                {(() => {
-                    const btn = (
-                        <Button
-                            isLoading={isExportingHistory}
-                            leftIcon={<ArrowDownTrayIcon className="h-4 w-4" />}
-                            onClick={handleExportHistory}
-                            size="sm"
-                            variant="secondary"
-                        >
-                            Export CSV
-                        </Button>
-                    );
-                    return isTV ? (
-                        <TVFocusable onEnterPress={handleExportHistory}>{btn}</TVFocusable>
-                    ) : (
-                        btn
-                    );
-                })()}
-            </div>
-        </>
-    );
-
-    const renderGroupAddonsCard = () => (
-        <Card padding="lg">
-            <div className="mb-6 flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/20">
-                        <PuzzlePieceIcon className="h-5 w-5 text-primary" />
-                    </div>
-                    <div>
-                        <h3 className="font-semibold text-default text-lg">Group Addons</h3>
-                        <p className="text-muted text-sm">
-                            {groupAddons.length} addon{groupAddons.length === 1 ? "" : "s"} from
-                            your group
-                            {excludedAddonIds.size > 0 && ` • ${excludedAddonIds.size} excluded`}
+                ) : (
+                    <div className="py-8 text-center">
+                        <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
+                        <p className="text-muted">No group addons assigned</p>
+                        <p className="mt-1 text-sm text-subtle">
+                            Join a group to get addons synced
                         </p>
                     </div>
-                </div>
-                {(() => {
-                    const btn = (
-                        <Button
-                            disabled={isRefreshingAddons}
-                            onClick={() => refreshGroupAddons(true)}
-                            size="sm"
-                            title="Refresh addons"
-                            variant="ghost"
-                        >
-                            <ArrowPathIcon
-                                className={`h-4 w-4 ${isRefreshingAddons ? "animate-spin" : ""}`}
-                            />
-                        </Button>
-                    );
-                    return isTV ? (
-                        <TVFocusable onEnterPress={() => refreshGroupAddons(true)}>
-                            {btn}
-                        </TVFocusable>
-                    ) : (
-                        btn
-                    );
-                })()}
-            </div>
+                )}
+            </Card>
+        );
 
-            {groupAddons.length > 0 ? (
-                <DraggableList
-                    items={groupAddons.map((addon) => addon.id)}
-                    onDragEnd={handleGroupAddonDragEnd}
-                    renderItem={({ id, dragHandleProps, itemProps, isDragging }) => {
-                        const addon = groupAddons.find((a) => a.id === id);
-                        if (!addon) {
-                            return null;
-                        }
-                        const isExcluded = excludedAddonIds.has(addon.id);
-                        return (
-                            <motion.div
-                                className={`group flex items-center gap-3 rounded-xl border bg-surface-hover p-4 transition-all hover:bg-surface ${
-                                    isExcluded
-                                        ? "border-default opacity-50"
-                                        : "border-default hover:border-primary"
-                                } ${isDragging ? "shadow-lg ring-2 ring-primary" : ""}`}
-                                ref={itemProps.ref}
-                                style={itemProps.style}
-                            >
-                                <div
-                                    {...dragHandleProps}
-                                    className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
+    const renderAccountAddonsCard = () =>
+        user && (
+            <Card padding="lg">
+                <div className="mb-6 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-secondary/20">
+                            <FolderIcon className="h-5 w-5 text-secondary" />
+                        </div>
+                        <div>
+                            <h3 className="font-semibold text-default text-lg">Account Addons</h3>
+                            <p className="text-muted text-sm">
+                                {providerAddonsLoading ? (
+                                    "Loading addons..."
+                                ) : (
+                                    <>
+                                        {stremioAddons.length} addon
+                                        {stremioAddons.length === 1 ? "" : "s"} in your account
+                                        {stremioAddons.length > 0 && " • Drag to reorder"}
+                                    </>
+                                )}
+                            </p>
+                        </div>
+                    </div>
+                    {stremioAddons.length > 0 &&
+                        (() => {
+                            const btn = (
+                                <Button
+                                    onClick={handleResetStremioAddons}
+                                    size="sm"
+                                    variant="secondary"
                                 >
-                                    <Bars3Icon className="h-5 w-5 text-subtle" />
-                                </div>
-                                <TVLink
-                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
-                                    focusWrapperClassName="flex-1 min-w-0"
-                                    href={`/addons/${addon.id}`}
-                                    onClick={(e) => e.stopPropagation()}
-                                >
+                                    Clear All
+                                </Button>
+                            );
+                            return isTV ? (
+                                <TVFocusable onEnterPress={handleResetStremioAddons}>
+                                    {btn}
+                                </TVFocusable>
+                            ) : (
+                                btn
+                            );
+                        })()}
+                </div>
+
+                {stremioAddons.length > 0 ? (
+                    <DraggableList
+                        items={stremioAddons.map((addon) => addon.transportUrl)}
+                        onDragEnd={handleStremioAddonDragEnd}
+                        renderItem={({ id, dragHandleProps, itemProps, isDragging }) => {
+                            const index = stremioAddons.findIndex((a) => a.transportUrl === id);
+                            if (index === -1) {
+                                return null;
+                            }
+                            const addon = stremioAddons[index];
+                            const name = addon.manifest?.name || "Unknown Addon";
+                            const version = addon.manifest?.version;
+                            const description = addon.manifest?.description;
+                            const logo = addon.manifest?.logo;
+                            const isProtected = protectedAddonNames.has(addon.manifest?.name || "");
+                            // Account Addons are raw entries from the provider's own addon
+                            // collection - no SlickSync id of their own, only a transportUrl.
+                            // GET /:id/group-addons also returns transportUrl per addon
+                            // (despite the Addon TS type's manifestUrl field, which this
+                            // endpoint doesn't actually populate) - match on that, through
+                            // the same canonicalizer the backend uses everywhere else that
+                            // compares two addon URLs, since they rarely match by exact
+                            // string equality (http vs https, trailing /manifest.json,
+                            // query strings, case). No match ⇒ not a SlickSync-managed
+                            // addon, stays unlinked rather than guessing.
+                            // A stream addon installed through their pause gate
+                            // (/trax/gate/<token>/<addon id>/...) names its addon.
+                            const canonicalTransportUrl = canonicalizeManifestUrl(
+                                addon.transportUrl
+                            );
+                            const gatedId = /\/trax\/gate\/[a-f0-9]+\/([^/?#]+)\//i.exec(
+                                addon.transportUrl || ""
+                            )?.[1];
+                            const matchedAddon = groupAddons.find((ga) =>
+                                gatedId
+                                    ? ga.id === gatedId
+                                    : canonicalizeManifestUrl(ga.transportUrl) ===
+                                      canonicalTransportUrl
+                            );
+                            const content = (
+                                <>
                                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-muted">
-                                        {(addon as any).customLogo ? (
+                                        {logo ? (
                                             <img
-                                                alt={addon.name}
+                                                alt={name}
                                                 className="h-6 w-6 object-contain"
-                                                src={(addon as any).customLogo}
-                                            />
-                                        ) : addon.logo ? (
-                                            <img
-                                                alt={addon.name}
-                                                className="h-6 w-6 object-contain"
-                                                src={addon.logo}
+                                                src={logo}
                                             />
                                         ) : (
                                             <PuzzlePieceIcon className="h-5 w-5 text-primary" />
@@ -1929,214 +2103,29 @@ export default function UserDetailPage() {
                                     <div className="min-w-0 flex-1">
                                         <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                                             <h4
-                                                className={`min-w-[10rem] flex-1 break-words font-medium ${isExcluded ? "text-muted line-through" : "text-default"}`}
+                                                className="min-w-[10rem] flex-1 break-words font-medium text-default"
+                                                data-fx-name=""
                                             >
-                                                {addon.name}
-                                            </h4>
-                                            {addon.version && (
-                                                <VersionBadge size="sm" version={addon.version} />
-                                            )}
-                                            {(addon as any).isBackup && (
-                                                <Badge
-                                                    size="sm"
-                                                    title={`Primary (${(addon as any).primaryAddonName}) is offline`}
-                                                    variant="warning"
-                                                >
-                                                    Backup
-                                                </Badge>
-                                            )}
-                                            {isExcluded && (
-                                                <Badge size="sm" variant="error">
-                                                    Excluded
-                                                </Badge>
-                                            )}
-                                        </div>
-                                        {(addon as any).isBackup &&
-                                            (addon as any).primaryAddonName && (
-                                                <p className="mb-1 truncate text-warning text-xs">
-                                                    Primary offline:{" "}
-                                                    {(addon as any).primaryAddonName}
-                                                </p>
-                                            )}
-                                        {addon.description && (
-                                            <p className="mb-1 truncate text-muted text-xs">
-                                                {addon.description}
-                                            </p>
-                                        )}
-                                        {addon.resources && addon.resources.length > 0 && (
-                                            <div className="mt-1 flex flex-wrap gap-1.5">
-                                                {addon.resources.slice(0, 4).map((res: string) => (
-                                                    <ResourceBadge key={res} resource={res} />
-                                                ))}
-                                                {addon.resources.length > 4 && (
-                                                    <Badge
-                                                        className="bg-surface"
-                                                        size="sm"
-                                                        variant="muted"
-                                                    >
-                                                        +{addon.resources.length - 4}
-                                                    </Badge>
+                                                {name}
+                                                {syncChanged.added.has(addon.transportUrl) && (
+                                                    <span className="fx-pill fx-pill-add">New</span>
                                                 )}
-                                            </div>
-                                        )}
-                                    </div>
-                                </TVLink>
-                                {(() => {
-                                    const btn = (
-                                        <button
-                                            className={`rounded-lg p-2 transition-colors ${
-                                                isExcluded
-                                                    ? "bg-error-muted text-error"
-                                                    : "text-muted hover:bg-error-muted hover:text-error"
-                                            }`}
-                                            onClick={() => handleToggleExclude(addon.id)}
-                                        >
-                                            {isExcluded ? (
-                                                <ArrowPathIcon className="h-4 w-4" />
-                                            ) : (
-                                                <XMarkIcon className="h-4 w-4" />
+                                                {syncChanged.removed.has(addon.transportUrl) && (
+                                                    <span className="fx-pill fx-pill-gone">
+                                                        Removed
+                                                    </span>
+                                                )}
+                                            </h4>
+                                            {version && (
+                                                <VersionBadge size="sm" version={version} />
                                             )}
-                                        </button>
-                                    );
-                                    return isTV ? (
-                                        <TVFocusable
-                                            onEnterPress={() => handleToggleExclude(addon.id)}
-                                        >
-                                            {btn}
-                                        </TVFocusable>
-                                    ) : (
-                                        btn
-                                    );
-                                })()}
-                            </motion.div>
-                        );
-                    }}
-                />
-            ) : (
-                <div className="py-8 text-center">
-                    <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
-                    <p className="text-muted">No group addons assigned</p>
-                    <p className="mt-1 text-sm text-subtle">Join a group to get addons synced</p>
-                </div>
-            )}
-        </Card>
-    );
-
-    const renderAccountAddonsCard = () => (
-        <Card padding="lg">
-            <div className="mb-6 flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-secondary/20">
-                        <FolderIcon className="h-5 w-5 text-secondary" />
-                    </div>
-                    <div>
-                        <h3 className="font-semibold text-default text-lg">Account Addons</h3>
-                        <p className="text-muted text-sm">
-                            {providerAddonsLoading ? (
-                                "Loading addons..."
-                            ) : (
-                                <>
-                                    {stremioAddons.length} addon
-                                    {stremioAddons.length === 1 ? "" : "s"} in your account
-                                    {stremioAddons.length > 0 && " • Drag to reorder"}
-                                </>
-                            )}
-                        </p>
-                    </div>
-                </div>
-                {stremioAddons.length > 0 &&
-                    (() => {
-                        const btn = (
-                            <Button
-                                onClick={handleResetStremioAddons}
-                                size="sm"
-                                variant="secondary"
-                            >
-                                Clear All
-                            </Button>
-                        );
-                        return isTV ? (
-                            <TVFocusable onEnterPress={handleResetStremioAddons}>{btn}</TVFocusable>
-                        ) : (
-                            btn
-                        );
-                    })()}
-            </div>
-
-            {stremioAddons.length > 0 ? (
-                <DraggableList
-                    items={stremioAddons.map((addon) => addon.transportUrl)}
-                    onDragEnd={handleStremioAddonDragEnd}
-                    renderItem={({ id, dragHandleProps, itemProps, isDragging }) => {
-                        const index = stremioAddons.findIndex((a) => a.transportUrl === id);
-                        if (index === -1) {
-                            return null;
-                        }
-                        const addon = stremioAddons[index];
-                        const name = addon.manifest?.name || "Unknown Addon";
-                        const version = addon.manifest?.version;
-                        const description = addon.manifest?.description;
-                        const logo = addon.manifest?.logo;
-                        const isProtected = protectedAddonNames.has(addon.manifest?.name || "");
-                        // Account Addons are raw entries from the provider's own addon
-                        // collection - no SlickSync id of their own, only a transportUrl.
-                        // GET /:id/group-addons also returns transportUrl per addon
-                        // (despite the Addon TS type's manifestUrl field, which this
-                        // endpoint doesn't actually populate) - match on that, through
-                        // the same canonicalizer the backend uses everywhere else that
-                        // compares two addon URLs, since they rarely match by exact
-                        // string equality (http vs https, trailing /manifest.json,
-                        // query strings, case). No match ⇒ not a SlickSync-managed
-                        // addon, stays unlinked rather than guessing.
-                        // A stream addon installed through their pause gate
-                        // (/trax/gate/<token>/<addon id>/...) names its addon.
-                        const canonicalTransportUrl = canonicalizeManifestUrl(addon.transportUrl);
-                        const gatedId = /\/trax\/gate\/[a-f0-9]+\/([^/?#]+)\//i.exec(
-                            addon.transportUrl || ""
-                        )?.[1];
-                        const matchedAddon = groupAddons.find((ga) =>
-                            gatedId
-                                ? (ga as any).id === gatedId
-                                : canonicalizeManifestUrl((ga as any).transportUrl) ===
-                                  canonicalTransportUrl
-                        );
-                        const content = (
-                            <>
-                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-muted">
-                                    {logo ? (
-                                        <img
-                                            alt={name}
-                                            className="h-6 w-6 object-contain"
-                                            src={logo}
-                                        />
-                                    ) : (
-                                        <PuzzlePieceIcon className="h-5 w-5 text-primary" />
-                                    )}
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                    <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                                        <h4
-                                            className="min-w-[10rem] flex-1 break-words font-medium text-default"
-                                            data-fx-name=""
-                                        >
-                                            {name}
-                                            {syncChanged.added.has(addon.transportUrl) && (
-                                                <span className="fx-pill fx-pill-add">New</span>
+                                            {isProtected && (
+                                                <Badge size="sm" variant="success">
+                                                    <ShieldCheckIcon className="mr-1 h-3 w-3" />
+                                                    Protected
+                                                </Badge>
                                             )}
-                                            {syncChanged.removed.has(addon.transportUrl) && (
-                                                <span className="fx-pill fx-pill-gone">
-                                                    Removed
-                                                </span>
-                                            )}
-                                        </h4>
-                                        {version && <VersionBadge size="sm" version={version} />}
-                                        {isProtected && (
-                                            <Badge size="sm" variant="success">
-                                                <ShieldCheckIcon className="mr-1 h-3 w-3" />
-                                                Protected
-                                            </Badge>
-                                        )}
-                                        {/* Cinemeta is the one addon on every
+                                            {/* Cinemeta is the one addon on every
                                       account whose parts are worth removing
                                       individually - its catalogs sit at the
                                       top of the home screen and its metadata
@@ -2144,167 +2133,171 @@ export default function UserDetailPage() {
                                       it. The row says when it has been
                                       patched, and the button leads to
                                       putting it back. */}
-                                        {/cinemeta/i.test(addon.transportUrl || "") &&
-                                            cinemetaPatched && (
-                                                <Badge size="sm" variant="warning">
-                                                    Patched
-                                                </Badge>
-                                            )}
-                                        {/cinemeta/i.test(addon.transportUrl || "") &&
-                                            cinemetaState?.installed &&
-                                            cinemetaState?.supported !== false && (
-                                                <button
-                                                    className="shrink-0 rounded-md px-2 py-0.5 text-xs transition-colors"
-                                                    onClick={(e) => {
-                                                        e.preventDefault();
-                                                        e.stopPropagation();
-                                                        setCinemetaOpen(true);
-                                                    }}
-                                                    style={{
-                                                        background: "var(--color-surface-hover)",
-                                                        color: "var(--color-text-muted)",
-                                                    }}
-                                                    type="button"
-                                                >
-                                                    {cinemetaPatched ? "Edit patch" : "Patch"}
-                                                </button>
-                                            )}
-                                    </div>
-                                    {description && (
-                                        <p className="mb-1 truncate text-muted text-xs">
-                                            {description}
-                                        </p>
-                                    )}
-                                    {addon.manifest?.resources &&
-                                        addon.manifest.resources.length > 0 && (
-                                            <div className="mt-1 flex flex-wrap gap-1.5">
-                                                {addon.manifest.resources
-                                                    .slice(0, 4)
-                                                    .map((res: any) => {
-                                                        const resName =
-                                                            typeof res === "string"
-                                                                ? res
-                                                                : res.name;
-                                                        return (
-                                                            <ResourceBadge
-                                                                key={resName}
-                                                                resource={resName}
-                                                            />
-                                                        );
-                                                    })}
-                                                {addon.manifest.resources.length > 4 && (
-                                                    <Badge
-                                                        className="bg-surface"
-                                                        size="sm"
-                                                        variant="muted"
-                                                    >
-                                                        +{addon.manifest.resources.length - 4}
+                                            {/cinemeta/i.test(addon.transportUrl || "") &&
+                                                cinemetaPatched && (
+                                                    <Badge size="sm" variant="warning">
+                                                        Patched
                                                     </Badge>
                                                 )}
-                                            </div>
+                                            {/cinemeta/i.test(addon.transportUrl || "") &&
+                                                cinemetaState?.installed &&
+                                                cinemetaState?.supported !== false && (
+                                                    <button
+                                                        className="shrink-0 rounded-md px-2 py-0.5 text-xs transition-colors"
+                                                        onClick={(e) => {
+                                                            e.preventDefault();
+                                                            e.stopPropagation();
+                                                            setCinemetaOpen(true);
+                                                        }}
+                                                        style={{
+                                                            background:
+                                                                "var(--color-surface-hover)",
+                                                            color: "var(--color-text-muted)",
+                                                        }}
+                                                        type="button"
+                                                    >
+                                                        {cinemetaPatched ? "Edit patch" : "Patch"}
+                                                    </button>
+                                                )}
+                                        </div>
+                                        {description && (
+                                            <p className="mb-1 truncate text-muted text-xs">
+                                                {description}
+                                            </p>
                                         )}
-                                </div>
-                            </>
-                        );
-                        return (
-                            <motion.div
-                                className={`group flex items-center gap-3 rounded-xl border border-default bg-surface-hover p-4 transition-all hover:bg-surface ${
-                                    isDragging ? "shadow-lg ring-2 ring-primary" : ""
-                                }${syncChanged.added.has(addon.transportUrl) ? "fx-new" : ""}${syncChanged.removed.has(addon.transportUrl) ? "fx-gone" : ""}`}
-                                ref={itemProps.ref}
-                                style={itemProps.style}
-                                {...(syncChanged.removed.has(addon.transportUrl)
-                                    ? { "data-fx-gone": "" }
-                                    : {})}
-                            >
-                                <div
-                                    {...dragHandleProps}
-                                    className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
-                                >
-                                    <Bars3Icon className="h-5 w-5 text-subtle" />
-                                </div>
-                                {matchedAddon ? (
-                                    <TVLink
-                                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
-                                        focusWrapperClassName="flex-1 min-w-0"
-                                        href={`/addons/${matchedAddon.id}`}
-                                        onClick={(e) => e.stopPropagation()}
-                                    >
-                                        {content}
-                                    </TVLink>
-                                ) : (
-                                    <div className="flex min-w-0 flex-1 items-center gap-3">
-                                        {content}
+                                        {addon.manifest?.resources &&
+                                            addon.manifest.resources.length > 0 && (
+                                                <div className="mt-1 flex flex-wrap gap-1.5">
+                                                    {addon.manifest.resources
+                                                        .slice(0, 4)
+                                                        .map((res) => {
+                                                            const resName =
+                                                                typeof res === "string"
+                                                                    ? res
+                                                                    : res.name;
+                                                            return (
+                                                                <ResourceBadge
+                                                                    key={resName}
+                                                                    resource={resName}
+                                                                />
+                                                            );
+                                                        })}
+                                                    {addon.manifest.resources.length > 4 && (
+                                                        <Badge
+                                                            className="bg-surface"
+                                                            size="sm"
+                                                            variant="muted"
+                                                        >
+                                                            +{addon.manifest.resources.length - 4}
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                            )}
                                     </div>
-                                )}
-                                <div className="hover-reveal flex items-center gap-1 transition-opacity">
-                                    {(() => {
-                                        const btn = (
-                                            <button
-                                                className={`rounded-lg p-2 transition-colors ${
-                                                    isProtected
-                                                        ? "text-success hover:bg-success-muted"
-                                                        : "text-muted hover:bg-success-muted hover:text-success"
-                                                }`}
-                                                onClick={() => handleToggleProtect(name)}
-                                            >
-                                                <ShieldCheckIcon className="h-4 w-4" />
-                                            </button>
-                                        );
-                                        return isTV ? (
-                                            <TVFocusable
-                                                onEnterPress={() => handleToggleProtect(name)}
-                                            >
-                                                {btn}
-                                            </TVFocusable>
-                                        ) : (
-                                            btn
-                                        );
-                                    })()}
-                                    {(() => {
-                                        const btn = (
-                                            <button
-                                                className="rounded-lg p-2 text-muted transition-colors hover:bg-error-muted hover:text-error"
-                                                onClick={() =>
-                                                    handleRemoveStremioAddon(addon.transportUrl)
-                                                }
-                                            >
-                                                <XMarkIcon className="h-4 w-4" />
-                                            </button>
-                                        );
-                                        return isTV ? (
-                                            <TVFocusable
-                                                onEnterPress={() =>
-                                                    handleRemoveStremioAddon(addon.transportUrl)
-                                                }
-                                            >
-                                                {btn}
-                                            </TVFocusable>
-                                        ) : (
-                                            btn
-                                        );
-                                    })()}
-                                </div>
-                            </motion.div>
-                        );
-                    }}
-                />
-            ) : (
-                <div className="py-8 text-center">
-                    <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
-                    <p className="text-muted">
-                        No addons on their {user ? providerLabel(user) : ""} account
-                    </p>
-                    <p className="mt-1 text-sm text-subtle">
-                        Sync the user to populate their addons
-                    </p>
-                </div>
-            )}
-        </Card>
-    );
+                                </>
+                            );
+                            return (
+                                <motion.div
+                                    className={`group flex items-center gap-3 rounded-xl border border-default bg-surface-hover p-4 transition-all hover:bg-surface ${
+                                        isDragging ? "shadow-lg ring-2 ring-primary" : ""
+                                    }${syncChanged.added.has(addon.transportUrl) ? "fx-new" : ""}${syncChanged.removed.has(addon.transportUrl) ? "fx-gone" : ""}`}
+                                    ref={itemProps.ref}
+                                    style={itemProps.style}
+                                    {...(syncChanged.removed.has(addon.transportUrl)
+                                        ? { "data-fx-gone": "" }
+                                        : {})}
+                                >
+                                    <div
+                                        {...dragHandleProps}
+                                        className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
+                                    >
+                                        <Bars3Icon className="h-5 w-5 text-subtle" />
+                                    </div>
+                                    {matchedAddon ? (
+                                        <TVLink
+                                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
+                                            focusWrapperClassName="flex-1 min-w-0"
+                                            href={`/addons/${matchedAddon.id}`}
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            {content}
+                                        </TVLink>
+                                    ) : (
+                                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                                            {content}
+                                        </div>
+                                    )}
+                                    <div className="hover-reveal flex items-center gap-1 transition-opacity">
+                                        {(() => {
+                                            const btn = (
+                                                <button
+                                                    className={`rounded-lg p-2 transition-colors ${
+                                                        isProtected
+                                                            ? "text-success hover:bg-success-muted"
+                                                            : "text-muted hover:bg-success-muted hover:text-success"
+                                                    }`}
+                                                    onClick={() => handleToggleProtect(name)}
+                                                >
+                                                    <ShieldCheckIcon className="h-4 w-4" />
+                                                </button>
+                                            );
+                                            return isTV ? (
+                                                <TVFocusable
+                                                    onEnterPress={() => handleToggleProtect(name)}
+                                                >
+                                                    {btn}
+                                                </TVFocusable>
+                                            ) : (
+                                                btn
+                                            );
+                                        })()}
+                                        {(() => {
+                                            const btn = (
+                                                <button
+                                                    className="rounded-lg p-2 text-muted transition-colors hover:bg-error-muted hover:text-error"
+                                                    onClick={() =>
+                                                        handleRemoveStremioAddon(addon.transportUrl)
+                                                    }
+                                                >
+                                                    <XMarkIcon className="h-4 w-4" />
+                                                </button>
+                                            );
+                                            return isTV ? (
+                                                <TVFocusable
+                                                    onEnterPress={() =>
+                                                        handleRemoveStremioAddon(addon.transportUrl)
+                                                    }
+                                                >
+                                                    {btn}
+                                                </TVFocusable>
+                                            ) : (
+                                                btn
+                                            );
+                                        })()}
+                                    </div>
+                                </motion.div>
+                            );
+                        }}
+                    />
+                ) : (
+                    <div className="py-8 text-center">
+                        <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
+                        <p className="text-muted">
+                            No addons on their {user ? providerLabel(user) : ""} account
+                        </p>
+                        <p className="mt-1 text-sm text-subtle">
+                            Sync the user to populate their addons
+                        </p>
+                    </div>
+                )}
+            </Card>
+        );
 
     // ---- Page design v2 ----
     const renderV2 = () => {
+        if (!user) {
+            return null;
+        }
         const name = user.username || user.name || "User";
         const groupName = groups.find((g) => g.id === (user.groupIds?.[0] || user.groupId))?.name;
         const liveSession = userSessions.find(
@@ -2469,7 +2462,7 @@ export default function UserDetailPage() {
                     email={user.email}
                     name={name}
                     size="2xl"
-                    src={user.avatarUrl}
+                    src={user.avatarUrl ?? undefined}
                     useGravatar={user.useGravatar}
                     userId={user.id}
                 />
@@ -2481,7 +2474,10 @@ export default function UserDetailPage() {
                     {providerLabel(user)}
                 </Badge>
                 {user.profileOwner ? (
-                    <ProfileOwnerPill name={user.username || user.name} owner={user.profileOwner} />
+                    <ProfileOwnerPill
+                        name={user.username || user.name || "User"}
+                        owner={user.profileOwner}
+                    />
                 ) : (
                     <>
                         {user.providerType === "nuvio" && (user.nuvioProfileId ?? 1) !== 1 && (
@@ -2603,7 +2599,7 @@ export default function UserDetailPage() {
                             const v = !user.excludeFromHouseholdStats;
                             try {
                                 await api.setHouseholdStats(user.id, v);
-                                setUser((prev: typeof user) =>
+                                setUser((prev) =>
                                     prev ? { ...prev, excludeFromHouseholdStats: v } : prev
                                 );
                                 toast.success(
@@ -2916,6 +2912,10 @@ export default function UserDetailPage() {
     // (Arrange button in the header; lib/arrange.tsx). The tabs and the panel
     // under them are one section. Nothing about this shows until arranging.
     const renderClassic = () => {
+        if (!user) {
+            return null;
+        }
+        const historyAccount = personSyncAccount(user, mergeInfo);
         const panel = (key: string, label: string, node: React.ReactNode) => (
             <ArrangePanel
                 arrange={classicArrange}
@@ -2962,7 +2962,7 @@ export default function UserDetailPage() {
                                                             }
                                                             showRing
                                                             size="2xl"
-                                                            src={user.avatarUrl}
+                                                            src={user.avatarUrl ?? undefined}
                                                             useGravatar={user.useGravatar}
                                                             userId={user.id}
                                                         />
@@ -3013,7 +3013,9 @@ export default function UserDetailPage() {
                                                             {user.profileOwner ? (
                                                                 <ProfileOwnerPill
                                                                     name={
-                                                                        user.username || user.name
+                                                                        user.username ||
+                                                                        user.name ||
+                                                                        "User"
                                                                     }
                                                                     owner={user.profileOwner}
                                                                 />
@@ -3054,12 +3056,14 @@ export default function UserDetailPage() {
                                                                         await api.syncUser(id);
                                                                         void showSyncChanges();
                                                                         toast.success(
-                                                                            `Synced ${user.username || user.name} successfully`
+                                                                            `Synced ${user.username || user.name || "User"} successfully`
                                                                         );
-                                                                    } catch (err: any) {
+                                                                    } catch (err) {
                                                                         toast.error(
-                                                                            err.message ||
-                                                                                `Failed to sync ${user.username || user.name}`
+                                                                            readErrorMessage(
+                                                                                err,
+                                                                                `Failed to sync ${user.username || user.name || "User"}`
+                                                                            )
                                                                         );
                                                                     } finally {
                                                                         setIsSyncing(false);
@@ -3068,7 +3072,8 @@ export default function UserDetailPage() {
                                                                 size="sm"
                                                                 userId={user.id}
                                                             />
-                                                            {streaks?.currentStreak > 0 ? (
+                                                            {streaks &&
+                                                            (streaks.currentStreak ?? 0) > 0 ? (
                                                                 <Badge size="sm" variant="warning">
                                                                     <FireIcon className="mr-1 h-3 w-3" />
                                                                     {streaks.currentStreak}-day
@@ -3161,26 +3166,19 @@ export default function UserDetailPage() {
                                                         {user.providerType === "jellyfin" &&
                                                             (user.jellyfinServerKind ||
                                                                 "jellyfin") === "jellyfin" && (
-                                                                <>
-                                                                    <JellyfinDevicesButton
-                                                                        name={
-                                                                            user.username ||
-                                                                            user.name ||
-                                                                            "them"
-                                                                        }
-                                                                        userId={user.id}
-                                                                    />
-                                                                </>
+                                                                <JellyfinDevicesButton
+                                                                    name={
+                                                                        user.username ||
+                                                                        user.name ||
+                                                                        "them"
+                                                                    }
+                                                                    userId={user.id}
+                                                                />
                                                             )}
                                                         {/* What each sync changed - only for a sign-in with an addon list. */}
-                                                        {personSyncAccount(user, mergeInfo) && (
+                                                        {historyAccount && (
                                                             <SyncHistoryButton
-                                                                account={
-                                                                    personSyncAccount(
-                                                                        user,
-                                                                        mergeInfo
-                                                                    )!
-                                                                }
+                                                                account={historyAccount}
                                                                 name={
                                                                     user.username ||
                                                                     user.name ||
@@ -3387,7 +3385,7 @@ export default function UserDetailPage() {
                                                 const v = !user.excludeFromHouseholdStats;
                                                 try {
                                                     await api.setHouseholdStats(user.id, v);
-                                                    setUser((prev: typeof user) =>
+                                                    setUser((prev) =>
                                                         prev
                                                             ? {
                                                                   ...prev,
@@ -3400,9 +3398,12 @@ export default function UserDetailPage() {
                                                             ? `${user.username} is left out of household numbers`
                                                             : `${user.username} counts in household numbers again`
                                                     );
-                                                } catch (err: any) {
+                                                } catch (err) {
                                                     toast.error(
-                                                        err?.message || "Could not change that"
+                                                        readErrorMessage(
+                                                            err,
+                                                            "Could not change that"
+                                                        )
                                                     );
                                                 }
                                             };
@@ -3898,7 +3899,7 @@ export default function UserDetailPage() {
                                                 <StaggerContainer className="space-y-3">
                                                     {userRecentActivity.length > 0 ? (
                                                         userRecentActivity.map(
-                                                            (s: any, index: number) => (
+                                                            (s, index: number) => (
                                                                 <StaggerItem
                                                                     key={`activity-${s.id}-${index}`}
                                                                 >
@@ -4179,7 +4180,7 @@ export default function UserDetailPage() {
             />
 
             {/* Undo-merge confirmation - splits the two accounts back apart using
-          the pre-merge archive. Best-effort: any watching recorded on this
+          the pre-merge archive. Best-effort watching recorded on this
           account since the merge doesn't get un-merged, since there's no
           way to tell which side it belongs to after the fact. */}
             <ConfirmModal
@@ -4502,7 +4503,7 @@ export default function UserDetailPage() {
                 onClose={() => setIsSimklModalOpen(false)}
                 onLinked={() => {
                     setIsSimklModalOpen(false);
-                    setUser((prev: any) =>
+                    setUser((prev) =>
                         prev
                             ? {
                                   ...prev,
@@ -4516,7 +4517,7 @@ export default function UserDetailPage() {
             />
 
             {/* Edit Details Modal */}
-            {isEditDetailsOpen && (
+            {isEditDetailsOpen && user && (
                 <EditUserDetailsModal
                     groups={groups}
                     isOpen={isEditDetailsOpen}
@@ -4595,14 +4596,14 @@ function SimklLinkModal({
                     // transient poll error - keep trying until expiry
                 }
             }, intervalMs);
-        } catch (err: any) {
+        } catch (err) {
             // Surfaced as a toast and the modal closed, rather than a modal whose
             // entire content is an error message. Matches how the Trakt row on the
             // same card reports the identical class of problem ("this integration
             // isn't configured on this instance") - previously SIMKL opened a
             // modal containing red text while Trakt toasted, which read as two
             // unrelated error systems for the same situation.
-            toast.error(err.message || "Failed to start SIMKL authorization");
+            toast.error(readErrorMessage(err, "Failed to start SIMKL authorization"));
             onClose();
         }
     };
@@ -4667,8 +4668,8 @@ function EditUserDetailsModal({
 }: {
     isOpen: boolean;
     onClose: () => void;
-    user: any;
-    groups: any[];
+    user: Awaited<ReturnType<typeof api.getUser>>;
+    groups: Awaited<ReturnType<typeof api.getGroups>>;
     onUpdateGroup: (groupId: string) => Promise<void>;
     onUpdateExpiresAt: (date: string) => Promise<void>;
 }) {

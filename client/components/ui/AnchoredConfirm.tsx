@@ -38,7 +38,9 @@ function TVScope({ keepKey, children }: { keepKey: string; children: ReactNode }
             setTimeout(() => {
                 try {
                     setFocus(keepKey);
-                } catch {}
+                } catch {
+                    // The target may already be unmounted.
+                }
             }, d)
         );
         return () => timers.forEach(clearTimeout);
@@ -81,7 +83,9 @@ function Question({
                 if (returnFocusKey) {
                     try {
                         setFocus(returnFocusKey);
-                    } catch {}
+                    } catch {
+                        // The target may already be unmounted.
+                    }
                 }
             }, 0);
         };

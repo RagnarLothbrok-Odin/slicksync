@@ -178,12 +178,14 @@ function setCurrent(next: MenuHighlight, opts: { save: boolean }) {
         saveTimer = setTimeout(() => {
             saveTimer = null;
             api.saveMenuHighlight(same(current, MH_DEFAULT) ? null : { ...current }).catch(
-                () => {}
+                () => undefined
             );
         }, 400);
     }
     relight();
-    subscribers.forEach((fn) => fn());
+    subscribers.forEach((fn) => {
+        fn();
+    });
 }
 
 function subscribe(fn: () => void) {
@@ -224,8 +226,8 @@ export function setMenuHighlight(change: Partial<MenuHighlight> | null) {
 // pieces show through each other, so each is given a slightly warmer colour
 // for the mix to land on the intended one.
 
-const toLin = (c: number) => {
-    c /= 255;
+const toLin = (channel: number) => {
+    const c = channel / 255;
     return c <= 0.040_45 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 };
 const fromLin = (c: number) =>
@@ -299,6 +301,7 @@ function comet(pieces: number, prefix: "a" | "b") {
     const warm: string[] = [];
     const own: string[] = [];
     const rects: string[] = [];
+    const segments: { stroke: string; strokeDasharray: string; strokeOpacity: string }[] = [];
     let below = 0; // how much light the pieces underneath already give, 0..1
     let prevT = 0;
     for (let k = 0; k < pieces; k++) {
@@ -313,8 +316,14 @@ function comet(pieces: number, prefix: "a" | "b") {
         );
         const start = 100 - SHARE + k * seg;
         below = want;
+        const segment = {
+            stroke: `var(--mh-${prefix}${k})`,
+            strokeDasharray: `0 ${start.toFixed(3)} ${(100 - start).toFixed(3)} 0`,
+            strokeOpacity: Math.max(0, op).toFixed(4),
+        };
+        segments.push(segment);
         rects.push(
-            `<rect pathLength="100" style="stroke:var(--mh-${prefix}${k});stroke-opacity:${Math.max(0, op).toFixed(4)};stroke-dasharray:0 ${start.toFixed(3)} ${(100 - start).toFixed(3)} 0"/>`
+            `<rect pathLength="100" style="stroke:${segment.stroke};stroke-opacity:${segment.strokeOpacity};stroke-dasharray:${segment.strokeDasharray}"/>`
         );
     }
     if (prefix === "a") {
@@ -330,10 +339,16 @@ function comet(pieces: number, prefix: "a" | "b") {
     return {
         css: `:root{${warm.join(";")}}\nhtml[data-mh-aucolours=own]{${own.join(";")}}\n`,
         rects: rects.join(""),
+        segments,
     };
 }
 
-let built: { css: string; inner: string } | null = null;
+let built: {
+    css: string;
+    inner: string;
+    line: ReturnType<typeof comet>["segments"];
+    soft: ReturnType<typeof comet>["segments"];
+} | null = null;
 function fx() {
     if (built) {
         return built;
@@ -348,13 +363,37 @@ function fx() {
         '<span class="mh-aurora"><span class="mh-au-base"></span>' +
         `<svg class="mh-au mh-au-bloom">${soft.rects}</svg><svg class="mh-au mh-au-glow">${soft.rects}</svg><svg class="mh-au mh-au-line">${line.rects}</svg>` +
         '<span class="mh-au-rest"></span></span>';
-    built = { css: line.css + soft.css, inner };
+    built = { css: line.css + soft.css, inner, line: line.segments, soft: soft.segments };
     return built;
 }
 
-/** The light layers of a lit option, as markup (for the previews in Settings). */
-export function menuHighlightFxMarkup() {
-    return fx().inner;
+/** Reuse the menu animation geometry in the Settings previews. */
+export function MenuHighlightPreview() {
+    const { line, soft } = fx();
+    const segments = (items: typeof line) =>
+        items.map((style) => <rect key={style.stroke} pathLength="100" style={style} />);
+    return (
+        <span aria-hidden="true" className="mh-fx">
+            <span className="mh-edge" />
+            <svg aria-hidden="true" className="mh-orbit">
+                <rect className="mh-orbit-ring" pathLength="100" />
+                <rect className="mh-orbit-light" pathLength="100" />
+            </svg>
+            <span className="mh-aurora">
+                <span className="mh-au-base" />
+                <svg aria-hidden="true" className="mh-au mh-au-bloom">
+                    {segments(soft)}
+                </svg>
+                <svg aria-hidden="true" className="mh-au mh-au-glow">
+                    {segments(soft)}
+                </svg>
+                <svg aria-hidden="true" className="mh-au mh-au-line">
+                    {segments(line)}
+                </svg>
+                <span className="mh-au-rest" />
+            </span>
+        </span>
+    );
 }
 
 const DEFS =
@@ -461,7 +500,9 @@ function unlight() {
     el.removeAttribute("data-mh");
     el.style.removeProperty("--mh-rx");
     el.style.removeProperty("--mh-r");
-    el.querySelectorAll(":scope > .mh-fx").forEach((n) => n.remove());
+    el.querySelectorAll(":scope > .mh-fx").forEach((n) => {
+        n.remove();
+    });
 }
 
 /** Lights the active row of a data-mh-list list; null puts it out. */
@@ -546,7 +587,7 @@ export function MenuHighlightRoot() {
                     save: false,
                 });
             })
-            .catch(() => {});
+            .catch(() => undefined);
 
         const isTV = () => doc.documentElement.hasAttribute("data-tv");
         const over = (e: PointerEvent) => {

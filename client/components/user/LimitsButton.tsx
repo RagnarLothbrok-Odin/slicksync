@@ -62,8 +62,10 @@ export function LimitsButton({
         }
         (forGroup ? api.getGroupScreenTime(id) : api.getScreenTime(id))
             .then(setScreen)
-            .catch(() => {});
-        (forGroup ? api.getGroupAgeLimit(id) : api.getAgeLimit(id)).then(setAge).catch(() => {});
+            .catch(() => undefined);
+        (forGroup ? api.getGroupAgeLimit(id) : api.getAgeLimit(id))
+            .then(setAge)
+            .catch(() => undefined);
     }, [id, forGroup, summary === undefined]);
 
     const open = !!anchor;

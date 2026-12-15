@@ -83,7 +83,9 @@ export function V2MoreMenu({
             setTimeout(() => {
                 try {
                     setFocus(btnKey);
-                } catch {}
+                } catch {
+                    // The target may already be unmounted.
+                }
             }, 0);
         }
         wasOpen.current = false;
@@ -93,7 +95,9 @@ export function V2MoreMenu({
             setTimeout(() => {
                 try {
                     setFocus(btnKey);
-                } catch {}
+                } catch {
+                    // The target may already be unmounted.
+                }
             }, 0);
         }
     };

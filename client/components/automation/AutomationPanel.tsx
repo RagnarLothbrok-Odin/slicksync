@@ -150,8 +150,8 @@ function TestActionLine({
     const label = registry.actions.find((x) => x.type === action.type)?.label || action.type;
     const fields = registry.triggers.find((t) => t.type === triggerType)?.fields || [];
     // {{field}} in a message becomes the field's name, since the real value is made up in a test.
-    const fill = (text: string) =>
-        text.replace(
+    const fill = (template: string) =>
+        template.replace(
             /\{\{\s*(\w+)\s*\}\}/g,
             (_, f: string) => `[${fields.find((x) => x.name === f)?.label || f}]`
         );

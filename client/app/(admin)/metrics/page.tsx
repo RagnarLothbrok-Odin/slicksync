@@ -151,7 +151,7 @@ function useRolling(target: number, ms = 180): number {
 // page clears it when you leave.
 const chartVisit = { drawn: false };
 
-const WatchTimeChart = memo(function WatchTimeChart({
+const WatchTimeChart = memo(function WatchTimeChartView({
     data,
 }: {
     data: Array<{ date: string; hours: number }>;
@@ -214,7 +214,9 @@ const WatchTimeChart = memo(function WatchTimeChart({
                         fontSize={12}
                         stroke="#64748b"
                         tickFormatter={(value) => {
-                            const date = new Date(value);
+                            const date = new Date(
+                                typeof value === "number" ? value : String(value)
+                            );
                             return date.toLocaleDateString("en-US", {
                                 day: "numeric",
                                 month: "short",
@@ -242,9 +244,14 @@ const WatchTimeChart = memo(function WatchTimeChart({
                         // The figure above the chart says it; only the marker line is drawn here.
                         content={() => null}
                         contentStyle={TOOLTIP_STYLE}
-                        formatter={(value: any) => [formatMinutes(Math.round(value * 60)), "Time"]}
-                        labelFormatter={(value: any) => {
-                            const date = new Date(value);
+                        formatter={(value) => [
+                            formatMinutes(Math.round(Number(value) * 60)),
+                            "Time",
+                        ]}
+                        labelFormatter={(value) => {
+                            const date = new Date(
+                                typeof value === "number" ? value : String(value)
+                            );
                             return date.toLocaleDateString("en-US", {
                                 day: "numeric",
                                 month: "short",
@@ -814,7 +821,9 @@ export default function MetricsPage() {
                         fontSize={12}
                         stroke="#64748b"
                         tickFormatter={(value) =>
-                            new Date(value).toLocaleDateString("en-US", {
+                            new Date(
+                                typeof value === "number" ? value : String(value)
+                            ).toLocaleDateString("en-US", {
                                 day: "numeric",
                                 month: "short",
                                 timeZone: "UTC",
@@ -1030,7 +1039,7 @@ export default function MetricsPage() {
             });
         }
         if ((h.servers?.length ?? 0) > 0) {
-            const servers = h.servers!;
+            const servers = h.servers ?? [];
             parts.push({
                 key: "servers",
                 title: "Servers",
@@ -1241,148 +1250,142 @@ export default function MetricsPage() {
                                                 label="Watch time"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Hero: the period's total, its trend, and the shape of it. */}
-                                                    <PageSection className="mb-6">
-                                                        <Card padding="lg">
-                                                            <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-                                                                <div className="min-w-0">
-                                                                    <p className="mb-1 text-muted text-xs uppercase tracking-wider">
-                                                                        Watch time · last{" "}
-                                                                        {period === "7d"
-                                                                            ? "7 days"
-                                                                            : period === "30d"
-                                                                              ? "30 days"
-                                                                              : period === "90d"
-                                                                                ? "90 days"
-                                                                                : "all time"}
+                                                {/* Hero: the period's total, its trend, and the shape of it. */}
+                                                <PageSection className="mb-6">
+                                                    <Card padding="lg">
+                                                        <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+                                                            <div className="min-w-0">
+                                                                <p className="mb-1 text-muted text-xs uppercase tracking-wider">
+                                                                    Watch time · last{" "}
+                                                                    {period === "7d"
+                                                                        ? "7 days"
+                                                                        : period === "30d"
+                                                                          ? "30 days"
+                                                                          : period === "90d"
+                                                                            ? "90 days"
+                                                                            : "all time"}
+                                                                </p>
+                                                                <div className="flex flex-wrap items-end gap-3">
+                                                                    <p className="font-bold text-3xl text-default leading-none md:text-4xl">
+                                                                        {isLoading
+                                                                            ? "…"
+                                                                            : formatMinutes(
+                                                                                  Math.round(
+                                                                                      watchTimeChartData.reduce(
+                                                                                          (
+                                                                                              sum,
+                                                                                              d
+                                                                                          ) =>
+                                                                                              sum +
+                                                                                              (d.hours ||
+                                                                                                  0),
+                                                                                          0
+                                                                                      ) * 60
+                                                                                  )
+                                                                              )}
                                                                     </p>
-                                                                    <div className="flex flex-wrap items-end gap-3">
-                                                                        <p className="font-bold text-3xl text-default leading-none md:text-4xl">
-                                                                            {isLoading
-                                                                                ? "…"
-                                                                                : formatMinutes(
-                                                                                      Math.round(
-                                                                                          watchTimeChartData.reduce(
-                                                                                              (
-                                                                                                  sum,
-                                                                                                  d
-                                                                                              ) =>
-                                                                                                  sum +
-                                                                                                  (d.hours ||
-                                                                                                      0),
-                                                                                              0
-                                                                                          ) * 60
-                                                                                      )
-                                                                                  )}
-                                                                        </p>
-                                                                        {metricsData?.watchTime
-                                                                            ?.trend &&
-                                                                            metricsData.watchTime
-                                                                                .trend.percentage >
-                                                                                0 && (
-                                                                                <Badge variant="primary">
-                                                                                    {metricsData
+                                                                    {metricsData?.watchTime
+                                                                        ?.trend &&
+                                                                        metricsData.watchTime.trend
+                                                                            .percentage > 0 && (
+                                                                            <Badge variant="primary">
+                                                                                {metricsData
+                                                                                    .watchTime.trend
+                                                                                    .direction ===
+                                                                                "up" ? (
+                                                                                    <ArrowTrendingUpIcon className="mr-1 h-4 w-4" />
+                                                                                ) : (
+                                                                                    <ArrowTrendingDownIcon className="mr-1 h-4 w-4" />
+                                                                                )}
+                                                                                {metricsData
+                                                                                    .watchTime.trend
+                                                                                    .direction ===
+                                                                                "up"
+                                                                                    ? "+"
+                                                                                    : "-"}
+                                                                                {
+                                                                                    metricsData
                                                                                         .watchTime
                                                                                         .trend
-                                                                                        .direction ===
-                                                                                    "up" ? (
-                                                                                        <ArrowTrendingUpIcon className="mr-1 h-4 w-4" />
-                                                                                    ) : (
-                                                                                        <ArrowTrendingDownIcon className="mr-1 h-4 w-4" />
-                                                                                    )}
-                                                                                    {metricsData
-                                                                                        .watchTime
-                                                                                        .trend
-                                                                                        .direction ===
-                                                                                    "up"
-                                                                                        ? "+"
-                                                                                        : "-"}
-                                                                                    {
-                                                                                        metricsData
-                                                                                            .watchTime
-                                                                                            .trend
-                                                                                            .percentage
-                                                                                    }
-                                                                                    %
-                                                                                </Badge>
-                                                                            )}
-                                                                    </div>
+                                                                                        .percentage
+                                                                                }
+                                                                                %
+                                                                            </Badge>
+                                                                        )}
                                                                 </div>
+                                                            </div>
 
-                                                                {/* The old four stat cards, as one strip. Same numbers,
+                                                            {/* The old four stat cards, as one strip. Same numbers,
                               a quarter of the vertical space, and they read as a
                               sentence about the household rather than four
                               unrelated tiles. */}
-                                                                <div className="flex items-center gap-5 text-sm">
-                                                                    {[
-                                                                        {
-                                                                            label: "Watching",
-                                                                            value: isLoading
-                                                                                ? "…"
-                                                                                : String(
-                                                                                      liveActiveUsersCount
-                                                                                  ),
-                                                                        },
-                                                                        {
-                                                                            label: "Avg each",
-                                                                            value: isLoading
-                                                                                ? "…"
-                                                                                : formatMinutes(
-                                                                                      Math.round(
-                                                                                          metricsData
-                                                                                              ?.admin
-                                                                                              ?.interestingMetrics
-                                                                                              ?.avgWatchTimePerUser ||
-                                                                                              0
-                                                                                      )
-                                                                                  ),
-                                                                        },
-                                                                        {
-                                                                            label: "Best streak",
-                                                                            value: isLoading
-                                                                                ? "…"
-                                                                                : `${topUsersData.reduce((max, u) => Math.max(max, u.streak), 0)}d`,
-                                                                        },
-                                                                    ].map((stat) => (
-                                                                        <div
-                                                                            className="text-right"
-                                                                            key={stat.label}
-                                                                        >
-                                                                            <p className="whitespace-nowrap text-muted text-xs">
-                                                                                {stat.label}
-                                                                            </p>
-                                                                            <p className="font-semibold text-default text-lg leading-tight">
-                                                                                {stat.value}
-                                                                            </p>
-                                                                        </div>
-                                                                    ))}
-                                                                </div>
+                                                            <div className="flex items-center gap-5 text-sm">
+                                                                {[
+                                                                    {
+                                                                        label: "Watching",
+                                                                        value: isLoading
+                                                                            ? "…"
+                                                                            : String(
+                                                                                  liveActiveUsersCount
+                                                                              ),
+                                                                    },
+                                                                    {
+                                                                        label: "Avg each",
+                                                                        value: isLoading
+                                                                            ? "…"
+                                                                            : formatMinutes(
+                                                                                  Math.round(
+                                                                                      metricsData
+                                                                                          ?.admin
+                                                                                          ?.interestingMetrics
+                                                                                          ?.avgWatchTimePerUser ||
+                                                                                          0
+                                                                                  )
+                                                                              ),
+                                                                    },
+                                                                    {
+                                                                        label: "Best streak",
+                                                                        value: isLoading
+                                                                            ? "…"
+                                                                            : `${topUsersData.reduce((max, u) => Math.max(max, u.streak), 0)}d`,
+                                                                    },
+                                                                ].map((stat) => (
+                                                                    <div
+                                                                        className="text-right"
+                                                                        key={stat.label}
+                                                                    >
+                                                                        <p className="whitespace-nowrap text-muted text-xs">
+                                                                            {stat.label}
+                                                                        </p>
+                                                                        <p className="font-semibold text-default text-lg leading-tight">
+                                                                            {stat.value}
+                                                                        </p>
+                                                                    </div>
+                                                                ))}
                                                             </div>
+                                                        </div>
 
-                                                            <div className="h-40 md:h-56">
-                                                                {isLoading ? (
-                                                                    <div className="flex h-full items-center justify-center">
-                                                                        <div className="flex items-center gap-2 text-muted text-sm">
-                                                                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                                                                            <span>Loading…</span>
-                                                                        </div>
+                                                        <div className="h-40 md:h-56">
+                                                            {isLoading ? (
+                                                                <div className="flex h-full items-center justify-center">
+                                                                    <div className="flex items-center gap-2 text-muted text-sm">
+                                                                        <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                                                                        <span>Loading…</span>
                                                                     </div>
-                                                                ) : watchTimeChartData.length ===
-                                                                  0 ? (
-                                                                    <div className="flex h-full items-center justify-center text-muted text-sm">
-                                                                        Nothing watched in this
-                                                                        period yet
-                                                                    </div>
-                                                                ) : (
-                                                                    <WatchTimeChart
-                                                                        data={watchTimeChartData}
-                                                                    />
-                                                                )}
-                                                            </div>
-                                                        </Card>
-                                                    </PageSection>
-                                                </>
+                                                                </div>
+                                                            ) : watchTimeChartData.length === 0 ? (
+                                                                <div className="flex h-full items-center justify-center text-muted text-sm">
+                                                                    Nothing watched in this period
+                                                                    yet
+                                                                </div>
+                                                            ) : (
+                                                                <WatchTimeChart
+                                                                    data={watchTimeChartData}
+                                                                />
+                                                            )}
+                                                        </div>
+                                                    </Card>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     case "members":
@@ -1394,120 +1397,106 @@ export default function MetricsPage() {
                                                 label="Members"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Members: the leaderboard and the streaks panel, merged. Both
+                                                {/* Members: the leaderboard and the streaks panel, merged. Both
                         were per-member lists of the same people; two cards to say
                         that was the whole problem. */}
-                                                    <PageSection delay={0.15}>
-                                                        <Card padding="lg">
-                                                            <div className="mb-4 flex items-center justify-between">
-                                                                <h3 className="font-display font-semibold text-default text-lg">
-                                                                    Members
-                                                                </h3>
-                                                                <span className="text-muted text-xs">
-                                                                    {topUsersData.length}{" "}
-                                                                    {topUsersData.length === 1
-                                                                        ? "member"
-                                                                        : "members"}
-                                                                </span>
-                                                            </div>
+                                                <PageSection delay={0.15}>
+                                                    <Card padding="lg">
+                                                        <div className="mb-4 flex items-center justify-between">
+                                                            <h3 className="font-display font-semibold text-default text-lg">
+                                                                Members
+                                                            </h3>
+                                                            <span className="text-muted text-xs">
+                                                                {topUsersData.length}{" "}
+                                                                {topUsersData.length === 1
+                                                                    ? "member"
+                                                                    : "members"}
+                                                            </span>
+                                                        </div>
 
-                                                            {isLoading ? (
-                                                                <p className="py-6 text-center text-muted text-sm">
-                                                                    Loading…
-                                                                </p>
-                                                            ) : topUsersData.length === 0 ? (
-                                                                <p className="py-6 text-center text-muted text-sm">
-                                                                    No watch activity in this
-                                                                    period.
-                                                                </p>
-                                                            ) : (
-                                                                <div className="space-y-1.5">
-                                                                    {topUsersData.map(
-                                                                        (user, index) => (
-                                                                            <div
-                                                                                className="flex items-center gap-3 rounded-xl bg-surface-hover px-3 py-2.5"
-                                                                                key={user.id}
-                                                                            >
-                                                                                {/* Rank only carries meaning with more than one
+                                                        {isLoading ? (
+                                                            <p className="py-6 text-center text-muted text-sm">
+                                                                Loading…
+                                                            </p>
+                                                        ) : topUsersData.length === 0 ? (
+                                                            <p className="py-6 text-center text-muted text-sm">
+                                                                No watch activity in this period.
+                                                            </p>
+                                                        ) : (
+                                                            <div className="space-y-1.5">
+                                                                {topUsersData.map((user, index) => (
+                                                                    <div
+                                                                        className="flex items-center gap-3 rounded-xl bg-surface-hover px-3 py-2.5"
+                                                                        key={user.id}
+                                                                    >
+                                                                        {/* Rank only carries meaning with more than one
                                     person in the list. */}
-                                                                                {topUsersData.length >
-                                                                                    1 && (
-                                                                                    <span
-                                                                                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md font-bold text-xs ${index === 0 ? "rank-top-muted" : "rank-rest-muted"}`}
-                                                                                    >
-                                                                                        {index + 1}
-                                                                                    </span>
-                                                                                )}
-                                                                                <UserAvatar
-                                                                                    className="shrink-0"
-                                                                                    email={
-                                                                                        user.email
-                                                                                    }
-                                                                                    name={user.name}
-                                                                                    size="sm"
-                                                                                    src={
-                                                                                        user.useGravatar
-                                                                                            ? undefined
-                                                                                            : (user.avatarUrl ??
-                                                                                              undefined)
-                                                                                    }
-                                                                                    useGravatar={
-                                                                                        user.useGravatar
-                                                                                    }
-                                                                                    userId={user.id}
-                                                                                />
-                                                                                <div className="min-w-0 flex-1">
-                                                                                    <p className="truncate font-medium text-default leading-tight">
-                                                                                        {user.name}
-                                                                                    </p>
-                                                                                    <div className="mt-0.5 flex items-center gap-3 text-muted text-xs">
-                                                                                        <span className="flex items-center gap-1">
-                                                                                            <FilmIcon className="h-3.5 w-3.5" />
-                                                                                            {
-                                                                                                user.movies
-                                                                                            }
-                                                                                        </span>
-                                                                                        <span className="flex items-center gap-1">
-                                                                                            <TvIcon className="h-3.5 w-3.5" />
-                                                                                            {
-                                                                                                user.series
-                                                                                            }
-                                                                                        </span>
-                                                                                        <span className="flex items-center gap-1">
-                                                                                            <FireIcon className="h-3.5 w-3.5" />
-                                                                                            {
-                                                                                                user.streak
-                                                                                            }
-                                                                                            d
-                                                                                        </span>
-                                                                                        <span className="flex items-center gap-1">
-                                                                                            {user.trend ===
-                                                                                            "up" ? (
-                                                                                                <ArrowTrendingUpIcon className="h-3.5 w-3.5 text-primary" />
-                                                                                            ) : (
-                                                                                                <ArrowTrendingDownIcon className="h-3.5 w-3.5" />
-                                                                                            )}
-                                                                                            {user.trend ===
-                                                                                            "up"
-                                                                                                ? "rising"
-                                                                                                : "falling"}
-                                                                                        </span>
-                                                                                    </div>
-                                                                                </div>
-                                                                                <p className="shrink-0 font-bold text-base text-default">
-                                                                                    {formatMinutes(
-                                                                                        user.watchTime
+                                                                        {topUsersData.length >
+                                                                            1 && (
+                                                                            <span
+                                                                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md font-bold text-xs ${index === 0 ? "rank-top-muted" : "rank-rest-muted"}`}
+                                                                            >
+                                                                                {index + 1}
+                                                                            </span>
+                                                                        )}
+                                                                        <UserAvatar
+                                                                            className="shrink-0"
+                                                                            email={user.email}
+                                                                            name={user.name}
+                                                                            size="sm"
+                                                                            src={
+                                                                                user.useGravatar
+                                                                                    ? undefined
+                                                                                    : (user.avatarUrl ??
+                                                                                      undefined)
+                                                                            }
+                                                                            useGravatar={
+                                                                                user.useGravatar
+                                                                            }
+                                                                            userId={user.id}
+                                                                        />
+                                                                        <div className="min-w-0 flex-1">
+                                                                            <p className="truncate font-medium text-default leading-tight">
+                                                                                {user.name}
+                                                                            </p>
+                                                                            <div className="mt-0.5 flex items-center gap-3 text-muted text-xs">
+                                                                                <span className="flex items-center gap-1">
+                                                                                    <FilmIcon className="h-3.5 w-3.5" />
+                                                                                    {user.movies}
+                                                                                </span>
+                                                                                <span className="flex items-center gap-1">
+                                                                                    <TvIcon className="h-3.5 w-3.5" />
+                                                                                    {user.series}
+                                                                                </span>
+                                                                                <span className="flex items-center gap-1">
+                                                                                    <FireIcon className="h-3.5 w-3.5" />
+                                                                                    {user.streak}d
+                                                                                </span>
+                                                                                <span className="flex items-center gap-1">
+                                                                                    {user.trend ===
+                                                                                    "up" ? (
+                                                                                        <ArrowTrendingUpIcon className="h-3.5 w-3.5 text-primary" />
+                                                                                    ) : (
+                                                                                        <ArrowTrendingDownIcon className="h-3.5 w-3.5" />
                                                                                     )}
-                                                                                </p>
+                                                                                    {user.trend ===
+                                                                                    "up"
+                                                                                        ? "rising"
+                                                                                        : "falling"}
+                                                                                </span>
                                                                             </div>
-                                                                        )
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                        </Card>
-                                                    </PageSection>
-                                                </>
+                                                                        </div>
+                                                                        <p className="shrink-0 font-bold text-base text-default">
+                                                                            {formatMinutes(
+                                                                                user.watchTime
+                                                                            )}
+                                                                        </p>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        )}
+                                                    </Card>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     case "recap":
@@ -1519,45 +1508,43 @@ export default function MetricsPage() {
                                                 label="Recap"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* The recap, out of the way until it is wanted. */}
-                                                    <PageSection delay={0.2}>
-                                                        {yearInReviewOpen ? (
-                                                            <div>
-                                                                <button
-                                                                    className="mb-2 text-muted text-xs transition-colors hover:text-default"
-                                                                    onClick={() =>
-                                                                        setYearInReviewOpen(false)
-                                                                    }
-                                                                    type="button"
-                                                                >
-                                                                    ← Hide year in review
-                                                                </button>
-                                                                <YearInReviewCard />
-                                                            </div>
-                                                        ) : (
+                                                {/* The recap, out of the way until it is wanted. */}
+                                                <PageSection delay={0.2}>
+                                                    {yearInReviewOpen ? (
+                                                        <div>
                                                             <button
-                                                                className="flex w-full items-center justify-between gap-3 rounded-xl bg-surface-hover px-4 py-3 text-left transition-colors hover:bg-surface"
+                                                                className="mb-2 text-muted text-xs transition-colors hover:text-default"
                                                                 onClick={() =>
-                                                                    setYearInReviewOpen(true)
+                                                                    setYearInReviewOpen(false)
                                                                 }
                                                                 type="button"
                                                             >
-                                                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                                                                    <SparklesIcon className="h-4 w-4 shrink-0 text-primary" />
-                                                                    <span className="font-medium text-default text-sm">
-                                                                        Year in Review
-                                                                    </span>
-                                                                    <span className="break-words text-muted text-xs">
-                                                                        everything this household
-                                                                        watched this year
-                                                                    </span>
-                                                                </span>
-                                                                <ChevronDownIcon className="h-4 w-4 shrink-0 text-muted" />
+                                                                ← Hide year in review
                                                             </button>
-                                                        )}
-                                                    </PageSection>
-                                                </>
+                                                            <YearInReviewCard />
+                                                        </div>
+                                                    ) : (
+                                                        <button
+                                                            className="flex w-full items-center justify-between gap-3 rounded-xl bg-surface-hover px-4 py-3 text-left transition-colors hover:bg-surface"
+                                                            onClick={() =>
+                                                                setYearInReviewOpen(true)
+                                                            }
+                                                            type="button"
+                                                        >
+                                                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                                                <SparklesIcon className="h-4 w-4 shrink-0 text-primary" />
+                                                                <span className="font-medium text-default text-sm">
+                                                                    Year in Review
+                                                                </span>
+                                                                <span className="break-words text-muted text-xs">
+                                                                    everything this household
+                                                                    watched this year
+                                                                </span>
+                                                            </span>
+                                                            <ChevronDownIcon className="h-4 w-4 shrink-0 text-muted" />
+                                                        </button>
+                                                    )}
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     case "taste":
@@ -1569,236 +1556,226 @@ export default function MetricsPage() {
                                                 label="Taste profiles"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Taste profiles - per-user profile built from real watch data
+                                                {/* Taste profiles - per-user profile built from real watch data
                         (top titles by actual time, movie/series split, genres, and
                         closest household match). The richer replacement for the old
                         flat overlap list; the overlap "shared favorites" detail stays
                         below as a companion. */}
-                                                    {tasteProfiles.length > 0 && (
-                                                        <PageSection delay={0.33}>
-                                                            <Card padding="lg">
-                                                                <div className="mb-6 flex items-center gap-3">
-                                                                    <HeartIcon className="h-6 w-6" />
-                                                                    <div>
-                                                                        <h3 className="font-display font-semibold text-default text-lg">
-                                                                            Taste profiles
-                                                                        </h3>
-                                                                        <p className="text-muted text-sm">
-                                                                            Each member&apos;s real
-                                                                            viewing fingerprint —
-                                                                            from actual watch-time,
-                                                                            not tags
-                                                                        </p>
-                                                                    </div>
+                                                {tasteProfiles.length > 0 && (
+                                                    <PageSection delay={0.33}>
+                                                        <Card padding="lg">
+                                                            <div className="mb-6 flex items-center gap-3">
+                                                                <HeartIcon className="h-6 w-6" />
+                                                                <div>
+                                                                    <h3 className="font-display font-semibold text-default text-lg">
+                                                                        Taste profiles
+                                                                    </h3>
+                                                                    <p className="text-muted text-sm">
+                                                                        Each member&apos;s real
+                                                                        viewing fingerprint — from
+                                                                        actual watch-time, not tags
+                                                                    </p>
                                                                 </div>
-                                                                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                                                    {tasteProfiles.map((p) => {
-                                                                        const hrs = Math.floor(
-                                                                            p.totalSeconds / 3600
-                                                                        );
-                                                                        const mins = Math.round(
-                                                                            (p.totalSeconds %
-                                                                                3600) /
-                                                                                60
-                                                                        );
-                                                                        const timeLabel =
-                                                                            hrs > 0
-                                                                                ? `${hrs}h ${mins}m`
-                                                                                : `${mins}m`;
-                                                                        return (
-                                                                            <div
-                                                                                className="flex flex-col gap-3 rounded-xl bg-surface-hover p-4"
-                                                                                key={p.user.id}
-                                                                            >
-                                                                                <div className="flex items-center gap-3">
-                                                                                    <UserAvatar
-                                                                                        email={
-                                                                                            p.user
-                                                                                                .email
-                                                                                        }
-                                                                                        name={
+                                                            </div>
+                                                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                                                {tasteProfiles.map((p) => {
+                                                                    const hrs = Math.floor(
+                                                                        p.totalSeconds / 3600
+                                                                    );
+                                                                    const mins = Math.round(
+                                                                        (p.totalSeconds % 3600) / 60
+                                                                    );
+                                                                    const timeLabel =
+                                                                        hrs > 0
+                                                                            ? `${hrs}h ${mins}m`
+                                                                            : `${mins}m`;
+                                                                    return (
+                                                                        <div
+                                                                            className="flex flex-col gap-3 rounded-xl bg-surface-hover p-4"
+                                                                            key={p.user.id}
+                                                                        >
+                                                                            <div className="flex items-center gap-3">
+                                                                                <UserAvatar
+                                                                                    email={
+                                                                                        p.user.email
+                                                                                    }
+                                                                                    name={
+                                                                                        p.user
+                                                                                            .username
+                                                                                    }
+                                                                                    size="md"
+                                                                                    src={
+                                                                                        p.user
+                                                                                            .useGravatar
+                                                                                            ? undefined
+                                                                                            : (p
+                                                                                                  .user
+                                                                                                  .avatarUrl ??
+                                                                                              undefined)
+                                                                                    }
+                                                                                    useGravatar={
+                                                                                        p.user
+                                                                                            .useGravatar
+                                                                                    }
+                                                                                    userId={
+                                                                                        p.user.id
+                                                                                    }
+                                                                                />
+                                                                                <div className="min-w-0">
+                                                                                    <p className="truncate font-semibold text-default text-sm">
+                                                                                        {
                                                                                             p.user
                                                                                                 .username
                                                                                         }
-                                                                                        size="md"
+                                                                                    </p>
+                                                                                    <p className="text-muted text-xs">
+                                                                                        {timeLabel}{" "}
+                                                                                        ·{" "}
+                                                                                        {
+                                                                                            p.movieCount
+                                                                                        }{" "}
+                                                                                        movies ·{" "}
+                                                                                        {
+                                                                                            p.seriesCount
+                                                                                        }{" "}
+                                                                                        series
+                                                                                    </p>
+                                                                                </div>
+                                                                            </div>
+
+                                                                            {p.topGenres.length >
+                                                                                0 && (
+                                                                                <div className="flex flex-wrap gap-1.5">
+                                                                                    {p.topGenres.map(
+                                                                                        (g) => (
+                                                                                            <span
+                                                                                                className="rounded-md bg-primary-muted px-2 py-0.5 font-medium text-[11px] text-primary"
+                                                                                                key={
+                                                                                                    g.genre
+                                                                                                }
+                                                                                            >
+                                                                                                {
+                                                                                                    g.genre
+                                                                                                }
+                                                                                            </span>
+                                                                                        )
+                                                                                    )}
+                                                                                </div>
+                                                                            )}
+
+                                                                            {p.topTitles.length >
+                                                                                0 && (
+                                                                                <ScrollRow className="flex gap-2 pb-1">
+                                                                                    {p.topTitles.map(
+                                                                                        (t) => (
+                                                                                            <div
+                                                                                                className="w-14 shrink-0"
+                                                                                                key={
+                                                                                                    t.key
+                                                                                                }
+                                                                                                title={
+                                                                                                    t.name
+                                                                                                }
+                                                                                            >
+                                                                                                <div className="h-20 w-14 overflow-hidden rounded-lg border border-default bg-surface">
+                                                                                                    {t.poster && (
+                                                                                                        <img
+                                                                                                            alt={
+                                                                                                                t.name
+                                                                                                            }
+                                                                                                            className="h-full w-full object-cover"
+                                                                                                            decoding="async"
+                                                                                                            loading="lazy"
+                                                                                                            src={
+                                                                                                                t.poster
+                                                                                                            }
+                                                                                                        />
+                                                                                                    )}
+                                                                                                </div>
+                                                                                                <p className="mt-1 break-words text-[10px] text-muted">
+                                                                                                    {
+                                                                                                        t.name
+                                                                                                    }
+                                                                                                </p>
+                                                                                            </div>
+                                                                                        )
+                                                                                    )}
+                                                                                </ScrollRow>
+                                                                            )}
+
+                                                                            {p.tasteTwin && (
+                                                                                <div className="mt-auto flex items-center gap-2 border-default/50 border-t pt-1">
+                                                                                    <span className="text-muted text-xs">
+                                                                                        Closest
+                                                                                        match:
+                                                                                    </span>
+                                                                                    <UserAvatar
+                                                                                        email={
+                                                                                            p
+                                                                                                .tasteTwin
+                                                                                                .user
+                                                                                                .email
+                                                                                        }
+                                                                                        name={
+                                                                                            p
+                                                                                                .tasteTwin
+                                                                                                .user
+                                                                                                .username
+                                                                                        }
+                                                                                        size="xs"
                                                                                         src={
-                                                                                            p.user
+                                                                                            p
+                                                                                                .tasteTwin
+                                                                                                .user
                                                                                                 .useGravatar
                                                                                                 ? undefined
                                                                                                 : (p
+                                                                                                      .tasteTwin
                                                                                                       .user
                                                                                                       .avatarUrl ??
                                                                                                   undefined)
                                                                                         }
                                                                                         useGravatar={
-                                                                                            p.user
+                                                                                            p
+                                                                                                .tasteTwin
+                                                                                                .user
                                                                                                 .useGravatar
                                                                                         }
                                                                                         userId={
-                                                                                            p.user
+                                                                                            p
+                                                                                                .tasteTwin
+                                                                                                .user
                                                                                                 .id
                                                                                         }
                                                                                     />
-                                                                                    <div className="min-w-0">
-                                                                                        <p className="truncate font-semibold text-default text-sm">
-                                                                                            {
-                                                                                                p
-                                                                                                    .user
-                                                                                                    .username
-                                                                                            }
-                                                                                        </p>
-                                                                                        <p className="text-muted text-xs">
-                                                                                            {
-                                                                                                timeLabel
-                                                                                            }{" "}
-                                                                                            ·{" "}
-                                                                                            {
-                                                                                                p.movieCount
-                                                                                            }{" "}
-                                                                                            movies ·{" "}
-                                                                                            {
-                                                                                                p.seriesCount
-                                                                                            }{" "}
-                                                                                            series
-                                                                                        </p>
-                                                                                    </div>
+                                                                                    <span className="truncate font-medium text-default text-xs">
+                                                                                        {
+                                                                                            p
+                                                                                                .tasteTwin
+                                                                                                .user
+                                                                                                .username
+                                                                                        }
+                                                                                    </span>
+                                                                                    <Badge
+                                                                                        size="sm"
+                                                                                        variant="primary"
+                                                                                    >
+                                                                                        {
+                                                                                            p
+                                                                                                .tasteTwin
+                                                                                                .similarity
+                                                                                        }
+                                                                                        %
+                                                                                    </Badge>
                                                                                 </div>
-
-                                                                                {p.topGenres
-                                                                                    .length > 0 && (
-                                                                                    <div className="flex flex-wrap gap-1.5">
-                                                                                        {p.topGenres.map(
-                                                                                            (g) => (
-                                                                                                <span
-                                                                                                    className="rounded-md bg-primary-muted px-2 py-0.5 font-medium text-[11px] text-primary"
-                                                                                                    key={
-                                                                                                        g.genre
-                                                                                                    }
-                                                                                                >
-                                                                                                    {
-                                                                                                        g.genre
-                                                                                                    }
-                                                                                                </span>
-                                                                                            )
-                                                                                        )}
-                                                                                    </div>
-                                                                                )}
-
-                                                                                {p.topTitles
-                                                                                    .length > 0 && (
-                                                                                    <ScrollRow className="flex gap-2 pb-1">
-                                                                                        {p.topTitles.map(
-                                                                                            (t) => (
-                                                                                                <div
-                                                                                                    className="w-14 shrink-0"
-                                                                                                    key={
-                                                                                                        t.key
-                                                                                                    }
-                                                                                                    title={
-                                                                                                        t.name
-                                                                                                    }
-                                                                                                >
-                                                                                                    <div className="h-20 w-14 overflow-hidden rounded-lg border border-default bg-surface">
-                                                                                                        {t.poster && (
-                                                                                                            <img
-                                                                                                                alt={
-                                                                                                                    t.name
-                                                                                                                }
-                                                                                                                className="h-full w-full object-cover"
-                                                                                                                decoding="async"
-                                                                                                                loading="lazy"
-                                                                                                                src={
-                                                                                                                    t.poster
-                                                                                                                }
-                                                                                                            />
-                                                                                                        )}
-                                                                                                    </div>
-                                                                                                    <p className="mt-1 break-words text-[10px] text-muted">
-                                                                                                        {
-                                                                                                            t.name
-                                                                                                        }
-                                                                                                    </p>
-                                                                                                </div>
-                                                                                            )
-                                                                                        )}
-                                                                                    </ScrollRow>
-                                                                                )}
-
-                                                                                {p.tasteTwin && (
-                                                                                    <div className="mt-auto flex items-center gap-2 border-default/50 border-t pt-1">
-                                                                                        <span className="text-muted text-xs">
-                                                                                            Closest
-                                                                                            match:
-                                                                                        </span>
-                                                                                        <UserAvatar
-                                                                                            email={
-                                                                                                p
-                                                                                                    .tasteTwin
-                                                                                                    .user
-                                                                                                    .email
-                                                                                            }
-                                                                                            name={
-                                                                                                p
-                                                                                                    .tasteTwin
-                                                                                                    .user
-                                                                                                    .username
-                                                                                            }
-                                                                                            size="xs"
-                                                                                            src={
-                                                                                                p
-                                                                                                    .tasteTwin
-                                                                                                    .user
-                                                                                                    .useGravatar
-                                                                                                    ? undefined
-                                                                                                    : (p
-                                                                                                          .tasteTwin
-                                                                                                          .user
-                                                                                                          .avatarUrl ??
-                                                                                                      undefined)
-                                                                                            }
-                                                                                            useGravatar={
-                                                                                                p
-                                                                                                    .tasteTwin
-                                                                                                    .user
-                                                                                                    .useGravatar
-                                                                                            }
-                                                                                            userId={
-                                                                                                p
-                                                                                                    .tasteTwin
-                                                                                                    .user
-                                                                                                    .id
-                                                                                            }
-                                                                                        />
-                                                                                        <span className="truncate font-medium text-default text-xs">
-                                                                                            {
-                                                                                                p
-                                                                                                    .tasteTwin
-                                                                                                    .user
-                                                                                                    .username
-                                                                                            }
-                                                                                        </span>
-                                                                                        <Badge
-                                                                                            size="sm"
-                                                                                            variant="primary"
-                                                                                        >
-                                                                                            {
-                                                                                                p
-                                                                                                    .tasteTwin
-                                                                                                    .similarity
-                                                                                            }
-                                                                                            %
-                                                                                        </Badge>
-                                                                                    </div>
-                                                                                )}
-                                                                            </div>
-                                                                        );
-                                                                    })}
-                                                                </div>
-                                                            </Card>
-                                                        </PageSection>
-                                                    )}
-                                                </>
+                                                                            )}
+                                                                        </div>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </Card>
+                                                    </PageSection>
+                                                )}
                                             </ArrangePanel>
                                         );
                                     case "overlap":
@@ -1810,154 +1787,145 @@ export default function MetricsPage() {
                                                 label="Taste overlap"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Taste Overlap - real behavioral overlap (actual watch-time
+                                                {/* Taste Overlap - real behavioral overlap (actual watch-time
                         on shared titles), not genre-tag matching. Hidden entirely
                         for a single-user household, where a "pair" can't exist. */}
-                                                    {tasteOverlap.length > 0 && (
-                                                        <PageSection delay={0.35}>
-                                                            <Card padding="lg">
-                                                                <div className="mb-6 flex items-center gap-3">
-                                                                    <HeartIcon className="h-6 w-6" />
-                                                                    <div>
-                                                                        <h3 className="font-display font-semibold text-default text-lg">
-                                                                            Taste overlap
-                                                                        </h3>
-                                                                        <p className="text-muted text-sm">
-                                                                            Real shared watch-time
-                                                                            between household
-                                                                            members, not genre
-                                                                            matching
-                                                                        </p>
-                                                                    </div>
+                                                {tasteOverlap.length > 0 && (
+                                                    <PageSection delay={0.35}>
+                                                        <Card padding="lg">
+                                                            <div className="mb-6 flex items-center gap-3">
+                                                                <HeartIcon className="h-6 w-6" />
+                                                                <div>
+                                                                    <h3 className="font-display font-semibold text-default text-lg">
+                                                                        Taste overlap
+                                                                    </h3>
+                                                                    <p className="text-muted text-sm">
+                                                                        Real shared watch-time
+                                                                        between household members,
+                                                                        not genre matching
+                                                                    </p>
                                                                 </div>
-                                                                <div className="space-y-5">
-                                                                    {tasteOverlap.map((pair) => (
-                                                                        <div
-                                                                            className="rounded-xl bg-surface-hover p-4"
-                                                                            key={`${pair.userA.id}-${pair.userB.id}`}
-                                                                        >
-                                                                            <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
-                                                                                <UserAvatar
-                                                                                    email={
-                                                                                        pair.userA
-                                                                                            .email
-                                                                                    }
-                                                                                    name={
-                                                                                        pair.userA
-                                                                                            .username
-                                                                                    }
-                                                                                    size="sm"
-                                                                                    src={
-                                                                                        pair.userA
-                                                                                            .useGravatar
-                                                                                            ? undefined
-                                                                                            : (pair
-                                                                                                  .userA
-                                                                                                  .avatarUrl ??
-                                                                                              undefined)
-                                                                                    }
-                                                                                    useGravatar={
-                                                                                        pair.userA
-                                                                                            .useGravatar
-                                                                                    }
-                                                                                    userId={
-                                                                                        pair.userA
-                                                                                            .id
-                                                                                    }
-                                                                                />
-                                                                                <span className="break-words font-medium text-default text-sm">
-                                                                                    {
-                                                                                        pair.userA
-                                                                                            .username
-                                                                                    }
-                                                                                </span>
-                                                                                <Badge variant="primary">
-                                                                                    {
-                                                                                        pair.similarity
-                                                                                    }
-                                                                                    % overlap
-                                                                                </Badge>
-                                                                                <span className="break-words font-medium text-default text-sm">
-                                                                                    {
-                                                                                        pair.userB
-                                                                                            .username
-                                                                                    }
-                                                                                </span>
-                                                                                <UserAvatar
-                                                                                    email={
-                                                                                        pair.userB
-                                                                                            .email
-                                                                                    }
-                                                                                    name={
-                                                                                        pair.userB
-                                                                                            .username
-                                                                                    }
-                                                                                    size="sm"
-                                                                                    src={
-                                                                                        pair.userB
-                                                                                            .useGravatar
-                                                                                            ? undefined
-                                                                                            : (pair
-                                                                                                  .userB
-                                                                                                  .avatarUrl ??
-                                                                                              undefined)
-                                                                                    }
-                                                                                    useGravatar={
-                                                                                        pair.userB
-                                                                                            .useGravatar
-                                                                                    }
-                                                                                    userId={
-                                                                                        pair.userB
-                                                                                            .id
-                                                                                    }
-                                                                                />
-                                                                            </div>
-                                                                            <ScrollRow className="flex gap-2 pb-1">
-                                                                                {pair.shared.map(
-                                                                                    (item) => (
-                                                                                        <div
-                                                                                            className="w-16 shrink-0"
-                                                                                            key={
-                                                                                                item.key
-                                                                                            }
-                                                                                            title={
-                                                                                                item.name ||
-                                                                                                undefined
-                                                                                            }
-                                                                                        >
-                                                                                            <div className="h-24 w-16 overflow-hidden rounded-lg border border-default bg-surface">
-                                                                                                {item.poster && (
-                                                                                                    <img
-                                                                                                        alt={
-                                                                                                            item.name ||
-                                                                                                            ""
-                                                                                                        }
-                                                                                                        className="h-full w-full object-cover"
-                                                                                                        decoding="async"
-                                                                                                        loading="lazy"
-                                                                                                        src={
-                                                                                                            item.poster
-                                                                                                        }
-                                                                                                    />
-                                                                                                )}
-                                                                                            </div>
-                                                                                            <p className="mt-1 truncate text-muted text-xs">
-                                                                                                {
-                                                                                                    item.name
-                                                                                                }
-                                                                                            </p>
-                                                                                        </div>
-                                                                                    )
-                                                                                )}
-                                                                            </ScrollRow>
+                                                            </div>
+                                                            <div className="space-y-5">
+                                                                {tasteOverlap.map((pair) => (
+                                                                    <div
+                                                                        className="rounded-xl bg-surface-hover p-4"
+                                                                        key={`${pair.userA.id}-${pair.userB.id}`}
+                                                                    >
+                                                                        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                                                            <UserAvatar
+                                                                                email={
+                                                                                    pair.userA.email
+                                                                                }
+                                                                                name={
+                                                                                    pair.userA
+                                                                                        .username
+                                                                                }
+                                                                                size="sm"
+                                                                                src={
+                                                                                    pair.userA
+                                                                                        .useGravatar
+                                                                                        ? undefined
+                                                                                        : (pair
+                                                                                              .userA
+                                                                                              .avatarUrl ??
+                                                                                          undefined)
+                                                                                }
+                                                                                useGravatar={
+                                                                                    pair.userA
+                                                                                        .useGravatar
+                                                                                }
+                                                                                userId={
+                                                                                    pair.userA.id
+                                                                                }
+                                                                            />
+                                                                            <span className="break-words font-medium text-default text-sm">
+                                                                                {
+                                                                                    pair.userA
+                                                                                        .username
+                                                                                }
+                                                                            </span>
+                                                                            <Badge variant="primary">
+                                                                                {pair.similarity}%
+                                                                                overlap
+                                                                            </Badge>
+                                                                            <span className="break-words font-medium text-default text-sm">
+                                                                                {
+                                                                                    pair.userB
+                                                                                        .username
+                                                                                }
+                                                                            </span>
+                                                                            <UserAvatar
+                                                                                email={
+                                                                                    pair.userB.email
+                                                                                }
+                                                                                name={
+                                                                                    pair.userB
+                                                                                        .username
+                                                                                }
+                                                                                size="sm"
+                                                                                src={
+                                                                                    pair.userB
+                                                                                        .useGravatar
+                                                                                        ? undefined
+                                                                                        : (pair
+                                                                                              .userB
+                                                                                              .avatarUrl ??
+                                                                                          undefined)
+                                                                                }
+                                                                                useGravatar={
+                                                                                    pair.userB
+                                                                                        .useGravatar
+                                                                                }
+                                                                                userId={
+                                                                                    pair.userB.id
+                                                                                }
+                                                                            />
                                                                         </div>
-                                                                    ))}
-                                                                </div>
-                                                            </Card>
-                                                        </PageSection>
-                                                    )}
-                                                </>
+                                                                        <ScrollRow className="flex gap-2 pb-1">
+                                                                            {pair.shared.map(
+                                                                                (item) => (
+                                                                                    <div
+                                                                                        className="w-16 shrink-0"
+                                                                                        key={
+                                                                                            item.key
+                                                                                        }
+                                                                                        title={
+                                                                                            item.name ||
+                                                                                            undefined
+                                                                                        }
+                                                                                    >
+                                                                                        <div className="h-24 w-16 overflow-hidden rounded-lg border border-default bg-surface">
+                                                                                            {item.poster && (
+                                                                                                <img
+                                                                                                    alt={
+                                                                                                        item.name ||
+                                                                                                        ""
+                                                                                                    }
+                                                                                                    className="h-full w-full object-cover"
+                                                                                                    decoding="async"
+                                                                                                    loading="lazy"
+                                                                                                    src={
+                                                                                                        item.poster
+                                                                                                    }
+                                                                                                />
+                                                                                            )}
+                                                                                        </div>
+                                                                                        <p className="mt-1 truncate text-muted text-xs">
+                                                                                            {
+                                                                                                item.name
+                                                                                            }
+                                                                                        </p>
+                                                                                    </div>
+                                                                                )
+                                                                            )}
+                                                                        </ScrollRow>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        </Card>
+                                                    </PageSection>
+                                                )}
                                             </ArrangePanel>
                                         );
                                     default:
@@ -1996,82 +1964,72 @@ export default function MetricsPage() {
                                                 label="Numbers"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Stats Grid for Content Tab */}
-                                                    <PageSection className="mb-6">
-                                                        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-                                                            <StatCard
-                                                                delay={0}
-                                                                icon={
-                                                                    <FilmIcon className="h-6 w-6" />
-                                                                }
-                                                                label="Movies Watched"
-                                                                value={
-                                                                    isLoading
-                                                                        ? "..."
-                                                                        : metricsData?.summary
-                                                                              ?.totalMovies || 0
-                                                                }
-                                                            />
-                                                            <StatCard
-                                                                delay={0.05}
-                                                                icon={
-                                                                    <TvIcon className="h-6 w-6" />
-                                                                }
-                                                                label="Series Watched"
-                                                                value={
-                                                                    isLoading
-                                                                        ? "..."
-                                                                        : metricsData?.summary
-                                                                              ?.totalShows || 0
-                                                                }
-                                                            />
-                                                            <StatCard
-                                                                delay={0.1}
-                                                                icon={
-                                                                    <TrophyIcon className="h-6 w-6" />
-                                                                }
-                                                                label="Most Watched"
-                                                                value={
-                                                                    isLoading
-                                                                        ? "..."
-                                                                        : (() => {
-                                                                              const name =
-                                                                                  metricsData?.admin
-                                                                                      ?.topItems
-                                                                                      ?.series?.[0]
-                                                                                      ?.name;
-                                                                              if (!name) {
-                                                                                  return "N/A";
-                                                                              }
-                                                                              return name.length >
-                                                                                  15
-                                                                                  ? `${name.substring(
-                                                                                        0,
-                                                                                        15
-                                                                                    )}...`
-                                                                                  : name;
-                                                                          })()
-                                                                }
-                                                            />
-                                                            <StatCard
-                                                                delay={0.15}
-                                                                icon={
-                                                                    <FireIcon className="h-6 w-6" />
-                                                                }
-                                                                label="Binge Sessions"
-                                                                value={
-                                                                    isLoading
-                                                                        ? "..."
-                                                                        : metricsData?.admin
-                                                                              ?.interestingMetrics
-                                                                              ?.totalBingeSessions ||
-                                                                          0
-                                                                }
-                                                            />
-                                                        </div>
-                                                    </PageSection>
-                                                </>
+                                                {/* Stats Grid for Content Tab */}
+                                                <PageSection className="mb-6">
+                                                    <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+                                                        <StatCard
+                                                            delay={0}
+                                                            icon={<FilmIcon className="h-6 w-6" />}
+                                                            label="Movies Watched"
+                                                            value={
+                                                                isLoading
+                                                                    ? "..."
+                                                                    : metricsData?.summary
+                                                                          ?.totalMovies || 0
+                                                            }
+                                                        />
+                                                        <StatCard
+                                                            delay={0.05}
+                                                            icon={<TvIcon className="h-6 w-6" />}
+                                                            label="Series Watched"
+                                                            value={
+                                                                isLoading
+                                                                    ? "..."
+                                                                    : metricsData?.summary
+                                                                          ?.totalShows || 0
+                                                            }
+                                                        />
+                                                        <StatCard
+                                                            delay={0.1}
+                                                            icon={
+                                                                <TrophyIcon className="h-6 w-6" />
+                                                            }
+                                                            label="Most Watched"
+                                                            value={
+                                                                isLoading
+                                                                    ? "..."
+                                                                    : (() => {
+                                                                          const name =
+                                                                              metricsData?.admin
+                                                                                  ?.topItems
+                                                                                  ?.series?.[0]
+                                                                                  ?.name;
+                                                                          if (!name) {
+                                                                              return "N/A";
+                                                                          }
+                                                                          return name.length > 15
+                                                                              ? `${name.slice(
+                                                                                    0,
+                                                                                    15
+                                                                                )}...`
+                                                                              : name;
+                                                                      })()
+                                                            }
+                                                        />
+                                                        <StatCard
+                                                            delay={0.15}
+                                                            icon={<FireIcon className="h-6 w-6" />}
+                                                            label="Binge Sessions"
+                                                            value={
+                                                                isLoading
+                                                                    ? "..."
+                                                                    : metricsData?.admin
+                                                                          ?.interestingMetrics
+                                                                          ?.totalBingeSessions || 0
+                                                            }
+                                                        />
+                                                    </div>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     case "top":
@@ -2083,68 +2041,64 @@ export default function MetricsPage() {
                                                 label="Most watched and binges"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Top Row: Top Items + Watch Velocity side by side */}
-                                                    <PageSection delay={0.25}>
-                                                        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                                                            {/* Most Watched Section */}
-                                                            <Card padding="lg">
-                                                                <div className="mb-6 flex items-center justify-between">
-                                                                    <div className="flex items-center gap-3">
-                                                                        <TrophyIcon className="h-6 w-6" />
-                                                                        <h3 className="font-display font-semibold text-default text-lg">
-                                                                            Most Watched
-                                                                        </h3>
-                                                                    </div>
+                                                {/* Top Row: Top Items + Watch Velocity side by side */}
+                                                <PageSection delay={0.25}>
+                                                    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                                                        {/* Most Watched Section */}
+                                                        <Card padding="lg">
+                                                            <div className="mb-6 flex items-center justify-between">
+                                                                <div className="flex items-center gap-3">
+                                                                    <TrophyIcon className="h-6 w-6" />
+                                                                    <h3 className="font-display font-semibold text-default text-lg">
+                                                                        Most Watched
+                                                                    </h3>
                                                                 </div>
-                                                                {metricsData?.admin?.topItems ? (
-                                                                    <TopItemsSection
-                                                                        key={period} // Only force reset when period changes
-                                                                        movies={
-                                                                            metricsData.admin
-                                                                                .topItems.movies
-                                                                        }
-                                                                        series={
-                                                                            metricsData.admin
-                                                                                .topItems.series
-                                                                        }
-                                                                    />
-                                                                ) : (
-                                                                    <div className="py-8 text-center text-muted text-sm">
-                                                                        No top items data available
-                                                                    </div>
-                                                                )}
-                                                            </Card>
+                                                            </div>
+                                                            {metricsData?.admin?.topItems ? (
+                                                                <TopItemsSection
+                                                                    key={period} // Only force reset when period changes
+                                                                    movies={
+                                                                        metricsData.admin.topItems
+                                                                            .movies
+                                                                    }
+                                                                    series={
+                                                                        metricsData.admin.topItems
+                                                                            .series
+                                                                    }
+                                                                />
+                                                            ) : (
+                                                                <div className="py-8 text-center text-muted text-sm">
+                                                                    No top items data available
+                                                                </div>
+                                                            )}
+                                                        </Card>
 
-                                                            {/* Binge Watches Section */}
-                                                            <Card padding="lg">
-                                                                <div className="mb-6 flex items-center justify-between">
-                                                                    <div className="flex items-center gap-3">
-                                                                        <FireIcon className="h-6 w-6" />
-                                                                        <h3 className="font-display font-semibold text-default text-lg">
-                                                                            Binge Watches
-                                                                        </h3>
-                                                                    </div>
+                                                        {/* Binge Watches Section */}
+                                                        <Card padding="lg">
+                                                            <div className="mb-6 flex items-center justify-between">
+                                                                <div className="flex items-center gap-3">
+                                                                    <FireIcon className="h-6 w-6" />
+                                                                    <h3 className="font-display font-semibold text-default text-lg">
+                                                                        Binge Watches
+                                                                    </h3>
                                                                 </div>
-                                                                {metricsData?.admin
-                                                                    ?.watchVelocity ? (
-                                                                    <BingeWatchesSection
-                                                                        items={
-                                                                            metricsData.admin
-                                                                                .watchVelocity
-                                                                        }
-                                                                        key={period}
-                                                                    />
-                                                                ) : (
-                                                                    <div className="py-8 text-center text-muted text-sm">
-                                                                        No binge watch data
-                                                                        available
-                                                                    </div>
-                                                                )}
-                                                            </Card>
-                                                        </div>
-                                                    </PageSection>
-                                                </>
+                                                            </div>
+                                                            {metricsData?.admin?.watchVelocity ? (
+                                                                <BingeWatchesSection
+                                                                    items={
+                                                                        metricsData.admin
+                                                                            .watchVelocity
+                                                                    }
+                                                                    key={period}
+                                                                />
+                                                            ) : (
+                                                                <div className="py-8 text-center text-muted text-sm">
+                                                                    No binge watch data available
+                                                                </div>
+                                                            )}
+                                                        </Card>
+                                                    </div>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     case "engagement":
@@ -2156,144 +2110,133 @@ export default function MetricsPage() {
                                                 label="Engagement and breakdown"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Second Row: Engagement Patterns + Content Breakdown side by side */}
-                                                    <PageSection delay={0.3}>
-                                                        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                                                            {/* Engagement Patterns */}
-                                                            <Card padding="lg">
-                                                                <div className="mb-6 flex items-center justify-between">
-                                                                    <h3 className="font-display font-semibold text-default text-lg">
-                                                                        Engagement Patterns
-                                                                    </h3>
-                                                                    <div className="flex items-center gap-2">
-                                                                        <Badge variant="secondary">
-                                                                            Avg:{" "}
-                                                                            {metricsData?.admin
-                                                                                ?.engagement
-                                                                                ?.averageSessionMinutes ||
-                                                                                0}{" "}
-                                                                            min
-                                                                        </Badge>
-                                                                        <Badge variant="secondary">
-                                                                            Binge:{" "}
-                                                                            {metricsData?.admin
-                                                                                ?.engagement
-                                                                                ?.bingeSessions ||
-                                                                                0}
-                                                                        </Badge>
-                                                                    </div>
+                                                {/* Second Row: Engagement Patterns + Content Breakdown side by side */}
+                                                <PageSection delay={0.3}>
+                                                    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                                                        {/* Engagement Patterns */}
+                                                        <Card padding="lg">
+                                                            <div className="mb-6 flex items-center justify-between">
+                                                                <h3 className="font-display font-semibold text-default text-lg">
+                                                                    Engagement Patterns
+                                                                </h3>
+                                                                <div className="flex items-center gap-2">
+                                                                    <Badge variant="secondary">
+                                                                        Avg:{" "}
+                                                                        {metricsData?.admin
+                                                                            ?.engagement
+                                                                            ?.averageSessionMinutes ||
+                                                                            0}{" "}
+                                                                        min
+                                                                    </Badge>
+                                                                    <Badge variant="secondary">
+                                                                        Binge:{" "}
+                                                                        {metricsData?.admin
+                                                                            ?.engagement
+                                                                            ?.bingeSessions || 0}
+                                                                    </Badge>
                                                                 </div>
-                                                                {metricsData?.admin?.engagement && (
-                                                                    <HourlyHeatmap
-                                                                        hourlyActivity={
-                                                                            metricsData.admin
-                                                                                .engagement
-                                                                                .hourlyActivity
-                                                                        }
-                                                                        peakHour={
-                                                                            metricsData.admin
-                                                                                .engagement.peakHour
-                                                                        }
-                                                                    />
-                                                                )}
-                                                            </Card>
+                                                            </div>
+                                                            {metricsData?.admin?.engagement && (
+                                                                <HourlyHeatmap
+                                                                    hourlyActivity={
+                                                                        metricsData.admin.engagement
+                                                                            .hourlyActivity
+                                                                    }
+                                                                    peakHour={
+                                                                        metricsData.admin.engagement
+                                                                            .peakHour
+                                                                    }
+                                                                />
+                                                            )}
+                                                        </Card>
 
-                                                            {/* Content Breakdown */}
-                                                            <Card
-                                                                className="flex flex-col"
-                                                                padding="lg"
-                                                            >
-                                                                <div className="mb-6 flex items-center justify-between">
-                                                                    <div>
-                                                                        <h3 className="font-display font-semibold text-default text-lg">
-                                                                            Content Breakdown
-                                                                        </h3>
-                                                                        <p className="text-muted text-sm">
-                                                                            Movies vs Series
+                                                        {/* Content Breakdown */}
+                                                        <Card
+                                                            className="flex flex-col"
+                                                            padding="lg"
+                                                        >
+                                                            <div className="mb-6 flex items-center justify-between">
+                                                                <div>
+                                                                    <h3 className="font-display font-semibold text-default text-lg">
+                                                                        Content Breakdown
+                                                                    </h3>
+                                                                    <p className="text-muted text-sm">
+                                                                        Movies vs Series
+                                                                    </p>
+                                                                </div>
+                                                            </div>
+                                                            <div className="h-40 md:h-64">
+                                                                {isLoading ? (
+                                                                    <div className="flex h-full items-center justify-center">
+                                                                        <div className="flex items-center gap-2 text-muted text-sm">
+                                                                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                                                                            <span>Loading...</span>
+                                                                        </div>
+                                                                    </div>
+                                                                ) : error ? (
+                                                                    <div className="flex h-full flex-col items-center justify-center gap-1.5 text-muted text-sm">
+                                                                        <span>
+                                                                            Couldn’t load this
+                                                                            chart.
+                                                                        </span>
+                                                                        <button
+                                                                            className="font-medium text-primary hover:underline"
+                                                                            onClick={retryMetrics}
+                                                                            type="button"
+                                                                        >
+                                                                            Try again
+                                                                        </button>
+                                                                    </div>
+                                                                ) : contentBreakdownData.length ===
+                                                                  0 ? (
+                                                                    <div className="flex h-full flex-col items-center justify-center text-muted text-sm">
+                                                                        <p className="mb-2">
+                                                                            No watch activity data
+                                                                        </p>
+                                                                        <p className="text-xs opacity-70">
+                                                                            {metricsData
+                                                                                ?.watchActivity
+                                                                                ?.byDay
+                                                                                ? "No activity in selected period"
+                                                                                : "Loading data..."}
                                                                         </p>
                                                                     </div>
+                                                                ) : (
+                                                                    <ContentBreakdownChart
+                                                                        data={contentBreakdownData}
+                                                                    />
+                                                                )}
+                                                            </div>
+                                                            {/* Legend */}
+                                                            <div className="mt-4 flex items-center justify-center gap-6 border-default border-t pt-4">
+                                                                <div className="flex items-center gap-2">
+                                                                    <span
+                                                                        className="h-3 w-3 rounded-full"
+                                                                        style={{
+                                                                            background:
+                                                                                "var(--color-chart-1)",
+                                                                        }}
+                                                                    />
+                                                                    <span className="text-muted text-sm">
+                                                                        Movies
+                                                                    </span>
                                                                 </div>
-                                                                <div className="h-40 md:h-64">
-                                                                    {isLoading ? (
-                                                                        <div className="flex h-full items-center justify-center">
-                                                                            <div className="flex items-center gap-2 text-muted text-sm">
-                                                                                <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                                                                                <span>
-                                                                                    Loading...
-                                                                                </span>
-                                                                            </div>
-                                                                        </div>
-                                                                    ) : error ? (
-                                                                        <div className="flex h-full flex-col items-center justify-center gap-1.5 text-muted text-sm">
-                                                                            <span>
-                                                                                Couldn’t load this
-                                                                                chart.
-                                                                            </span>
-                                                                            <button
-                                                                                className="font-medium text-primary hover:underline"
-                                                                                onClick={
-                                                                                    retryMetrics
-                                                                                }
-                                                                                type="button"
-                                                                            >
-                                                                                Try again
-                                                                            </button>
-                                                                        </div>
-                                                                    ) : contentBreakdownData.length ===
-                                                                      0 ? (
-                                                                        <div className="flex h-full flex-col items-center justify-center text-muted text-sm">
-                                                                            <p className="mb-2">
-                                                                                No watch activity
-                                                                                data
-                                                                            </p>
-                                                                            <p className="text-xs opacity-70">
-                                                                                {metricsData
-                                                                                    ?.watchActivity
-                                                                                    ?.byDay
-                                                                                    ? "No activity in selected period"
-                                                                                    : "Loading data..."}
-                                                                            </p>
-                                                                        </div>
-                                                                    ) : (
-                                                                        <ContentBreakdownChart
-                                                                            data={
-                                                                                contentBreakdownData
-                                                                            }
-                                                                        />
-                                                                    )}
+                                                                <div className="flex items-center gap-2">
+                                                                    <span
+                                                                        className="h-3 w-3 rounded-full"
+                                                                        style={{
+                                                                            background:
+                                                                                "var(--color-chart-2)",
+                                                                        }}
+                                                                    />
+                                                                    <span className="text-muted text-sm">
+                                                                        Series
+                                                                    </span>
                                                                 </div>
-                                                                {/* Legend */}
-                                                                <div className="mt-4 flex items-center justify-center gap-6 border-default border-t pt-4">
-                                                                    <div className="flex items-center gap-2">
-                                                                        <span
-                                                                            className="h-3 w-3 rounded-full"
-                                                                            style={{
-                                                                                background:
-                                                                                    "var(--color-chart-1)",
-                                                                            }}
-                                                                        />
-                                                                        <span className="text-muted text-sm">
-                                                                            Movies
-                                                                        </span>
-                                                                    </div>
-                                                                    <div className="flex items-center gap-2">
-                                                                        <span
-                                                                            className="h-3 w-3 rounded-full"
-                                                                            style={{
-                                                                                background:
-                                                                                    "var(--color-chart-2)",
-                                                                            }}
-                                                                        />
-                                                                        <span className="text-muted text-sm">
-                                                                            Series
-                                                                        </span>
-                                                                    </div>
-                                                                </div>
-                                                            </Card>
-                                                        </div>
-                                                    </PageSection>
-                                                </>
+                                                            </div>
+                                                        </Card>
+                                                    </div>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     default:
@@ -2333,68 +2276,62 @@ export default function MetricsPage() {
                                                 label="Numbers"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Stats Grid for Admin Tab */}
-                                                    <PageSection className="mb-6">
-                                                        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-                                                            <StatCard
-                                                                delay={0}
-                                                                icon={
-                                                                    <ClockIcon className="h-6 w-6" />
-                                                                }
-                                                                label="Most Active Hour"
-                                                                value={
-                                                                    isLoading
-                                                                        ? "..."
-                                                                        : `${metricsData?.admin?.interestingMetrics?.mostActiveHour || 0}:00`
-                                                                }
-                                                            />
-                                                            <StatCard
-                                                                delay={0.05}
-                                                                icon={
-                                                                    <CalendarIcon className="h-6 w-6" />
-                                                                }
-                                                                label="Weekend Watching"
-                                                                value={
-                                                                    isLoading
-                                                                        ? "..."
-                                                                        : `${(metricsData?.admin?.interestingMetrics?.weekendWatchPercentage || 0).toFixed(1)}%`
-                                                                }
-                                                            />
-                                                            <StatCard
-                                                                delay={0.1}
-                                                                icon={
-                                                                    <ChartBarIcon className="h-6 w-6" />
-                                                                }
-                                                                label="Completion Rate"
-                                                                value={
-                                                                    isLoading
-                                                                        ? "..."
-                                                                        : `${(metricsData?.admin?.interestingMetrics?.completionRate || 0).toFixed(1)}%`
-                                                                }
-                                                            />
-                                                            <StatCard
-                                                                delay={0.15}
-                                                                icon={
-                                                                    <PlayIcon className="h-6 w-6" />
-                                                                }
-                                                                label="Avg Session"
-                                                                value={
-                                                                    isLoading
-                                                                        ? "..."
-                                                                        : formatMinutes(
-                                                                              Math.round(
-                                                                                  metricsData?.admin
-                                                                                      ?.interestingMetrics
-                                                                                      ?.avgSessionDuration ||
-                                                                                      0
-                                                                              )
+                                                {/* Stats Grid for Admin Tab */}
+                                                <PageSection className="mb-6">
+                                                    <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+                                                        <StatCard
+                                                            delay={0}
+                                                            icon={<ClockIcon className="h-6 w-6" />}
+                                                            label="Most Active Hour"
+                                                            value={
+                                                                isLoading
+                                                                    ? "..."
+                                                                    : `${metricsData?.admin?.interestingMetrics?.mostActiveHour || 0}:00`
+                                                            }
+                                                        />
+                                                        <StatCard
+                                                            delay={0.05}
+                                                            icon={
+                                                                <CalendarIcon className="h-6 w-6" />
+                                                            }
+                                                            label="Weekend Watching"
+                                                            value={
+                                                                isLoading
+                                                                    ? "..."
+                                                                    : `${(metricsData?.admin?.interestingMetrics?.weekendWatchPercentage || 0).toFixed(1)}%`
+                                                            }
+                                                        />
+                                                        <StatCard
+                                                            delay={0.1}
+                                                            icon={
+                                                                <ChartBarIcon className="h-6 w-6" />
+                                                            }
+                                                            label="Completion Rate"
+                                                            value={
+                                                                isLoading
+                                                                    ? "..."
+                                                                    : `${(metricsData?.admin?.interestingMetrics?.completionRate || 0).toFixed(1)}%`
+                                                            }
+                                                        />
+                                                        <StatCard
+                                                            delay={0.15}
+                                                            icon={<PlayIcon className="h-6 w-6" />}
+                                                            label="Avg Session"
+                                                            value={
+                                                                isLoading
+                                                                    ? "..."
+                                                                    : formatMinutes(
+                                                                          Math.round(
+                                                                              metricsData?.admin
+                                                                                  ?.interestingMetrics
+                                                                                  ?.avgSessionDuration ||
+                                                                                  0
                                                                           )
-                                                                }
-                                                            />
-                                                        </div>
-                                                    </PageSection>
-                                                </>
+                                                                      )
+                                                            }
+                                                        />
+                                                    </div>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     case "joins":
@@ -2406,145 +2343,151 @@ export default function MetricsPage() {
                                                 label="User joins"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* User Joins Over Time Chart */}
-                                                    {metricsData?.userJoins?.byDay &&
-                                                        metricsData.userJoins.byDay.length > 0 && (
-                                                            <PageSection delay={0.22}>
-                                                                <Card padding="lg">
-                                                                    <div className="mb-6 flex items-center justify-between">
-                                                                        <div>
-                                                                            <h3 className="font-display font-semibold text-default text-lg">
-                                                                                User Joins Over Time
-                                                                            </h3>
-                                                                            <p className="text-muted text-sm">
-                                                                                New user signups by
-                                                                                day
-                                                                            </p>
-                                                                        </div>
-                                                                        <Badge variant="primary">
-                                                                            <UsersIcon className="mr-1 h-4 w-4" />
-                                                                            {metricsData.userJoins.byDay.reduce(
-                                                                                (sum, day) =>
-                                                                                    sum + day.count,
-                                                                                0
-                                                                            )}{" "}
-                                                                            Total
-                                                                        </Badge>
+                                                {/* User Joins Over Time Chart */}
+                                                {metricsData?.userJoins?.byDay &&
+                                                    metricsData.userJoins.byDay.length > 0 && (
+                                                        <PageSection delay={0.22}>
+                                                            <Card padding="lg">
+                                                                <div className="mb-6 flex items-center justify-between">
+                                                                    <div>
+                                                                        <h3 className="font-display font-semibold text-default text-lg">
+                                                                            User Joins Over Time
+                                                                        </h3>
+                                                                        <p className="text-muted text-sm">
+                                                                            New user signups by day
+                                                                        </p>
                                                                     </div>
-                                                                    <div className="h-40 md:h-64">
-                                                                        <ResponsiveContainer
-                                                                            height="100%"
-                                                                            width="100%"
+                                                                    <Badge variant="primary">
+                                                                        <UsersIcon className="mr-1 h-4 w-4" />
+                                                                        {metricsData.userJoins.byDay.reduce(
+                                                                            (sum, day) =>
+                                                                                sum + day.count,
+                                                                            0
+                                                                        )}{" "}
+                                                                        Total
+                                                                    </Badge>
+                                                                </div>
+                                                                <div className="h-40 md:h-64">
+                                                                    <ResponsiveContainer
+                                                                        height="100%"
+                                                                        width="100%"
+                                                                    >
+                                                                        <AreaChart
+                                                                            data={
+                                                                                metricsData
+                                                                                    .userJoins.byDay
+                                                                            }
                                                                         >
-                                                                            <AreaChart
-                                                                                data={
-                                                                                    metricsData
-                                                                                        .userJoins
-                                                                                        .byDay
+                                                                            <defs>
+                                                                                <linearGradient
+                                                                                    id="colorUserJoins"
+                                                                                    x1="0"
+                                                                                    x2="0"
+                                                                                    y1="0"
+                                                                                    y2="1"
+                                                                                >
+                                                                                    <stop
+                                                                                        offset="5%"
+                                                                                        stopColor="var(--color-chart-3)"
+                                                                                        stopOpacity={
+                                                                                            0.4
+                                                                                        }
+                                                                                    />
+                                                                                    <stop
+                                                                                        offset="95%"
+                                                                                        stopColor="var(--color-chart-3)"
+                                                                                        stopOpacity={
+                                                                                            0
+                                                                                        }
+                                                                                    />
+                                                                                </linearGradient>
+                                                                            </defs>
+                                                                            <CartesianGrid
+                                                                                stroke="rgba(255,255,255,0.1)"
+                                                                                strokeDasharray="3 3"
+                                                                            />
+                                                                            <XAxis
+                                                                                dataKey="date"
+                                                                                fontSize={12}
+                                                                                stroke="#64748b"
+                                                                                tickFormatter={(
+                                                                                    value
+                                                                                ) => {
+                                                                                    const date =
+                                                                                        new Date(
+                                                                                            typeof value ===
+                                                                                                "number"
+                                                                                                ? value
+                                                                                                : String(
+                                                                                                      value
+                                                                                                  )
+                                                                                        );
+                                                                                    return date.toLocaleDateString(
+                                                                                        "en-US",
+                                                                                        {
+                                                                                            day: "numeric",
+                                                                                            month: "short",
+                                                                                            timeZone:
+                                                                                                "UTC",
+                                                                                        }
+                                                                                    );
+                                                                                }}
+                                                                            />
+                                                                            <YAxis
+                                                                                fontSize={12}
+                                                                                stroke="#64748b"
+                                                                            />
+                                                                            <Tooltip
+                                                                                contentStyle={
+                                                                                    TOOLTIP_STYLE
                                                                                 }
-                                                                            >
-                                                                                <defs>
-                                                                                    <linearGradient
-                                                                                        id="colorUserJoins"
-                                                                                        x1="0"
-                                                                                        x2="0"
-                                                                                        y1="0"
-                                                                                        y2="1"
-                                                                                    >
-                                                                                        <stop
-                                                                                            offset="5%"
-                                                                                            stopColor="var(--color-chart-3)"
-                                                                                            stopOpacity={
-                                                                                                0.4
-                                                                                            }
-                                                                                        />
-                                                                                        <stop
-                                                                                            offset="95%"
-                                                                                            stopColor="var(--color-chart-3)"
-                                                                                            stopOpacity={
-                                                                                                0
-                                                                                            }
-                                                                                        />
-                                                                                    </linearGradient>
-                                                                                </defs>
-                                                                                <CartesianGrid
-                                                                                    stroke="rgba(255,255,255,0.1)"
-                                                                                    strokeDasharray="3 3"
-                                                                                />
-                                                                                <XAxis
-                                                                                    dataKey="date"
-                                                                                    fontSize={12}
-                                                                                    stroke="#64748b"
-                                                                                    tickFormatter={(
-                                                                                        value
-                                                                                    ) => {
-                                                                                        const date =
-                                                                                            new Date(
-                                                                                                value
-                                                                                            );
-                                                                                        return date.toLocaleDateString(
-                                                                                            "en-US",
-                                                                                            {
-                                                                                                day: "numeric",
-                                                                                                month: "short",
-                                                                                                timeZone:
-                                                                                                    "UTC",
-                                                                                            }
+                                                                                formatter={(
+                                                                                    value
+                                                                                ) => [
+                                                                                    `${value} user${Number(value) === 1 ? "" : "s"}`,
+                                                                                    "New Signups",
+                                                                                ]}
+                                                                                labelFormatter={(
+                                                                                    value
+                                                                                ) => {
+                                                                                    const date =
+                                                                                        new Date(
+                                                                                            typeof value ===
+                                                                                                "number"
+                                                                                                ? value
+                                                                                                : String(
+                                                                                                      value
+                                                                                                  )
                                                                                         );
-                                                                                    }}
-                                                                                />
-                                                                                <YAxis
-                                                                                    fontSize={12}
-                                                                                    stroke="#64748b"
-                                                                                />
-                                                                                <Tooltip
-                                                                                    contentStyle={
-                                                                                        TOOLTIP_STYLE
-                                                                                    }
-                                                                                    formatter={(
-                                                                                        value
-                                                                                    ) => [
-                                                                                        `${value} user${Number(value) === 1 ? "" : "s"}`,
-                                                                                        "New Signups",
-                                                                                    ]}
-                                                                                    labelFormatter={(
-                                                                                        value: any
-                                                                                    ) => {
-                                                                                        const date =
-                                                                                            new Date(
-                                                                                                value
-                                                                                            );
-                                                                                        return date.toLocaleDateString(
-                                                                                            "en-US",
-                                                                                            {
-                                                                                                day: "numeric",
-                                                                                                month: "short",
-                                                                                                timeZone:
-                                                                                                    "UTC",
-                                                                                                year: "numeric",
-                                                                                            }
-                                                                                        );
-                                                                                    }}
-                                                                                    labelStyle={
-                                                                                        TOOLTIP_LABEL_STYLE
-                                                                                    }
-                                                                                />
-                                                                                <Area
-                                                                                    dataKey="count"
-                                                                                    fill="url(#colorUserJoins)"
-                                                                                    fillOpacity={1}
-                                                                                    stroke="var(--color-chart-3)"
-                                                                                    strokeWidth={2}
-                                                                                    type="monotone"
-                                                                                />
-                                                                            </AreaChart>
-                                                                        </ResponsiveContainer>
-                                                                    </div>
-                                                                </Card>
-                                                            </PageSection>
-                                                        )}
-                                                </>
+                                                                                    return date.toLocaleDateString(
+                                                                                        "en-US",
+                                                                                        {
+                                                                                            day: "numeric",
+                                                                                            month: "short",
+                                                                                            timeZone:
+                                                                                                "UTC",
+                                                                                            year: "numeric",
+                                                                                        }
+                                                                                    );
+                                                                                }}
+                                                                                labelStyle={
+                                                                                    TOOLTIP_LABEL_STYLE
+                                                                                }
+                                                                            />
+                                                                            <Area
+                                                                                dataKey="count"
+                                                                                fill="url(#colorUserJoins)"
+                                                                                fillOpacity={1}
+                                                                                stroke="var(--color-chart-3)"
+                                                                                strokeWidth={2}
+                                                                                type="monotone"
+                                                                            />
+                                                                        </AreaChart>
+                                                                    </ResponsiveContainer>
+                                                                </div>
+                                                            </Card>
+                                                        </PageSection>
+                                                    )}
                                             </ArrangePanel>
                                         );
                                     case "lifecycle":
@@ -2556,78 +2499,71 @@ export default function MetricsPage() {
                                                 label="Lifecycle and at-risk"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Top Row: Lifecycle + At-Risk side by side */}
-                                                    <PageSection delay={0.25}>
-                                                        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                                                            {/* User Lifecycle Section */}
-                                                            <Card padding="lg">
-                                                                <div className="mb-6 flex items-center justify-between">
-                                                                    <h3 className="font-display font-semibold text-default text-lg">
-                                                                        User Lifecycle
-                                                                    </h3>
-                                                                    <Badge variant="primary">
-                                                                        Retention
-                                                                    </Badge>
-                                                                </div>
-                                                                {metricsData?.admin
-                                                                    ?.userLifecycle && (
-                                                                    <UserLifecycleCard
-                                                                        lifecycle={
-                                                                            metricsData.admin
-                                                                                .userLifecycle
-                                                                        }
-                                                                        userJoins={
-                                                                            metricsData.userJoins
-                                                                                ?.byDay || []
-                                                                        }
-                                                                    />
-                                                                )}
-                                                            </Card>
+                                                {/* Top Row: Lifecycle + At-Risk side by side */}
+                                                <PageSection delay={0.25}>
+                                                    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                                                        {/* User Lifecycle Section */}
+                                                        <Card padding="lg">
+                                                            <div className="mb-6 flex items-center justify-between">
+                                                                <h3 className="font-display font-semibold text-default text-lg">
+                                                                    User Lifecycle
+                                                                </h3>
+                                                                <Badge variant="primary">
+                                                                    Retention
+                                                                </Badge>
+                                                            </div>
+                                                            {metricsData?.admin?.userLifecycle && (
+                                                                <UserLifecycleCard
+                                                                    lifecycle={
+                                                                        metricsData.admin
+                                                                            .userLifecycle
+                                                                    }
+                                                                    userJoins={
+                                                                        metricsData.userJoins
+                                                                            ?.byDay || []
+                                                                    }
+                                                                />
+                                                            )}
+                                                        </Card>
 
-                                                            {/* At-Risk Users Section */}
-                                                            <Card padding="lg">
-                                                                <div className="mb-6 flex items-center justify-between">
-                                                                    <div className="flex items-center gap-3">
-                                                                        <ExclamationTriangleIcon className="h-6 w-6" />
-                                                                        <h3 className="font-display font-semibold text-default text-lg">
-                                                                            At-Risk Users
-                                                                        </h3>
-                                                                    </div>
-                                                                    <Badge>
-                                                                        {metricsData?.admin
-                                                                            ?.userLifecycle
-                                                                            ?.criticalRisk
-                                                                            ?.length || 0}{" "}
-                                                                        Critical,{" "}
-                                                                        {metricsData?.admin
-                                                                            ?.userLifecycle?.atRisk
-                                                                            ?.length || 0}{" "}
-                                                                        Warning
-                                                                    </Badge>
+                                                        {/* At-Risk Users Section */}
+                                                        <Card padding="lg">
+                                                            <div className="mb-6 flex items-center justify-between">
+                                                                <div className="flex items-center gap-3">
+                                                                    <ExclamationTriangleIcon className="h-6 w-6" />
+                                                                    <h3 className="font-display font-semibold text-default text-lg">
+                                                                        At-Risk Users
+                                                                    </h3>
                                                                 </div>
-                                                                {metricsData?.admin
-                                                                    ?.userLifecycle && (
-                                                                    <AtRiskUsersTable
-                                                                        atRiskUsers={
-                                                                            metricsData.admin
-                                                                                .userLifecycle
-                                                                                .atRisk
-                                                                        }
-                                                                        criticalUsers={
-                                                                            metricsData.admin
-                                                                                .userLifecycle
-                                                                                .criticalRisk
-                                                                        }
-                                                                        onUserClick={
-                                                                            setSelectedUser
-                                                                        }
-                                                                    />
-                                                                )}
-                                                            </Card>
-                                                        </div>
-                                                    </PageSection>
-                                                </>
+                                                                <Badge>
+                                                                    {metricsData?.admin
+                                                                        ?.userLifecycle
+                                                                        ?.criticalRisk?.length ||
+                                                                        0}{" "}
+                                                                    Critical,{" "}
+                                                                    {metricsData?.admin
+                                                                        ?.userLifecycle?.atRisk
+                                                                        ?.length || 0}{" "}
+                                                                    Warning
+                                                                </Badge>
+                                                            </div>
+                                                            {metricsData?.admin?.userLifecycle && (
+                                                                <AtRiskUsersTable
+                                                                    atRiskUsers={
+                                                                        metricsData.admin
+                                                                            .userLifecycle.atRisk
+                                                                    }
+                                                                    criticalUsers={
+                                                                        metricsData.admin
+                                                                            .userLifecycle
+                                                                            .criticalRisk
+                                                                    }
+                                                                    onUserClick={setSelectedUser}
+                                                                />
+                                                            )}
+                                                        </Card>
+                                                    </div>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     case "health":
@@ -2639,54 +2575,51 @@ export default function MetricsPage() {
                                                 label="Server health"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Server Health Section - Full width */}
-                                                    <PageSection delay={0.3}>
-                                                        <Card padding="lg">
-                                                            <div className="mb-6 flex items-center justify-between">
-                                                                <div className="flex items-center gap-3">
-                                                                    <ServerIcon className="h-6 w-6 text-primary" />
-                                                                    <h3 className="font-display font-semibold text-default text-lg">
-                                                                        Server Health
-                                                                    </h3>
-                                                                </div>
-                                                                <Badge
-                                                                    variant={
-                                                                        metricsData?.admin
-                                                                            ?.serverHealth
-                                                                            ?.status === "healthy"
-                                                                            ? "success"
-                                                                            : metricsData?.admin
-                                                                                    ?.serverHealth
-                                                                                    ?.status ===
-                                                                                "warning"
-                                                                              ? "warning"
-                                                                              : "error"
-                                                                    }
-                                                                >
-                                                                    {metricsData?.admin?.serverHealth?.status?.toUpperCase() ||
-                                                                        "UNKNOWN"}
-                                                                </Badge>
+                                                {/* Server Health Section - Full width */}
+                                                <PageSection delay={0.3}>
+                                                    <Card padding="lg">
+                                                        <div className="mb-6 flex items-center justify-between">
+                                                            <div className="flex items-center gap-3">
+                                                                <ServerIcon className="h-6 w-6 text-primary" />
+                                                                <h3 className="font-display font-semibold text-default text-lg">
+                                                                    Server Health
+                                                                </h3>
                                                             </div>
-                                                            {metricsData?.admin?.serverHealth && (
-                                                                <ServerHealthDashboard
-                                                                    checks={
-                                                                        metricsData.admin
-                                                                            .serverHealth.checks
-                                                                    }
-                                                                    metrics={
-                                                                        metricsData.admin
-                                                                            .serverHealth.metrics
-                                                                    }
-                                                                    status={
-                                                                        metricsData.admin
-                                                                            .serverHealth.status
-                                                                    }
-                                                                />
-                                                            )}
-                                                        </Card>
-                                                    </PageSection>
-                                                </>
+                                                            <Badge
+                                                                variant={
+                                                                    metricsData?.admin?.serverHealth
+                                                                        ?.status === "healthy"
+                                                                        ? "success"
+                                                                        : metricsData?.admin
+                                                                                ?.serverHealth
+                                                                                ?.status ===
+                                                                            "warning"
+                                                                          ? "warning"
+                                                                          : "error"
+                                                                }
+                                                            >
+                                                                {metricsData?.admin?.serverHealth?.status?.toUpperCase() ||
+                                                                    "UNKNOWN"}
+                                                            </Badge>
+                                                        </div>
+                                                        {metricsData?.admin?.serverHealth && (
+                                                            <ServerHealthDashboard
+                                                                checks={
+                                                                    metricsData.admin.serverHealth
+                                                                        .checks
+                                                                }
+                                                                metrics={
+                                                                    metricsData.admin.serverHealth
+                                                                        .metrics
+                                                                }
+                                                                status={
+                                                                    metricsData.admin.serverHealth
+                                                                        .status
+                                                                }
+                                                            />
+                                                        )}
+                                                    </Card>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     case "addons":
@@ -2698,51 +2631,44 @@ export default function MetricsPage() {
                                                 label="Addon performance"
                                                 ownHeading={false}
                                             >
-                                                <>
-                                                    {/* Addon Performance Section - Full width */}
-                                                    <PageSection delay={0.35}>
-                                                        <Card padding="lg">
-                                                            <div className="mb-6 flex items-center justify-between">
-                                                                <div className="flex items-center gap-3">
-                                                                    <PuzzlePieceIcon className="h-6 w-6 text-secondary" />
-                                                                    <h3 className="font-display font-semibold text-default text-lg">
-                                                                        Addon Performance
-                                                                    </h3>
-                                                                </div>
-                                                                <Badge variant="secondary">
-                                                                    {metricsData?.admin
-                                                                        ?.addonAnalytics
-                                                                        ?.totalAddons || 0}{" "}
-                                                                    Addons
-                                                                </Badge>
+                                                {/* Addon Performance Section - Full width */}
+                                                <PageSection delay={0.35}>
+                                                    <Card padding="lg">
+                                                        <div className="mb-6 flex items-center justify-between">
+                                                            <div className="flex items-center gap-3">
+                                                                <PuzzlePieceIcon className="h-6 w-6 text-secondary" />
+                                                                <h3 className="font-display font-semibold text-default text-lg">
+                                                                    Addon Performance
+                                                                </h3>
                                                             </div>
-                                                            {metricsData?.admin?.addonAnalytics && (
-                                                                <AddonPerformanceCard
-                                                                    activeAddons={
-                                                                        metricsData.admin
-                                                                            .addonAnalytics
-                                                                            .activeAddons
-                                                                    }
-                                                                    byResource={
-                                                                        metricsData.admin
-                                                                            .addonAnalytics
-                                                                            .byResource
-                                                                    }
-                                                                    topAddons={
-                                                                        metricsData.admin
-                                                                            .addonAnalytics
-                                                                            .topAddons
-                                                                    }
-                                                                    totalAddons={
-                                                                        metricsData.admin
-                                                                            .addonAnalytics
-                                                                            .totalAddons
-                                                                    }
-                                                                />
-                                                            )}
-                                                        </Card>
-                                                    </PageSection>
-                                                </>
+                                                            <Badge variant="secondary">
+                                                                {metricsData?.admin?.addonAnalytics
+                                                                    ?.totalAddons || 0}{" "}
+                                                                Addons
+                                                            </Badge>
+                                                        </div>
+                                                        {metricsData?.admin?.addonAnalytics && (
+                                                            <AddonPerformanceCard
+                                                                activeAddons={
+                                                                    metricsData.admin.addonAnalytics
+                                                                        .activeAddons
+                                                                }
+                                                                byResource={
+                                                                    metricsData.admin.addonAnalytics
+                                                                        .byResource
+                                                                }
+                                                                topAddons={
+                                                                    metricsData.admin.addonAnalytics
+                                                                        .topAddons
+                                                                }
+                                                                totalAddons={
+                                                                    metricsData.admin.addonAnalytics
+                                                                        .totalAddons
+                                                                }
+                                                            />
+                                                        )}
+                                                    </Card>
+                                                </PageSection>
                                             </ArrangePanel>
                                         );
                                     default:
@@ -2761,7 +2687,7 @@ export default function MetricsPage() {
                             <PageSection>
                                 <div className="skeleton-fill mb-6 h-24 rounded-xl" />
                                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                    {[...Array(4)].map((_, i) => (
+                                    {[...new Array(4)].map((_, i) => (
                                         <div className="skeleton-fill h-40 rounded-xl" key={i} />
                                     ))}
                                 </div>
@@ -3112,14 +3038,14 @@ export default function MetricsPage() {
                                                 <div className="mb-4 break-inside-avoid-column">
                                                     <HealthCheckCard
                                                         icon={<ServerIcon className="h-5 w-5" />}
-                                                        ok={healthData.servers!.every(
+                                                        ok={(healthData.servers ?? []).every(
                                                             (s) => s.status === "up"
                                                         )}
-                                                        summary={`${healthData.servers!.length} server${healthData.servers!.length === 1 ? "" : "s"} people sign in to`}
+                                                        summary={`${(healthData.servers ?? []).length} server${(healthData.servers ?? []).length === 1 ? "" : "s"} people sign in to`}
                                                         title="Servers"
                                                     >
                                                         <div className="space-y-2">
-                                                            {healthData.servers!.map((s) => (
+                                                            {(healthData.servers ?? []).map((s) => (
                                                                 <div
                                                                     className="flex items-start justify-between gap-3 text-xs"
                                                                     key={s.key}

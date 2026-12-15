@@ -40,7 +40,7 @@ export function setStoredViewMode(mode: ViewMode): void {
 
 /** A page's own key for its grid/list choice: its first path segment (/users, /addons). */
 function pageKeyOf(pathname: string | null) {
-    const seg = (pathname || "/").split("/").filter(Boolean)[0];
+    const seg = (pathname || "/").split("/").find(Boolean);
     return seg ? `/${seg}` : "/";
 }
 

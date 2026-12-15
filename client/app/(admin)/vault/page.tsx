@@ -24,16 +24,7 @@ import {
 } from "@heroicons/react/24/outline";
 import Head from "next/head";
 import { useRouter, useSearchParams } from "next/navigation";
-import {
-    Fragment,
-    Suspense,
-    useCallback,
-    useEffect,
-    useId,
-    useMemo,
-    useRef,
-    useState,
-} from "react";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Header } from "@/components/layout/Header";
 import {
     NEBULA_GLASS_CLASS,
@@ -123,14 +114,6 @@ const CURRENCY_OPTIONS = [
     "NZD",
     "ZAR",
 ];
-
-function formatDayString(ymd: string): string {
-    const [y, m, d] = ymd.split("-").map(Number);
-    if (!(y && m && d)) {
-        return ymd;
-    }
-    return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} ${d}, ${y}`;
-}
 
 // Live Real-Debrid/TorBox usage (active downloads, premium days left) plus
 // the auto-remove toggle - own component (not inlined in renderEntryCard, a
@@ -501,8 +484,6 @@ function SortableEntryCard({
 // boundary above it in the App Router - same pattern Activity's page
 // already uses for its own search-param-driven state.
 function VaultPageContent() {
-    const accessibleFieldId1 = useId();
-    const fieldId1 = useId();
     const { layoutMode } = useLayoutMode();
     const isTV = useIsTV();
     const Wrapper = isTV ? TVPageProvider : Fragment;
@@ -548,7 +529,9 @@ function VaultPageContent() {
     useEffect(() => {
         const timers = hideTimers.current;
         return () => {
-            Object.values(timers).forEach((t) => window.clearTimeout(t));
+            Object.values(timers).forEach((t) => {
+                window.clearTimeout(t);
+            });
         };
     }, []);
     // v2: the entry whose History is open from its card's menu.
@@ -619,12 +602,12 @@ function VaultPageContent() {
                     setCurrency(d.currency);
                 }
             })
-            .catch(() => {})
+            .catch(() => undefined)
             .finally(() => setAllLoaded(true));
         // Which keys addons carry. Nothing shows when this cannot be read.
         api.getVaultUsageCounts()
             .then((r) => setUsedBy(r.counts || {}))
-            .catch(() => {});
+            .catch(() => undefined);
         // Sum hours from the last 30 days of watchTime.byDay - a monthly spend
         // figure divided by ~a month of hours keeps cost/hour dimensionally
         // honest (a monthly $ over all-time hours would keep shrinking as history
@@ -767,8 +750,8 @@ function VaultPageContent() {
         if (entry.testConfig === undefined) {
             try {
                 full = await api.getVaultEntry(entry.id);
-            } catch (err: any) {
-                toast.error(err.message || "Could not open that entry");
+            } catch (err) {
+                toast.error(readErrorMessage(err, "Could not open that entry"));
                 return;
             }
         }
@@ -778,7 +761,7 @@ function VaultPageContent() {
         if (full.testType === "torbox" && full.cost == null) {
             api.getVaultEntryUsage(full.id)
                 .then((r) => setPlanOffer(r.usage?.plan || null))
-                .catch(() => {});
+                .catch(() => undefined);
         }
         setArrivedViaAlert(false);
         setFormKey((k) => k + 1);
@@ -795,8 +778,8 @@ function VaultPageContent() {
             setArrivedViaAlert(false);
             setFormKey((k) => k + 1);
             setIsAddOpen(true);
-        } catch (err: any) {
-            toast.error(err.message || "Could not open that entry");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Could not open that entry"));
         }
     };
 
@@ -814,9 +797,10 @@ function VaultPageContent() {
             return;
         }
         api.getVaultEntry(editId)
-            .then((entry) => {
+            .then(async (entry) => {
                 setActiveCategory(entry.category);
-                void openEditModal(entry).then(() => setArrivedViaAlert(true));
+                await openEditModal(entry);
+                setArrivedViaAlert(true);
             })
             .catch(() => toast.error("Could not find that Vault entry"))
             .finally(() => router.replace("/vault"));
@@ -890,8 +874,8 @@ function VaultPageContent() {
             }
             setIsAddOpen(false);
             load();
-        } catch (err: any) {
-            toast.error(err.message || "Could not save it");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Could not save it"));
         } finally {
             setIsSaving(false);
         }
@@ -921,8 +905,8 @@ function VaultPageContent() {
                 ],
             });
             load();
-        } catch (err: any) {
-            toast.error(err.message || "Could not move the date");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Could not move the date"));
         }
     };
 
@@ -1107,8 +1091,8 @@ function VaultPageContent() {
             setRevealStamp((prev) => ({ ...prev, [entry.id]: Date.now() }));
             window.clearTimeout(hideTimers.current[entry.id]);
             hideTimers.current[entry.id] = window.setTimeout(() => hideSecret(entry.id), 30_000);
-        } catch (err: any) {
-            toast.error(err.message || "Failed to reveal secret");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to reveal secret"));
         }
     };
 
@@ -1124,8 +1108,8 @@ function VaultPageContent() {
         }
         try {
             return (await api.revealVaultSecret(editingEntry.id)).secret;
-        } catch (err: any) {
-            toast.error(err.message || "Failed to reveal secret");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Failed to reveal secret"));
             return null;
         }
     };
@@ -1165,7 +1149,7 @@ function VaultPageContent() {
     // the two sections and hides single entries (lib/arrange.tsx).
     const { design } = usePageDesign();
     const v2 = design === "v2" && !isTV;
-    const { viewMode, setViewMode } = useDefaultViewMode();
+    const { viewMode } = useDefaultViewMode();
     const [renderedAt] = useState(() => Date.now());
     const sectionArrange = usePageArrangement(
         "vault",

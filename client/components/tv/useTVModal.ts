@@ -250,7 +250,9 @@ export function useTVModal(
         let returnKey = "";
         try {
             returnKey = getCurrentFocusKey();
-        } catch {}
+        } catch {
+            // The target may already be unmounted.
+        }
         let touched = false;
         const ownsKeys = () => {
             const panel = panelRef.current;
@@ -420,7 +422,9 @@ export function useTVModal(
                 if (returnKey) {
                     try {
                         setFocus(returnKey);
-                    } catch {}
+                    } catch {
+                        // The target may already be unmounted.
+                    }
                 }
                 // Opened from inside a remote area (the Tasks tools): the library keeps
                 // that area as its stop, so the line above changes nothing - put the

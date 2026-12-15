@@ -18,7 +18,7 @@ import { useHelperOn } from "@/lib/arrange";
 // or, for a plain input in a relative box (the stylesheet makes room):
 //   <PasteButton value={value} />
 
-const quiet = () => () => {};
+const quiet = () => () => undefined;
 
 /** Can this browser hand over what was copied? It needs a secure page and the clipboard API. */
 export function canReadClipboard(): boolean {
@@ -59,7 +59,7 @@ export function PasteButton({
     /** How far in from the field's right edge, in pixels (further when something else sits there). */
     right?: number;
     /** Gets the text first; return true when it dealt with it (a link with a key in it, say) and the field is to be left alone. */
-    onText?: (text: string) => boolean | void;
+    onText?: (text: string) => boolean;
 }) {
     const show = usePasteButton(value ?? "");
     const paste = async (e: MouseEvent<HTMLButtonElement>) => {

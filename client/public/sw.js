@@ -62,7 +62,7 @@ self.addEventListener("install", (event) => {
         caches
             .open(OFFLINE_CACHE)
             .then((cache) => cache.add(new Request(OFFLINE_URL, { cache: "reload" })))
-            .catch(() => {})
+            .catch(() => undefined)
     );
 });
 
@@ -126,25 +126,24 @@ self.addEventListener("fetch", (event) => {
                 if (res.ok) {
                     cache
                         .put(req, res.clone())
-                        .then(() => {
+                        .then(async () => {
                             staticPutsSinceTrim += 1;
                             if (staticPutsSinceTrim < 25) {
                                 return;
                             }
                             staticPutsSinceTrim = 0;
-                            return cache.keys().then((keys) => {
-                                if (keys.length <= STATIC_CACHE_MAX) {
-                                    return;
-                                }
-                                // Cache keys come back in insertion order: drop the oldest.
-                                return Promise.all(
-                                    keys
-                                        .slice(0, keys.length - STATIC_CACHE_MAX + 100)
-                                        .map((k) => cache.delete(k))
-                                );
-                            });
+                            const keys = await cache.keys();
+                            if (keys.length <= STATIC_CACHE_MAX) {
+                                return;
+                            }
+                            // Cache keys come back in insertion order: drop the oldest.
+                            return Promise.all(
+                                keys
+                                    .slice(0, keys.length - STATIC_CACHE_MAX + 100)
+                                    .map((k) => cache.delete(k))
+                            );
                         })
-                        .catch(() => {});
+                        .catch(() => undefined);
                 }
                 // A hashed asset that the server no longer has means this page came
                 // from a build that is gone - the one way a cached shell can leave
@@ -212,7 +211,7 @@ self.addEventListener("fetch", (event) => {
                         cache.put(req, res.clone());
                     }
                     return res;
-                } catch {
+                } catch (cause) {
                     const hit = await cache.match(req);
                     if (hit) {
                         return hit;
@@ -229,7 +228,7 @@ self.addEventListener("fetch", (event) => {
                     if (offline) {
                         return offline;
                     }
-                    throw new Error("offline with empty cache");
+                    throw new Error("offline with empty cache", { cause });
                 }
             })()
         );
@@ -322,11 +321,11 @@ self.addEventListener("pushsubscriptionchange", (event) => {
                         userVisibleOnly: true,
                     }));
                 const userAgent = self.navigator ? self.navigator.userAgent : undefined;
-                const post = (path, body, headers) =>
+                const post = (path, body, requestHeaders) =>
                     fetch(`/api${path}`, {
                         body: JSON.stringify(body),
                         credentials: "include",
-                        headers: { "Content-Type": "application/json", ...(headers || {}) },
+                        headers: { "Content-Type": "application/json", ...(requestHeaders || {}) },
                         method: "POST",
                     });
                 const person = hint.kind === "person" && hint.userId && hint.authKey;
@@ -351,9 +350,11 @@ self.addEventListener("pushsubscriptionchange", (event) => {
                               headers
                           )
                         : post("/push/unsubscribe", { endpoint: oldEndpoint })
-                    ).catch(() => {});
+                    ).catch(() => undefined);
                 }
-            } catch {}
+            } catch {
+                // A push subscription can be renewed on the next visit.
+            }
         })()
     );
 });

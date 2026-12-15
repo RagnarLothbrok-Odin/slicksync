@@ -25,7 +25,9 @@ export function LoadingLine() {
     }
     const first = useRef(true);
     useEffect(() => {
-        timers.current.forEach((t) => window.clearTimeout(t));
+        timers.current.forEach((t) => {
+            window.clearTimeout(t);
+        });
         timers.current = [];
         if (first.current) {
             first.current = false;
@@ -45,7 +47,9 @@ export function LoadingLine() {
     }, [pathname]);
     useEffect(() => {
         const start = () => {
-            timers.current.forEach((t) => window.clearTimeout(t));
+            timers.current.forEach((t) => {
+                window.clearTimeout(t);
+            });
             timers.current = [];
             if (!fxOn("loading")) {
                 return;
@@ -57,7 +61,9 @@ export function LoadingLine() {
         window.addEventListener("slicksync:nav-start", start);
         return () => {
             window.removeEventListener("slicksync:nav-start", start);
-            timers.current.forEach((t) => window.clearTimeout(t));
+            timers.current.forEach((t) => {
+                window.clearTimeout(t);
+            });
         };
     }, []);
     return on ? (

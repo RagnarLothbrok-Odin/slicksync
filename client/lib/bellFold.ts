@@ -138,8 +138,14 @@ export function foldBellRows<T extends FoldRow>(items: T[], now = Date.now()): F
         }
         placed.add(run);
         const newest = run[0];
-        const p = watchRowParts(newest)!;
-        const parts = run.map((r) => watchRowParts(r)!);
+        const parts = run.map((r) => watchRowParts(r)).filter((part) => part != null);
+        const p = parts[0];
+        if (!p) {
+            for (const item of run) {
+                out.push({ item, kind: "one" });
+            }
+            continue;
+        }
         const recent = now - newest.timestamp.getTime() < NOW_MS;
         out.push({
             id: `fold:${newest.id}`,

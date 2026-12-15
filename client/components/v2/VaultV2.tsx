@@ -52,7 +52,7 @@ import {
 } from "./V2Bits";
 
 // The Dashboard reads an entry the same way.
-export { judgeEntry };
+export { judgeEntry } from "@/lib/vaultStatus";
 
 export const VAULT_SECTIONS = [
     { key: "s:needs", label: "Needs you" },
@@ -339,7 +339,7 @@ export function VaultV2({
     const used = (e: VaultEntry) =>
         (usedBy?.[e.id] || 0) > 0 ? (
             <div className="mt-2">
-                <UsedByChip count={usedBy![e.id]} entryId={e.id} name={e.name} />
+                <UsedByChip count={usedBy?.[e.id] ?? 0} entryId={e.id} name={e.name} />
             </div>
         ) : null;
     const kind = (e: VaultEntry) =>

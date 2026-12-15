@@ -965,7 +965,9 @@ export function useListEffect(
         return () => {
             watch.disconnect();
             resize?.disconnect();
-            gliding.forEach((a) => a.cancel());
+            gliding.forEach((a) => {
+                a.cancel();
+            });
         };
     }, [ref, every, kind]);
 }
@@ -1006,7 +1008,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
  */
 export function watchHoldRing(): () => void {
     if (typeof document === "undefined") {
-        return () => {};
+        return () => undefined;
     }
     const C = 2 * Math.PI * 26;
     let ring: SVGSVGElement | null = null;
@@ -1109,7 +1111,7 @@ export function watchHoldRing(): () => void {
  */
 export function watchDrags(): () => void {
     if (typeof MutationObserver === "undefined") {
-        return () => {};
+        return () => undefined;
     }
     let held: HTMLElement | null = null;
     let frame = 0;
@@ -1384,7 +1386,7 @@ const namesIn = (host: Element): HTMLElement[] =>
  */
 export function watchMotion(): () => void {
     if (typeof document === "undefined") {
-        return () => {};
+        return () => undefined;
     }
     const offs: Array<() => void> = [];
     const on = <K extends keyof DocumentEventMap>(
@@ -1472,7 +1474,9 @@ export function watchMotion(): () => void {
             namesIn(hovered).forEach(slideNameBack);
         }
         hovered = host;
-        namesIn(host).forEach((n) => slideNameOut(n, false));
+        namesIn(host).forEach((n) => {
+            slideNameOut(n, false);
+        });
     });
     on("pointerout", (e) => {
         if (e.pointerType !== "mouse" || !hovered) {
@@ -1498,7 +1502,9 @@ export function watchMotion(): () => void {
             fxOn("names") &&
             (document.documentElement.hasAttribute("data-tv") || t.matches(":focus-visible"))
         ) {
-            namesIn(host).forEach((n) => slideNameOut(n, false));
+            namesIn(host).forEach((n) => {
+                slideNameOut(n, false);
+            });
         }
     };
     on("focusin", (e) => focused(e, false));
@@ -1555,7 +1561,10 @@ export function watchMotion(): () => void {
             window.clearTimeout(timer);
         });
     }
-    return () => offs.forEach((f) => f());
+    return () =>
+        offs.forEach((f) => {
+            f();
+        });
 }
 
 /**
@@ -1745,14 +1754,15 @@ export function goToField(field: Element | null | undefined): boolean {
                 top: Math.max(0, box.scrollTop + (f.top - b.top) - (b.height - f.height) / 2),
             });
         }
-    } else if (!field.closest('[role="dialog"], [aria-modal="true"]')) {
+    } else if (
+        !field.closest('[role="dialog"], [aria-modal="true"]') &&
+        (f.top < 96 || f.bottom > window.innerHeight - 12)
+    ) {
         // A page: clear of the bars across the top.
-        if (f.top < 96 || f.bottom > window.innerHeight - 12) {
-            window.scrollTo({
-                behavior,
-                top: Math.max(0, window.scrollY + f.top - (window.innerHeight - f.height) / 2),
-            });
-        }
+        window.scrollTo({
+            behavior,
+            top: Math.max(0, window.scrollY + f.top - (window.innerHeight - f.height) / 2),
+        });
     }
     field.focus({ preventScroll: true });
     return true;
@@ -1890,7 +1900,7 @@ function switchRowOf(target: Element | null): { row: HTMLElement; sw: HTMLElemen
  */
 export function watchRowTaps(): () => void {
     if (typeof document === "undefined") {
-        return () => {};
+        return () => undefined;
     }
     let lit: HTMLElement | null = null;
     const unlight = () => {

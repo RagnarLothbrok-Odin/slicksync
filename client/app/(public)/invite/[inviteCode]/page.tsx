@@ -273,7 +273,7 @@ export default function InviteRequestPage() {
 
     // Where a person lands once their request is stored: an invitation that lets
     // people in right away has already approved it, so they are in.
-    const showAfterSubmit = (result: { [key: string]: any } | undefined) => {
+    const showAfterSubmit = (result: Record<string, unknown> | undefined) => {
         if (result?.status === "completed") {
             clearStorage();
             setState("completed");

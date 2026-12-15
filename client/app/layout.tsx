@@ -94,7 +94,7 @@ export default function RootLayout({
             "correct" fix) because that needs the theme picker's own load
             path threaded through - this is the safe, low-risk half of the
             fix; picking a non-default theme still briefly shows fallback
-            type until this finishes loading in the background, same as any
+            type until this finishes loading in the background, same
             deferred web font. A plain inline script flips media back to
             "all" once loaded (not a React onLoad handler - this file stays
             a Server Component for the `metadata` export, which can't ship
@@ -142,13 +142,9 @@ export default function RootLayout({
             dark first). A built-in theme is its class; a custom one starts
             from its base theme here, and its own colours follow at start-up
             (lib/theme.tsx). The id list mirrors themeIds there. */}
-                <script
-                    dangerouslySetInnerHTML={{
-                        __html: `try{var t=localStorage.getItem('slicksync-theme'),b=['nebula','slick','velvet','midnight','ember','nord','verdant','slate','rose','daylight'];if(t&&b.indexOf(t)<0){var c=JSON.parse(localStorage.getItem('slicksync-custom-themes')||'[]').filter(function(x){return x&&x.id===t})[0];t=c&&c.base}if(t&&b.indexOf(t)>=0)document.documentElement.className=t}catch(e){}`,
-                    }}
-                />
+                <script>{`try{var t=localStorage.getItem('slicksync-theme'),b=['nebula','slick','velvet','midnight','ember','nord','verdant','slate','rose','daylight'];if(t&&b.indexOf(t)<0){var c=JSON.parse(localStorage.getItem('slicksync-custom-themes')||'[]').filter(function(x){return x&&x.id===t})[0];t=c&&c.base}if(t&&b.indexOf(t)>=0)document.documentElement.className=t}catch(e){}`}</script>
                 {/* The opening splash, decided before first paint (lib/splash.ts). */}
-                <script dangerouslySetInnerHTML={{ __html: SPLASH_SCRIPT }} />
+                <script>{SPLASH_SCRIPT}</script>
             </head>
             <body
                 className="aurora-scrollbar overflow-x-hidden bg-page antialiased"

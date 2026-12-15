@@ -474,7 +474,7 @@ function TVAvatarWrap({
     onEnter: () => void;
     children: React.ReactNode;
 }) {
-    return isTV ? <TVFocusable onEnterPress={onEnter}>{children}</TVFocusable> : <>{children}</>;
+    return isTV ? <TVFocusable onEnterPress={onEnter}>{children}</TVFocusable> : children;
 }
 
 // TV: the remote starts on Sync Group, not on the Active switch before it.
@@ -1200,7 +1200,7 @@ export default function GroupDetailPage() {
                 <div className="flex items-center gap-2">
                     <span className="text-muted text-sm">Active</span>
                     <ToggleSwitch
-                        checked={(group as any)?.isActive !== false}
+                        checked={group?.isActive !== false}
                         onChange={handleToggleActive}
                         size="sm"
                     />
@@ -1413,10 +1413,12 @@ export default function GroupDetailPage() {
                                                                 toast.success(
                                                                     `Synced ${group?.name} successfully`
                                                                 );
-                                                            } catch (err: any) {
+                                                            } catch (err) {
                                                                 toast.error(
-                                                                    err.message ||
+                                                                    readErrorMessage(
+                                                                        err,
                                                                         `Failed to sync ${group?.name}`
+                                                                    )
                                                                 );
                                                             }
                                                             setTimeout(() => {
@@ -1751,7 +1753,7 @@ export default function GroupDetailPage() {
                                                         if (!addon) {
                                                             return null;
                                                         }
-                                                        const anyAddon = addon as any;
+                                                        const anyAddon = addon;
                                                         const logo =
                                                             anyAddon.customLogo ||
                                                             anyAddon.manifest?.logo ||

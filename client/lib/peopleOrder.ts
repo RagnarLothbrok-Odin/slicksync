@@ -81,11 +81,11 @@ export function personSlidePending(): boolean {
 
 /** The way the new page comes in, for the first page that asks. */
 export function takePersonSlide(): 1 | -1 | null {
-    if (!personSlidePending() || pending!.taken) {
+    if (!(personSlidePending() && pending) || pending.taken) {
         return null;
     }
-    pending!.taken = true;
-    return pending!.dir;
+    pending.taken = true;
+    return pending.dir;
 }
 
 export function finishPersonSlide(): void {

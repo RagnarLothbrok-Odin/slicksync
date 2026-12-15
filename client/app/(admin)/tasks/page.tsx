@@ -427,8 +427,8 @@ export default function TasksPage() {
     //   try {
     //     const preview = await api.getMetricsMigrationPreview();
     //     setMigrationPreview(preview);
-    //   } catch (e: any) {
-    //     toast.error(e.message || 'Failed to load migration preview');
+    //   } catch (e) {
+    //     toast.error(readErrorMessage(e, "") || 'Failed to load migration preview');
     //   } finally {
     //     setIsLoadingMigration(false);
     //   }
@@ -445,8 +445,8 @@ export default function TasksPage() {
     //     } else {
     //       toast.info(result.reason || 'Migration skipped');
     //     }
-    //   } catch (e: any) {
-    //     toast.error(e.message || 'Failed to run migration');
+    //   } catch (e) {
+    //     toast.error(readErrorMessage(e, "") || 'Failed to run migration');
     //   } finally {
     //     setIsRunningMigration(false);
     //   }
@@ -464,8 +464,8 @@ export default function TasksPage() {
     try {
       const preview = await api.getMetricsMigrationPreview();
       setMigrationPreview(preview);
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to load migration preview');
+    } catch (e) {
+      toast.error(readErrorMessage(e, "") || 'Failed to load migration preview');
     } finally {
       setIsLoadingMigration(false);
     }
@@ -482,8 +482,8 @@ export default function TasksPage() {
       } else {
         toast.success(result.reason === 'already_has_data' ? 'Data already migrated' : 'No data to migrate');
       }
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to run migration');
+    } catch (e) {
+      toast.error(readErrorMessage(e, "") || 'Failed to run migration');
     } finally {
       setIsMigrating(false);
     }

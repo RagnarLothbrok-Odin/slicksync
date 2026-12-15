@@ -123,7 +123,9 @@ function currentZone() {
     let key = "";
     try {
         key = getCurrentFocusKey();
-    } catch {}
+    } catch {
+        // The target may already be unmounted.
+    }
     return zones.get(key);
 }
 
@@ -232,7 +234,9 @@ function Zone({ focusKey, backKey, memoryKey, downOut = false, children }: ZoneP
         }
         try {
             setFocus(state.current.backKey);
-        } catch {}
+        } catch {
+            // The target may already be unmounted.
+        }
     }
 
     const leaveRef = useRef(leave);
@@ -256,7 +260,9 @@ function Zone({ focusKey, backKey, memoryKey, downOut = false, children }: ZoneP
             let here = false;
             try {
                 here = getCurrentFocusKey() === focusKey;
-            } catch {}
+            } catch {
+                // The target may already be unmounted.
+            }
             if (!any && here) {
                 leaveRef.current();
             }
@@ -312,7 +318,9 @@ function Zone({ focusKey, backKey, memoryKey, downOut = false, children }: ZoneP
             if (Date.now() - s.pointerAt < 1000 && !current() && !tvModalOpen()) {
                 try {
                     setFocus(focusKey);
-                } catch {}
+                } catch {
+                    // The target may already be unmounted.
+                }
             }
         };
         const onFocusOut = (e: FocusEvent) => {
@@ -400,7 +408,9 @@ function Zone({ focusKey, backKey, memoryKey, downOut = false, children }: ZoneP
                             field.showPicker();
                             e.preventDefault();
                         }
-                    } catch {}
+                    } catch {
+                        // Unsupported pickers fall back to normal input handling.
+                    }
                 }
                 return;
             }
@@ -449,5 +459,5 @@ function Zone({ focusKey, backKey, memoryKey, downOut = false, children }: ZoneP
 /** On a TV, the area is one remote stop moving between its own controls (see
  *  above); anywhere else it is just its children. */
 export function TVControlZone({ enabled, ...props }: ZoneProps & { enabled: boolean }) {
-    return enabled ? <Zone {...props} /> : <>{props.children}</>;
+    return enabled ? <Zone {...props} /> : props.children;
 }

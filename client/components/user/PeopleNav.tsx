@@ -33,7 +33,7 @@ const WAIT_MS = 1500;
 // Touches this close to a side are the phone's (or the installed app's swipe back).
 const SIDE = 24;
 
-const noChanges = () => () => {};
+const noChanges = () => () => undefined;
 const noOrder = () => null;
 
 function pageEl(): HTMLElement | null {
@@ -223,7 +223,8 @@ export function PeopleNav({
                 return;
             }
             mode = "maybe";
-            x0 = lastX = t.clientX;
+            x0 = t.clientX;
+            lastX = x0;
             y0 = t.clientY;
             dx = 0;
             speed = 0;

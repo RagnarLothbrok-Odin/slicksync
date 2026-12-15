@@ -256,7 +256,7 @@ function MenuRow({
         const submit = () => {
             const v = text.trim();
             if (v) {
-                onPick({ label: it.label, onClick: () => it.input!.onSubmit(v) });
+                onPick({ label: it.label, onClick: () => it.input?.onSubmit(v) });
             }
         };
         return (
@@ -469,35 +469,40 @@ function V2Menu({
             <MenuRow it={it} key={`${it.label}-${i}`} onOpenSub={openSub} onPick={pick} />
         ));
 
-    const main = phoneSub ? (
-        <Panel innerRef={ref} label={sub!.it.sub!.title} pos={pos}>
-            <button
-                aria-label={`Back from ${sub!.it.sub!.title}`}
-                className="arrange-menu-item"
-                onClick={() => setSub(null)}
-                role="menuitem"
-                type="button"
-            >
-                <ChevronLeftIcon className="h-4 w-4 shrink-0" />
-                <b className="min-w-0 flex-1 truncate">{sub!.it.sub!.title}</b>
-            </button>
-            <div
-                role="separator"
-                style={{ background: "var(--color-surface-border)", height: 1, margin: "5px 4px" }}
-            />
-            {list(sub!.it.sub!.items)}
-        </Panel>
-    ) : (
-        <Panel innerRef={ref} pos={pos}>
-            {list(items)}
-        </Panel>
-    );
+    const main =
+        phoneSub && sub?.it.sub ? (
+            <Panel innerRef={ref} label={sub.it.sub.title} pos={pos}>
+                <button
+                    aria-label={`Back from ${sub.it.sub.title}`}
+                    className="arrange-menu-item"
+                    onClick={() => setSub(null)}
+                    role="menuitem"
+                    type="button"
+                >
+                    <ChevronLeftIcon className="h-4 w-4 shrink-0" />
+                    <b className="min-w-0 flex-1 truncate">{sub.it.sub.title}</b>
+                </button>
+                <div
+                    role="separator"
+                    style={{
+                        background: "var(--color-surface-border)",
+                        height: 1,
+                        margin: "5px 4px",
+                    }}
+                />
+                {list(sub.it.sub.items)}
+            </Panel>
+        ) : (
+            <Panel innerRef={ref} pos={pos}>
+                {list(items)}
+            </Panel>
+        );
     return createPortal(
         <>
             {main}
-            {wide && sub && (
-                <Panel innerRef={subRef} label={sub.it.sub!.title} pos={subPos}>
-                    {list(sub.it.sub!.items)}
+            {wide && sub?.it.sub && (
+                <Panel innerRef={subRef} label={sub.it.sub.title} pos={subPos}>
+                    {list(sub.it.sub.items)}
                 </Panel>
             )}
         </>,
@@ -802,14 +807,14 @@ function ItemInner(p: V2ItemProps & { sort?: ReturnType<typeof useSortable> }) {
     );
 }
 
-function SortableItem(p: V2ItemProps) {
-    const sort = useSortable({ data: p.sortData, id: p.sortId! });
+function SortableItem(p: V2ItemProps & { sortId: string }) {
+    const sort = useSortable({ data: p.sortData, id: p.sortId });
     return <ItemInner {...p} sort={sort} />;
 }
 
 /** A list card or row: opens the thing, ⋯ menu, long press, select, drag to sort. */
 export function V2Item(p: V2ItemProps) {
-    return p.sortId ? <SortableItem {...p} /> : <ItemInner {...p} />;
+    return p.sortId ? <SortableItem {...p} sortId={p.sortId} /> : <ItemInner {...p} />;
 }
 
 // ----------------------------------------------------------- small bits ----

@@ -126,7 +126,9 @@ export function InviteV2({
                         <V2Button
                             icon={<ClipboardIcon className="h-4 w-4" />}
                             onClick={() => {
-                                copyToClipboard(r.oauthLink!);
+                                if (r.oauthLink) {
+                                    copyToClipboard(r.oauthLink);
+                                }
                                 toast.success("Sign-in link copied");
                             }}
                         >

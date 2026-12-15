@@ -17,6 +17,7 @@ import { LoadErrorInline } from "@/components/ui/LoadState";
 import { toast } from "@/components/ui/Toast";
 import { ActionPill } from "@/components/user/ActionPill";
 import { type AioHistory, api } from "@/lib/api";
+import { readErrorMessage } from "@/lib/errors";
 
 const REASON: Record<string, string> = {
     pause: "Streaming paused by SlickSync",
@@ -44,7 +45,9 @@ export function useAioHistory(userId: string, open: boolean) {
         setError(null);
         api.getAioHistory(userId)
             .then(setState)
-            .catch((e: any) => setError(e?.message || "Could not read the history"));
+            .catch((e: unknown) =>
+                setError(readErrorMessage(e, "") || "Could not read the history")
+            );
     }, [open, userId, attempt]);
     return { error, retry: () => setAttempt((n) => n + 1), setState, state };
 }
@@ -153,8 +156,8 @@ export function PutBackDialog({
             onDone(await api.restoreAioVersion(userId, version.id, keep));
             toast.success(`${name}'s AIOStreams configuration is back to how it was`);
             onClose();
-        } catch (e: any) {
-            toast.error(e?.message || "Could not put that version back");
+        } catch (e) {
+            toast.error(readErrorMessage(e, "Could not put that version back"));
         } finally {
             setBusy(false);
         }

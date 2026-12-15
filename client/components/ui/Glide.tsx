@@ -21,7 +21,9 @@ const EASE_SHUT = "cubic-bezier(0.4, 0, 0.2, 1)";
  */
 function settle(el: HTMLElement) {
     if (typeof el.getAnimations === "function") {
-        el.getAnimations().forEach((a) => a.cancel());
+        el.getAnimations().forEach((a) => {
+            a.cancel();
+        });
     }
     el.style.overflow = "";
     el.style.display = "";
@@ -65,9 +67,11 @@ export function Glide({ open, keep = false, children, ...rest }: Props) {
             return;
         }
         // Where it is right now (a fold pressed twice reverses from the middle) and where it ends.
-        const live = el.getAnimations().some((a) => a.playState === "running");
+        const live = el.getAnimations().some((animation) => animation.playState === "running");
         const now = el.getBoundingClientRect().height;
-        el.getAnimations().forEach((a) => a.cancel());
+        el.getAnimations().forEach((animation) => {
+            animation.cancel();
+        });
         const cs = getComputedStyle(el);
         const height = el.getBoundingClientRect().height;
         const wide = {

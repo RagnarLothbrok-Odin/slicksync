@@ -22,8 +22,10 @@ export function pointAnchor(
     const c = card.getBoundingClientRect();
     const b = box.getBoundingClientRect();
     const has = !!at && (at.clientX !== 0 || at.clientY !== 0);
-    const x = has ? Math.max(c.left, Math.min(c.right - 1, at!.clientX)) : c.left + c.width / 2;
-    const y = has ? Math.max(c.top, Math.min(c.bottom - 1, at!.clientY)) : c.top + c.height / 2;
+    const x =
+        has && at ? Math.max(c.left, Math.min(c.right - 1, at.clientX)) : c.left + c.width / 2;
+    const y =
+        has && at ? Math.max(c.top, Math.min(c.bottom - 1, at.clientY)) : c.top + c.height / 2;
     anchor.style.left = `${x - b.left}px`;
     anchor.style.top = `${y - b.top}px`;
 }

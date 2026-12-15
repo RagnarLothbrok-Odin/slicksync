@@ -100,12 +100,12 @@ interface Ctx {
 const ArrangeContext = createContext<Ctx>({
     active: false,
     arrangement: {},
-    cancel: () => {},
+    cancel: () => undefined,
     canUndo: false,
     loaded: true,
-    session: () => {},
-    undo: () => {},
-    update: () => {},
+    session: () => undefined,
+    undo: () => undefined,
+    update: () => undefined,
 });
 
 function readLocal(key: string = STORE_KEY): Arrangement {
@@ -211,7 +211,7 @@ export function ArrangeProvider({
                     clearTimeout(timer.current);
                 }
                 timer.current = setTimeout(() => {
-                    store.save(Object.keys(next).length ? next : null).catch(() => {});
+                    store.save(Object.keys(next).length ? next : null).catch(() => undefined);
                 }, 600);
                 return next;
             });
@@ -240,7 +240,9 @@ export function ArrangeProvider({
             return;
         }
         const back = h.at(-1);
-        if (!back) { return; }
+        if (!back) {
+            return;
+        }
         historyRef.current = h.slice(0, -1);
         setHistory(historyRef.current);
         write(() => back);
@@ -1635,7 +1637,11 @@ function PersonDndInner({ children }: { children: ReactNode }) {
     return (
         <DndContext
             collisionDetection={closestCenter}
-            onDragEnd={(e) => dragEndHandlersRef.current.forEach((h) => h(e))}
+            onDragEnd={(e) =>
+                dragEndHandlersRef.current.forEach((h) => {
+                    h(e);
+                })
+            }
             sensors={sensors}
         >
             {children}

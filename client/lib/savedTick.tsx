@@ -50,7 +50,9 @@ function install() {
 }
 
 function emit() {
-    listeners.forEach((l) => l());
+    listeners.forEach((l) => {
+        l();
+    });
 }
 
 function subscribe(l: () => void) {

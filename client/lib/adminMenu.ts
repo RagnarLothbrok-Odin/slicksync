@@ -50,7 +50,10 @@ export function arrangeMenu(menu: MenuArrangement, items: MenuItem[] = ADMIN_MEN
         { hidden: menu.hidden, order: menu.order }
     );
     return {
-        more: menu.more === false ? [] : hidden.map((h) => byHref.get(h)!),
-        shown: shown.map((h) => byHref.get(h)!),
+        more:
+            menu.more === false
+                ? []
+                : hidden.map((h) => byHref.get(h)).filter((entry) => entry !== undefined),
+        shown: shown.map((h) => byHref.get(h)).filter((entry) => entry !== undefined),
     };
 }

@@ -57,7 +57,7 @@ export function WatchTimeChartBody({
                 />
                 <Tooltip
                     contentStyle={TOOLTIP_STYLE}
-                    formatter={(value: any) => [formatMinutes(value), "Watch Time"]}
+                    formatter={(value) => [formatMinutes(Number(value)), "Watch Time"]}
                     labelStyle={TOOLTIP_LABEL_STYLE}
                 />
                 <Area

@@ -465,9 +465,12 @@ export function AddonDirectoryModal({
                                                         <ArrowTopRightOnSquareIcon className="h-4 w-4" />
                                                     }
                                                     onClick={() => {
-                                                        if (/^https?:\/\//i.test(a.configureUrl!)) {
+                                                        if (
+                                                            a.configureUrl &&
+                                                            /^https?:\/\//i.test(a.configureUrl)
+                                                        ) {
                                                             window.open(
-                                                                a.configureUrl!,
+                                                                a.configureUrl,
                                                                 "_blank",
                                                                 "noopener,noreferrer"
                                                             );

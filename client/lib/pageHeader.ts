@@ -114,7 +114,9 @@ export function useIconifyActions(ref: RefObject<HTMLElement | null>, on: boolea
         mo.observe(el, { characterData: true, childList: true, subtree: true });
         return () => {
             mo.disconnect();
-            el.querySelectorAll("[data-ph-icon]").forEach((b) => b.removeAttribute("data-ph-icon"));
+            el.querySelectorAll("[data-ph-icon]").forEach((b) => {
+                b.removeAttribute("data-ph-icon");
+            });
         };
     }, [ref, on]);
 }

@@ -150,7 +150,7 @@ function ServerRow({
                                         onClick={() => {
                                             navigator.clipboard?.writeText(password).then(
                                                 () => toast.success("Copied"),
-                                                () => {}
+                                                () => undefined
                                             );
                                         }}
                                         size="sm"

@@ -274,13 +274,13 @@ class ApiClient {
     // the page that mutated refetches anyway, but another page showing that
     // resource next would otherwise open on the pre-change copy - a group
     // recoloured from the Groups list opened its own page in the old colour.
-    private lastKnown = new Map<string, unknown>();
+    private readonly lastKnown = new Map<string, unknown>();
     // Pages warmed ahead of a click (prefetchUser / prefetchAddon): the GETs a
     // person's or addon's page makes when it opens, started while the pointer
     // rests on its card. The page's first read of the same endpoint takes the
     // warm answer instead of starting over; one request per endpoint at a time,
     // gone after a minute or on any change, and a failure is never kept.
-    private warm = new Map<string, { at: number; promise: Promise<unknown> }>();
+    private readonly warm = new Map<string, { at: number; promise: Promise<unknown> }>();
     private warming = false;
     private static readonly WARM_TTL_MS = 60 * 1000;
     private lastKnownRestored = false;
@@ -526,7 +526,7 @@ class ApiClient {
         this.warming = true;
         try {
             for (const call of calls) {
-                call().catch(() => {});
+                call().catch(() => undefined);
             }
         } finally {
             this.warming = false;

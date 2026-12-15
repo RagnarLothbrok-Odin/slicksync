@@ -137,7 +137,7 @@ function Tv({
             {children}
         </TVFocusable>
     ) : (
-        <>{children}</>
+        children
     );
 }
 
@@ -2073,14 +2073,19 @@ export function WatchSyncView({
                                                                                                 sel
                                                                                             );
                                                                                         keys.forEach(
-                                                                                            (k) =>
-                                                                                                allOn
-                                                                                                    ? n.delete(
-                                                                                                          k
-                                                                                                      )
-                                                                                                    : n.add(
-                                                                                                          k
-                                                                                                      )
+                                                                                            (k) => {
+                                                                                                if (
+                                                                                                    allOn
+                                                                                                ) {
+                                                                                                    n.delete(
+                                                                                                        k
+                                                                                                    );
+                                                                                                } else {
+                                                                                                    n.add(
+                                                                                                        k
+                                                                                                    );
+                                                                                                }
+                                                                                            }
                                                                                         );
                                                                                         return n;
                                                                                     }

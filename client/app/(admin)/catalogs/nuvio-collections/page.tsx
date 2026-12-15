@@ -1144,7 +1144,7 @@ export default function NuvioCollectionsPage() {
     // Export downloads exactly the array shape this profile's collections_json
     // holds; Import stages it into the local draft (fresh ids via
     // deepCopyCollection, same as "Copy to another profile") so it goes
-    // through the same review + Save button as any other change, rather than
+    // through the same review + Save button other change, rather than
     // writing straight to the backend unreviewed.
     const exportCollectionsJson = () => {
         const profile = profiles.find((p) => p.profile_index === selectedProfileIndex);
@@ -1188,8 +1188,8 @@ export default function NuvioCollectionsPage() {
                 actions: [{ label: "Save changes", onClick: saveFromToast }],
                 line: "Save to send them to Nuvio.",
             });
-        } catch (e: any) {
-            toast.error(e.message || "That file isn't valid Collections JSON");
+        } catch (e) {
+            toast.error(readErrorMessage(e, "That file isn't valid Collections JSON"));
         }
     };
 
@@ -2139,7 +2139,7 @@ export default function NuvioCollectionsPage() {
                                 !homeRowsEditorOpen &&
                                 (collectionsLoading ? (
                                     <div className="space-y-3">
-                                        {[...Array(3)].map((_, i) => (
+                                        {[...new Array(3)].map((_, i) => (
                                             <div
                                                 className="skeleton-fill h-16 rounded-xl"
                                                 key={i}

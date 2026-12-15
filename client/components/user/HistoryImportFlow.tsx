@@ -76,7 +76,7 @@ export const HistoryImportFlow = forwardRef<
         pickStep?: React.ReactNode;
         width?: number;
     }
->(function HistoryImportFlow(
+>(function HistoryImportFlowView(
     { anchorRef, open, onOpen, onClose, send, title, owner = "your", pickStep, width = 380 },
     handle
 ) {
@@ -146,8 +146,12 @@ export const HistoryImportFlow = forwardRef<
                     throw e;
                 }
                 usable.push(file);
-                (r.ids || []).forEach((id) => add.add(id));
-                (r.existingIds || []).forEach((id) => there.add(id));
+                (r.ids || []).forEach((id) => {
+                    add.add(id);
+                });
+                (r.existingIds || []).forEach((id) => {
+                    there.add(id);
+                });
                 (r.titles || []).forEach((t) => {
                     if (!titles.has(t.id)) {
                         titles.set(t.id, t);
@@ -162,7 +166,9 @@ export const HistoryImportFlow = forwardRef<
                 return;
             }
             // A title the first file adds is already there for the next.
-            add.forEach((id) => there.delete(id));
+            add.forEach((id) => {
+                there.delete(id);
+            });
             setPreview({
                 alreadyThere: there.size,
                 files: usable,

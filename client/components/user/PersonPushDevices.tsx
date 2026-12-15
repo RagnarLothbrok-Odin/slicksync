@@ -109,7 +109,9 @@ export function PersonPushDevices({
                     })();
                     endpoint = await Promise.race([
                         lookup,
-                        new Promise<undefined>((r) => setTimeout(() => r(undefined), 2000)),
+                        new Promise<undefined>((resolveDelay) =>
+                            setTimeout(() => resolveDelay(undefined), 2000)
+                        ),
                     ]);
                 } catch {
                     /* this browser has no registration to mark */

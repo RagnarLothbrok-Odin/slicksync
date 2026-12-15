@@ -92,21 +92,21 @@ export function JfSwitcher({
         return null;
     }
 
-    const lead = server ? (
+    const lead = account ? (
+        <Avatar
+            colorIndex={account.colorIndex ?? undefined}
+            email={account.email || undefined}
+            name={account.name}
+            size="sm"
+            src={account.avatarUrl || undefined}
+            useGravatar={account.useGravatar}
+        />
+    ) : (
         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-surface-hover">
             <ServerStackIcon className="h-[18px] w-[18px] text-muted" />
         </span>
-    ) : (
-        <Avatar
-            colorIndex={account!.colorIndex ?? undefined}
-            email={account!.email || undefined}
-            name={account!.name}
-            size="sm"
-            src={account!.avatarUrl || undefined}
-            useGravatar={account!.useGravatar}
-        />
     );
-    const name = server ? server.name : account!.name;
+    const name = server?.name ?? account?.name ?? "";
     const sub = server
         ? `Jellyfin · ${server.people.map((p) => p.username).join(", ")}`
         : `AIOStreams${profile ? ` · ${profile.name}` : ""}`;

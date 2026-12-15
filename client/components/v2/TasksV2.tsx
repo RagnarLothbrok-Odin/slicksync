@@ -324,7 +324,10 @@ function TileGrid({ section, children }: { section: string; children: ReactNode 
     return (
         <div className="v2-tiles v2-tiles-2" {...(ctx?.arrange.cardAttrs(section) || {})}>
             {ordered.map((key, i) => {
-                const el = byKey.get(key)!;
+                const el = byKey.get(key);
+                if (!el) {
+                    return null;
+                }
                 if (!ctx) {
                     return (
                         <div className="min-w-0" key={key}>
@@ -580,7 +583,7 @@ export function TasksV2(p: TasksV2Props) {
     useEffect(() => {
         api.getWatchSyncOverview()
             .then((r) => setSynced(r.synced || []))
-            .catch(() => {});
+            .catch(() => undefined);
     }, []);
 
     // A panel closes before a dialog of the page's own opens over it.
@@ -885,7 +888,7 @@ export function TasksV2(p: TasksV2Props) {
             <ArrangeBar arrange={arrange} />
             <ArrangeGrid>
                 {sections0.shown.map((key) => {
-                    const def = TASK_SECTIONS.find((s) => s.key === key);
+                    const def = TASK_SECTIONS.find((section) => section.key === key);
                     const s = sections[key];
                     if (!(def && s)) {
                         return null;
@@ -1417,11 +1420,16 @@ export function TasksV2(p: TasksV2Props) {
                                 <Button
                                     aria-label="Copy code"
                                     onClick={async () => {
-                                        (await copyToClipboard(p.migrationCode!))
-                                            ? toast.success("Code copied")
-                                            : toast.error("Couldn’t copy the code", {
-                                                  line: "Select the text and copy it by hand.",
-                                              });
+                                        if (!p.migrationCode) {
+                                            return;
+                                        }
+                                        if (await copyToClipboard(p.migrationCode)) {
+                                            toast.success("Code copied");
+                                        } else {
+                                            toast.error("Couldn’t copy the code", {
+                                                line: "Select the text and copy it by hand.",
+                                            });
+                                        }
                                     }}
                                     size="sm"
                                     variant="ghost"

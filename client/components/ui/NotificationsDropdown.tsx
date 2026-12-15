@@ -76,7 +76,13 @@ import { useUnreadTitle } from "@/lib/hooks/useUnreadTitle";
 import { armSound, playSound } from "@/lib/notifySound";
 
 interface NotificationItem {
-    data?: any;
+    data?: {
+        url?: string | null;
+        id?: string;
+        email?: string;
+        username?: string;
+        membership?: ReturnType<typeof parseMembership>;
+    };
     id: string;
     message: string;
     poster?: string;
@@ -277,7 +283,7 @@ export function NotificationsDropdown({
         // bell builds itself go to the account's list, so every device drops them.
         if (id.startsWith("stored-")) {
             const realId = id.slice("stored-".length);
-            api.dismissNotifications([realId]).catch(() => {});
+            api.dismissNotifications([realId]).catch(() => undefined);
         } else {
             saveBellState({ dismiss: [id] });
         }
@@ -287,7 +293,9 @@ export function NotificationsDropdown({
     const dismissMany = (ids: string[]) => {
         setDismissedIds((prev) => {
             const next = new Set(prev);
-            ids.forEach((id) => next.add(id));
+            ids.forEach((id) => {
+                next.add(id);
+            });
             if (typeof window !== "undefined") {
                 localStorage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(Array.from(next)));
             }
@@ -298,7 +306,7 @@ export function NotificationsDropdown({
             .map((id) => id.slice("stored-".length));
         const built = ids.filter((id) => !id.startsWith("stored-"));
         if (stored.length) {
-            api.dismissNotifications(stored).catch(() => {});
+            api.dismissNotifications(stored).catch(() => undefined);
         }
         if (built.length) {
             saveBellState({ dismiss: built });
@@ -380,7 +388,7 @@ export function NotificationsDropdown({
         setReadIds(join(READ_STORAGE_KEY));
     }, []);
     const saveBellState = (change: { dismiss?: string[]; read?: string[] }) => {
-        api.updateBellState(change).catch(() => {});
+        api.updateBellState(change).catch(() => undefined);
     };
 
     // Where tapping a notification should land. Stored bell notifications
@@ -451,7 +459,7 @@ export function NotificationsDropdown({
             }
             api.getBellState()
                 .then(applyBellState)
-                .catch(() => {});
+                .catch(() => undefined);
             try {
                 fetchedAt.stored = Date.now();
                 setStoredNotifications(await api.getNotifications());
@@ -464,7 +472,7 @@ export function NotificationsDropdown({
         if (!fetchedRecently("stored")) {
             api.getBellState()
                 .then(applyBellState)
-                .catch(() => {});
+                .catch(() => undefined);
         }
         const initialDelay = fetchedRecently("stored")
             ? undefined
@@ -818,7 +826,7 @@ export function NotificationsDropdown({
         // Persist read state server-side for the stored subset so it stays read
         // across devices / reloads, not just in this browser's localStorage; the
         // rest go to the account's read list.
-        api.markNotificationsRead().catch(() => {});
+        api.markNotificationsRead().catch(() => undefined);
         const built = notifications.map((n) => n.id).filter((id) => !id.startsWith("stored-"));
         if (built.length > 0) {
             saveBellState({ read: built });
@@ -961,12 +969,11 @@ export function NotificationsDropdown({
                     offerUndoClear(res.trashId, before);
                 }
             })
-            .catch(() => {
+            .catch(async () => {
                 // Could not be held for Undo: Clear still goes through, without one.
-                api.updateBellState({ clearAll: true })
-                    .then(applyBellState)
-                    .catch(() => {});
-            });
+                applyBellState(await api.updateBellState({ clearAll: true }));
+            })
+            .catch(() => undefined);
         // The v2 bell shows "All clear" and stays open; anything else closes.
         if (stay !== true) {
             setIsOpen(false);
@@ -1262,7 +1269,11 @@ export function NotificationsDropdown({
                             <div className="flex items-center gap-2 pl-10">
                                 <Button
                                     className="h-7 px-3 text-xs"
-                                    onClick={(e) => handleAcceptRequest(e, notification.data.id)}
+                                    onClick={(e) => {
+                                        if (notification.data?.id) {
+                                            handleAcceptRequest(e, notification.data.id);
+                                        }
+                                    }}
                                     size="sm"
                                     variant="primary"
                                 >
@@ -1270,7 +1281,11 @@ export function NotificationsDropdown({
                                 </Button>
                                 <Button
                                     className="h-7 px-3 text-xs"
-                                    onClick={(e) => handleRejectRequest(e, notification.data.id)}
+                                    onClick={(e) => {
+                                        if (notification.data?.id) {
+                                            handleRejectRequest(e, notification.data.id);
+                                        }
+                                    }}
                                     size="sm"
                                     variant="secondary"
                                 >
@@ -1473,7 +1488,7 @@ export function NotificationsDropdown({
                   more here than it would if there were room to avoid the
                   overlap entirely. Rendered before the panel div (not
                   after) so the panel's own background naturally covers its
-                  bottom half, same trick as any CSS speech-bubble tail. */}
+                  bottom half, same trick CSS speech-bubble tail. */}
                             {!v2 && (
                                 <div
                                     className="popup-caret absolute -top-1 right-4 h-3 w-3 rotate-45 border-t border-l"

@@ -283,7 +283,7 @@ function TVWrap({
             {children}
         </TVFocusable>
     ) : (
-        <>{children}</>
+        children
     );
 }
 
@@ -465,7 +465,7 @@ function ManifestUrlInput({ value, onSave }: ManifestUrlInputProps) {
                     <button
                         className="shrink-0 rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-default"
                         onClick={handleRevert}
-                        title={`Revert to: ${urlBeforeLastUpdate.substring(0, 40)}${urlBeforeLastUpdate.length > 40 ? "..." : ""}`}
+                        title={`Revert to: ${urlBeforeLastUpdate.slice(0, 40)}${urlBeforeLastUpdate.length > 40 ? "..." : ""}`}
                         type="button"
                     >
                         <ArrowUturnLeftIcon className="h-4 w-4" />
@@ -1006,7 +1006,7 @@ export default function AddonDetailPage() {
             return !catalogHasSearch(c);
         });
 
-        // Search catalogs: any catalog with search functionality (even if it has other extras)
+        // Search catalogs catalog with search functionality (even if it has other extras)
         const searchCatalogs = catalogs.filter((c) => {
             if (!c || typeof c !== "object") {
                 return false;
@@ -1566,11 +1566,11 @@ export default function AddonDetailPage() {
         const manifest = originalManifestData || manifestData;
         const manifestResources = manifest?.resources || [];
         const resourceNames = manifestResources
-            .map((r: any) => (typeof r === "string" ? r : r.name))
+            .map((r) => (typeof r === "string" ? r : r.name))
             .filter((name): name is string => !!name);
 
-        const hasSearch = (manifest?.catalogs || []).some((c: any) =>
-            c.extra?.some((e: any) => e.name === "search")
+        const hasSearch = (manifest?.catalogs || []).some((c) =>
+            c.extra?.some((e) => e.name === "search")
         );
         if (hasSearch && !resourceNames.includes("search")) {
             resourceNames.push("search");
@@ -1586,13 +1586,13 @@ export default function AddonDetailPage() {
         const manifest = originalManifestData || manifestData;
         const catalogs = manifest?.catalogs || [];
 
-        const regularCatalogs = catalogs.filter((c: any) => {
+        const regularCatalogs = catalogs.filter((c) => {
             if (!c || typeof c !== "object") {
                 return true;
             }
             return !catalogHasSearch(c);
         });
-        const searchCatalogs = catalogs.filter((c: any) => {
+        const searchCatalogs = catalogs.filter((c) => {
             if (!c || typeof c !== "object") {
                 return false;
             }
@@ -2050,8 +2050,8 @@ export default function AddonDetailPage() {
                         try {
                             await api.syncGroup(g.id);
                             toast.success(`Synced ${g.name} successfully`);
-                        } catch (err: any) {
-                            toast.error(err.message || `Failed to sync ${g.name}`);
+                        } catch (err) {
+                            toast.error(readErrorMessage(err, `Failed to sync ${g.name}`));
                         }
                     }}
                 />
@@ -2426,18 +2426,12 @@ export default function AddonDetailPage() {
                                     <div className="flex items-center gap-2">
                                         <ManifestUrlInput
                                             onSave={handleManifestUrlSave}
-                                            value={
-                                                (addon as any).url ||
-                                                (addon as any).manifestUrl ||
-                                                ""
-                                            }
+                                            value={addon.url || addon.manifestUrl || ""}
                                         />
                                         <TVWrap isTV={isTV} onEnter={handleCopyManifestUrl}>
                                             <Button
                                                 onClick={async () => {
-                                                    const url =
-                                                        (addon as any).url ||
-                                                        (addon as any).manifestUrl;
+                                                    const url = addon.url || addon.manifestUrl;
                                                     if (url) {
                                                         try {
                                                             await copyToClipboard(url);
@@ -2672,7 +2666,7 @@ export default function AddonDetailPage() {
 
                                     {allResources.length > 0 ? (
                                         <div className="flex flex-wrap gap-2">
-                                            {allResources.map((resource: any, index: number) => {
+                                            {allResources.map((resource, index: number) => {
                                                 const name =
                                                     typeof resource === "string"
                                                         ? resource
@@ -2804,13 +2798,13 @@ export default function AddonDetailPage() {
                                                     </div>
                                                     <SortableContext
                                                         items={orderedRegularCatalogs.map(
-                                                            (c: any) => getCatalogKey(c) || ""
+                                                            (c) => getCatalogKey(c) || ""
                                                         )}
                                                         strategy={verticalListSortingStrategy}
                                                     >
                                                         <div className="space-y-2">
                                                             {orderedRegularCatalogs.map(
-                                                                (catalog: any) => (
+                                                                (catalog) => (
                                                                     <SortableCatalogItem
                                                                         catalog={catalog}
                                                                         isSelected={selectedCatalogs.has(
@@ -2860,13 +2854,13 @@ export default function AddonDetailPage() {
                                                     </div>
                                                     <SortableContext
                                                         items={orderedSearchCatalogs.map(
-                                                            (c: any) => getCatalogKey(c) || ""
+                                                            (c) => getCatalogKey(c) || ""
                                                         )}
                                                         strategy={verticalListSortingStrategy}
                                                     >
                                                         <div className="space-y-2">
                                                             {orderedSearchCatalogs.map(
-                                                                (catalog: any) => (
+                                                                (catalog) => (
                                                                     <SortableCatalogItem
                                                                         catalog={catalog}
                                                                         isSelected={selectedCatalogs.has(
@@ -2907,7 +2901,7 @@ export default function AddonDetailPage() {
                                                     ...orderedSearchCatalogs,
                                                 ];
                                                 const activeCatalog = allCatalogs.find(
-                                                    (c: any) => getCatalogKey(c) === activeCatalogId
+                                                    (c) => getCatalogKey(c) === activeCatalogId
                                                 );
                                                 if (!activeCatalog) {
                                                     return null;
@@ -2974,10 +2968,12 @@ export default function AddonDetailPage() {
                                                         toast.success(
                                                             `Synced ${group.name} successfully`
                                                         );
-                                                    } catch (err: any) {
+                                                    } catch (err) {
                                                         toast.error(
-                                                            err.message ||
+                                                            readErrorMessage(
+                                                                err,
                                                                 `Failed to sync ${group.name}`
+                                                            )
                                                         );
                                                     }
                                                 };
@@ -2988,8 +2984,7 @@ export default function AddonDetailPage() {
                                                             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg font-bold text-sm text-white"
                                                             style={{
                                                                 backgroundColor:
-                                                                    (group as any).color ||
-                                                                    "#7c3aed",
+                                                                    group.color || "#7c3aed",
                                                             }}
                                                         >
                                                             {group.name?.[0] || "G"}
@@ -3003,7 +2998,7 @@ export default function AddonDetailPage() {
                                                             </div>
                                                             <p className="text-muted text-sm">
                                                                 {group.users || 0} users •{" "}
-                                                                {(group as any).addons || 0} addons
+                                                                {group.addons || 0} addons
                                                             </p>
                                                         </div>
                                                     </>
@@ -3124,7 +3119,7 @@ export default function AddonDetailPage() {
 
                             {/* Backup Section */}
                             <AddonBackupSection
-                                addon={addon as any}
+                                addon={addon}
                                 addonId={params.id as string}
                                 onUpdate={fetchAddon}
                             />
@@ -3178,7 +3173,7 @@ export default function AddonDetailPage() {
                                                 Keys stay in the Vault
                                             </p>
                                             <p className="mt-0.5 text-muted text-xs">
-                                                {(anyAddon as any)?.vaultified
+                                                {anyAddon?.vaultified
                                                     ? "The stored URL holds a placeholder, not the key. Rotating the Vault entry needs no rewrite and no re-sync - the proxy resolves the current secret on every request."
                                                     : "Replace the key inside the addon URL with a Vault reference. The real key then never appears in the stored URL, synced manifests, or on any device."}
                                             </p>
@@ -3189,12 +3184,10 @@ export default function AddonDetailPage() {
                                                 onClick={handleToggleVaultify}
                                                 size="sm"
                                                 variant={
-                                                    (anyAddon as any)?.vaultified
-                                                        ? "ghost"
-                                                        : "secondary"
+                                                    anyAddon?.vaultified ? "ghost" : "secondary"
                                                 }
                                             >
-                                                {(anyAddon as any)?.vaultified
+                                                {anyAddon?.vaultified
                                                     ? "Restore plain URL"
                                                     : "Vault-inject"}
                                             </Button>
@@ -4448,8 +4441,8 @@ function AddonHealthBackupV2({
             const data = await api.getAddonHealthHistory(addonId, 50);
             setHistory(data.history);
             setError(null);
-        } catch (err: any) {
-            setError(err.message || "Failed to load health history");
+        } catch (err) {
+            setError(readErrorMessage(err, "Failed to load health history"));
         } finally {
             setLoading(false);
         }
@@ -4465,7 +4458,7 @@ function AddonHealthBackupV2({
     useEffect(() => {
         api.getAddonBackupActive(addonId)
             .then((info) => setActiveInfo(info as unknown as typeof activeInfo))
-            .catch(() => {});
+            .catch(() => undefined);
     }, [addonId, addon]);
 
     useEffect(() => {
@@ -4480,10 +4473,10 @@ function AddonHealthBackupV2({
             await fetchHistory();
             api.getAddonHealthSummary(addonId)
                 .then((r) => setAiSummary(r.summary))
-                .catch(() => {});
+                .catch(() => undefined);
             toast.success("Health check complete");
-        } catch (err: any) {
-            toast.error(err.message || "Health check failed");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Health check failed"));
         } finally {
             setIsChecking(false);
         }
@@ -4505,8 +4498,8 @@ function AddonHealthBackupV2({
             await api.setAddonBackup(targetAddonId, backupId);
             toast.success("Backup addon linked successfully");
             onUpdate();
-        } catch (error: any) {
-            toast.error(error.message || "Failed to link backup");
+        } catch (requestError) {
+            toast.error(readErrorMessage(requestError, "Failed to link backup"));
         } finally {
             setBusy(false);
             setIsPickerOpen(false);
@@ -4520,8 +4513,8 @@ function AddonHealthBackupV2({
             toast.success("Backup addon unlinked");
             setIsRemoveOpen(false);
             onUpdate();
-        } catch (error: any) {
-            toast.error(error.message || "Failed to unlink backup");
+        } catch (requestError) {
+            toast.error(readErrorMessage(requestError, "Failed to unlink backup"));
         } finally {
             setBusy(false);
         }

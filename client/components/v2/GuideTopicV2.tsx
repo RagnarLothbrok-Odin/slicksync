@@ -48,7 +48,7 @@ export function GuideTopicV2({
             return (
                 <V2Box pad={false}>
                     <ol className="px-[18px] py-1">
-                        {entry.steps!.map((step, i) => (
+                        {entry.steps?.map((step, i) => (
                             <li
                                 className="flex items-start gap-3.5 py-3"
                                 key={i}
@@ -83,7 +83,7 @@ export function GuideTopicV2({
             return (
                 <V2Box>
                     <div className="flex flex-col gap-3">
-                        {entry.details!.map((d, i) => (
+                        {entry.details?.map((d, i) => (
                             <p
                                 className="text-[14.5px] text-muted leading-relaxed"
                                 key={i}
@@ -105,7 +105,7 @@ export function GuideTopicV2({
                 }}
             >
                 <ul className="flex flex-col gap-2.5">
-                    {entry.tips!.map((tip, i) => (
+                    {entry.tips?.map((tip, i) => (
                         <li className="flex items-start gap-2.5" key={i}>
                             <LightBulbIcon
                                 className="mt-[3px] h-4 w-4 shrink-0"
@@ -165,9 +165,9 @@ export function GuideTopicV2({
                                 label={label(key)}
                                 meta={
                                     key === "steps"
-                                        ? `${entry.steps!.length} step${entry.steps!.length === 1 ? "" : "s"}`
+                                        ? `${entry.steps?.length} step${entry.steps?.length === 1 ? "" : "s"}`
                                         : key === "tips"
-                                          ? `${entry.tips!.length}`
+                                          ? `${entry.tips?.length}`
                                           : undefined
                                 }
                                 title={label(key)}

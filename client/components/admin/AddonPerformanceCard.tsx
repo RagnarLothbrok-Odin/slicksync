@@ -135,7 +135,7 @@ export function AddonPerformanceCard({
                                 </Pie>
                                 <Tooltip
                                     contentStyle={CHART_TOOLTIP_STYLE}
-                                    formatter={(value: any, name: any, props: any) => [
+                                    formatter={(value, name, props) => [
                                         `${value} (${props.payload.percentage}%)`,
                                         name,
                                     ]}

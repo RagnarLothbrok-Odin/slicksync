@@ -27,7 +27,7 @@ export function daysUntil(dateStr: string | null | undefined, now = Date.now()):
         return null;
     }
     const end = new Date(dateStr);
-    if (isNaN(end.getTime())) {
+    if (Number.isNaN(end.getTime())) {
         return null;
     }
     const n = new Date(now);
@@ -42,7 +42,7 @@ export function shortDay(dateStr: string | null | undefined, now = Date.now()): 
         return "";
     }
     const d = new Date(dateStr);
-    if (isNaN(d.getTime())) {
+    if (Number.isNaN(d.getTime())) {
         return "";
     }
     const base = `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;

@@ -95,21 +95,21 @@ export function placeOutside(
     const need = height ?? COMFORTABLE;
     const below = vh - card.bottom - OUTSIDE_GAP - MARGIN;
     const above = card.top - OUTSIDE_GAP - MARGIN;
-    const asBelow = (maxHeight: number, short?: number): OutsidePlacement => ({
+    const asBelow = (maxHeight: number, shortView?: number): OutsidePlacement => ({
         left,
         maxHeight,
-        short,
+        short: shortView,
         side: "below",
         tipX,
         tipY: card.bottom + OUTSIDE_GAP,
         top: card.bottom + OUTSIDE_GAP,
         width,
     });
-    const asAbove = (maxHeight: number, short?: number): OutsidePlacement => ({
+    const asAbove = (maxHeight: number, shortView?: number): OutsidePlacement => ({
         bottom: vh - card.top + OUTSIDE_GAP,
         left,
         maxHeight,
-        short,
+        short: shortView,
         side: "above",
         tipX,
         tipY: card.top - OUTSIDE_GAP,
@@ -213,7 +213,7 @@ export function popupStyle(p: PopupPlacement): React.CSSProperties {
  * placement, which reads the panel's height. With `close`, a TV remote stays
  * inside the popup while it is open and Back closes it (useTVModal).
  */
-function noop() {}
+const noop = () => undefined;
 
 export function useFitPopup(
     panel: React.RefObject<HTMLElement | null>,

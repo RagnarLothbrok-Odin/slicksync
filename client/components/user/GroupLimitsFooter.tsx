@@ -36,7 +36,7 @@ export function GroupLimitsFooter({
     useEffect(() => {
         api.getGroupSwitchOff(groupId)
             .then((s) => setOff(s.on))
-            .catch(() => {});
+            .catch(() => undefined);
     }, [groupId]);
 
     const toggle = async () => {

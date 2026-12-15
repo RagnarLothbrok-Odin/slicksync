@@ -430,7 +430,7 @@ const LayoutModeCard = memo(function LayoutModeCardLocal({
 // at the right end of the bar, or a floating pill bottom left (the default).
 // Original always keeps it at the foot of the sidebar, so it has no choice.
 // Same drawn-preview language as LayoutModeCard: shape, not colour.
-const AccountButtonCard = memo(function AccountButtonCard({
+const AccountButtonCard = memo(function AccountButtonCardView({
     choice,
     isSelected,
     onSelect,

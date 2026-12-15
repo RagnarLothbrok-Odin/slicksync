@@ -214,11 +214,16 @@ export function WatchStateRow({ userId }: { userId: string }) {
                                 <button
                                     className="mt-1 break-all text-left text-muted text-xs underline underline-offset-2 hover:text-default"
                                     onClick={async () => {
-                                        (await copyToClipboard(view.manifestUrl!))
-                                            ? toast.success("Link copied")
-                                            : toast.error("Couldn’t copy the link", {
-                                                  line: "Select the text and copy it by hand.",
-                                              });
+                                        if (!view.manifestUrl) {
+                                            return;
+                                        }
+                                        if (await copyToClipboard(view.manifestUrl)) {
+                                            toast.success("Link copied");
+                                        } else {
+                                            toast.error("Couldn’t copy the link", {
+                                                line: "Select the text and copy it by hand.",
+                                            });
+                                        }
                                     }}
                                     title="Copy link"
                                     type="button"

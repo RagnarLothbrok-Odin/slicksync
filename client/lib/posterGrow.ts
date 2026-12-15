@@ -114,7 +114,7 @@ export function growWindow(
 ): { done: Promise<boolean>; cancel: () => void } {
     let frame = 0;
     let over = false;
-    let finish: (ran: boolean) => void = () => {};
+    let finish: (ran: boolean) => void = () => undefined;
     const done = new Promise<boolean>((resolve) => {
         finish = resolve;
     });

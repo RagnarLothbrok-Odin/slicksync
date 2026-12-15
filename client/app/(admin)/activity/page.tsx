@@ -1206,7 +1206,7 @@ const ActivityCardGrid = memo(function ActivityCardGridLocal({
 // Page design v2: one viewing as a row - the poster (opens the title), who
 // watched, what and when, and one chip saying whether they finished it. Press
 // and hold (or right-click) opens the same menu the posters have.
-const ActivityRowV2 = memo(function ActivityRowV2({
+const ActivityRowV2 = memo(function ActivityRowV2View({
     activity,
     onFilterByContent,
     onOpenDetails,
@@ -1704,7 +1704,9 @@ function DeviceClaimsPanel({ v2 = false }: { v2?: boolean } = {}) {
 }
 
 function ProxyHistoryView({ v2Arrange }: { v2Arrange?: PageArrange } = {}) {
-    const [proxyLogs, setProxyLogs] = useState<any[]>([]);
+    const [proxyLogs, setProxyLogs] = useState<
+        Awaited<ReturnType<typeof api.getAllProxyLogs>>["logs"]
+    >([]);
     const [isLoading, setIsLoading] = useState(true);
     const [selectedAddon, setSelectedAddon] = useState<string | null>(null);
     const [addons, setAddons] = useState<Addon[]>([]);
@@ -1878,7 +1880,7 @@ function ProxyHistoryView({ v2Arrange }: { v2Arrange?: PageArrange } = {}) {
     // requests as sections the account can move, fold and hide.
     if (v2Arrange) {
         const cached = proxyLogs.filter((l) => l.cacheHit).length;
-        const failed = proxyLogs.filter((l) => l.statusCode >= 400).length;
+        const failed = proxyLogs.filter((l) => (l.statusCode ?? 0) >= 400).length;
         const addonSelect = (
             <select
                 aria-label="Show requests for one addon"
@@ -2823,7 +2825,8 @@ function ActivityPageContent() {
                     profileApps[label] = a.userProvider;
                 }
                 // ...and is offered only under the apps its viewing came from.
-                const seen = profileSources[label] || (profileSources[label] = []);
+                profileSources[label] ||= [];
+                const seen = profileSources[label];
                 if (!seen.includes(source)) {
                     seen.push(source);
                 }
@@ -3078,7 +3081,10 @@ function ActivityPageContent() {
         ? {
               ...tabArrange,
               isDefault: everyArrange.every((a) => a.isDefault),
-              reset: () => everyArrange.forEach((a) => a.reset()),
+              reset: () =>
+                  everyArrange.forEach((a) => {
+                      a.reset();
+                  }),
           }
         : tabArrange;
     const SECTION_LABELS: Record<string, string> = {

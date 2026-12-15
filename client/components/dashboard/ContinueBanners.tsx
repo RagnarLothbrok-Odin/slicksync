@@ -683,7 +683,7 @@ function Cell({ under, children }: { under: ReactNode | null; children: ReactNod
 }
 
 /** One of the smaller banners in the row. */
-export const ContinueBannerCard = memo(function ContinueBannerCard({
+export const ContinueBannerCard = memo(function ContinueBannerCardView({
     item,
     wasDraggedRef,
     onRemove,
@@ -838,7 +838,7 @@ export const ContinueBannerCard = memo(function ContinueBannerCard({
 });
 
 /** The latest title, as wide as the section: the same shape as Now Playing's first banner. */
-export const ContinueLeadBanner = memo(function ContinueLeadBanner({
+export const ContinueLeadBanner = memo(function ContinueLeadBannerView({
     item,
     wasDraggedRef,
     onRemove,

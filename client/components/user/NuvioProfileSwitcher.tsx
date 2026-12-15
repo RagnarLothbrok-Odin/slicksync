@@ -48,7 +48,7 @@ export function ProfileAvatar({ className }: { className?: string }) {
                     setListed({ forUser: userId, profiles: r.profiles });
                 }
             })
-            .catch(() => {});
+            .catch(() => undefined);
         return () => {
             stale = true;
         };

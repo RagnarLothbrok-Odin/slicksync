@@ -69,12 +69,12 @@ export function PushNotificationToggle() {
             .then(async (sub) => {
                 setSubscribed(!!sub);
                 // Keep the service worker's note current for devices turned on before it existed.
-                const r = await vapid.catch(() => null);
+                const r = await vapid;
                 if (sub && r?.publicKey) {
                     setPushHint({ kind: "admin", publicKey: r.publicKey });
                 }
             })
-            .catch(() => {});
+            .catch(() => undefined);
     }, []);
 
     const enable = async () => {

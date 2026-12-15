@@ -1336,7 +1336,7 @@ export function MediaDetailModal({
                 setSimilarItems(Array.isArray(result?.items) ? result.items : []);
                 setSimilarHasRealSignal(!!result?.hasRealSignal);
             })
-            .catch(() => {})
+            .catch(() => undefined)
             .finally(() => {
                 if (!cancelled) {
                     setSimilarLoading(false);
@@ -1905,7 +1905,10 @@ export function MediaDetailModal({
                                 {v2 &&
                                     details.imdb_id &&
                                     (() => {
-                                        const imdb = details.imdb_id!;
+                                        const imdb = details.imdb_id;
+                                        if (!imdb) {
+                                            return null;
+                                        }
                                         const aioKind: "movie" | "series" =
                                             effectiveType === "movie" ? "movie" : "series";
                                         const here = householdOn.filter(
@@ -2534,7 +2537,7 @@ export function MediaDetailModal({
                                                     )}
                                                     {/* Play on a device, when a Jellyfin app is open on one. */}
                                                     <OpenWithButton
-                                                        imdbId={details.imdb_id!}
+                                                        imdbId={details.imdb_id}
                                                         isTV
                                                         type={aioType}
                                                     />
@@ -2684,7 +2687,9 @@ export function MediaDetailModal({
                                                     }
                                                     try {
                                                         setFocus(`ep-season-${activeSeason}`);
-                                                    } catch {}
+                                                    } catch {
+                                                        // The target may already be unmounted.
+                                                    }
                                                     return false;
                                                 };
                                                 return isTV ? (

@@ -1,5 +1,4 @@
 "use client";
-import { useId } from "react";
 import { readErrorMessage } from "@/lib/errors";
 
 // Jellyfin collections (Jellyfin servers and AIOStreams), one page. An AIOStreams account and a
@@ -210,7 +209,6 @@ function Tile({
 }
 
 export default function AiostreamsCollectionsPage() {
-    const groupLabelId1 = useId();
     const router = useRouter();
     const searchParams = useSearchParams();
     const userId = searchParams.get("user") || "";

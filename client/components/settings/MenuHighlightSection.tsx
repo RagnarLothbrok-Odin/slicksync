@@ -16,12 +16,12 @@ import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 import { showResetWithUndo } from "@/components/ui/undoToast";
 import {
     type MenuHighlight,
+    MenuHighlightPreview,
     MH_DEFAULT,
     MH_EDGES,
     MH_FILLS,
     MH_WARM_GRADIENT,
     type MhStyle,
-    menuHighlightFxMarkup,
     useMenuHighlight,
 } from "@/lib/menuHighlight";
 
@@ -142,13 +142,7 @@ function Lit({
             }
         >
             {children}
-            {!MH_FILLS.includes(style) && (
-                <span
-                    aria-hidden="true"
-                    className="mh-fx"
-                    dangerouslySetInnerHTML={{ __html: menuHighlightFxMarkup() }}
-                />
-            )}
+            {!MH_FILLS.includes(style) && <MenuHighlightPreview />}
         </div>
     );
 }
