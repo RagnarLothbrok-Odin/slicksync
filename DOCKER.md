@@ -142,3 +142,5 @@ to the matching version tag. Record an image digest for an exact immutable pin.
 Creating a draft, pushing a tag alone, or publishing a prerelease does not
 publish images. The release tag must be `v<major>.<minor>.<patch>` and match the
 root package version. Publishing images never updates a running server by itself.
+
+See the [v1.114.0 upgrade checklist](docs/upstream-1.114.md) for binding, encrypted Vault exports and database preparation.
