@@ -123,7 +123,7 @@ test("server addresses compare the way AIOStreams reads them", () => {
 });
 
 test("a changed login replaces only the IPTV option that carries the old one exactly", () => {
-    const config = {
+    const testConfig = {
         presets: [
             {
                 enabled: true,
@@ -170,19 +170,19 @@ test("a changed login replaces only the IPTV option that carries the old one exa
         services: [{ credentials: { apiKey: "old-password" }, id: "realdebrid" }],
     };
     const before = { password: "old-password", server: "tv.example.com:8080", username: "viewer" };
-    const changed = replaceIptvLogin(config, before, { ...before, password: "new-password" });
+    const changed = replaceIptvLogin(testConfig, before, { ...before, password: "new-password" });
     assert.deepEqual(changed, ["Home TV"]);
-    assert.equal(config.presets[0].options.password, "new-password");
+    assert.equal(testConfig.presets[0].options.password, "new-password");
     // The address is kept as they typed it when it did not change.
-    assert.equal(config.presets[0].options.server, "http://tv.example.com:8080/");
-    assert.equal(config.presets[1].options.password, "old-password");
-    assert.equal(config.presets[2].options.password, "old-password");
-    assert.equal(config.presets[3].options.password, "old-password");
-    assert.equal(config.services[0].credentials.apiKey, "old-password");
+    assert.equal(testConfig.presets[0].options.server, "http://tv.example.com:8080/");
+    assert.equal(testConfig.presets[1].options.password, "old-password");
+    assert.equal(testConfig.presets[2].options.password, "old-password");
+    assert.equal(testConfig.presets[3].options.password, "old-password");
+    assert.equal(testConfig.services[0].credentials.apiKey, "old-password");
 });
 
 test("a new server address and username go in too", () => {
-    const config = {
+    const testConfig = {
         presets: [
             {
                 instanceId: "a",
@@ -192,11 +192,11 @@ test("a new server address and username go in too", () => {
         ],
     };
     replaceIptvLogin(
-        config,
+        testConfig,
         { password: "pw", server: "tv.example.com", username: "viewer" },
         { password: "pw", server: "http://new.example.com", username: "viewer2" }
     );
-    assert.deepEqual(config.presets[0].options, {
+    assert.deepEqual(testConfig.presets[0].options, {
         password: "pw",
         server: "http://new.example.com",
         username: "viewer2",

@@ -17,7 +17,7 @@ test("a monthly backup is never handed to a timer longer than a timer can hold",
     const delays = [];
     global.setTimeout = (_fn, ms) => {
         delays.push(ms);
-        return real(() => {}, 0);
+        return real(() => undefined, 0);
     };
     try {
         scheduleBackups(30, null);

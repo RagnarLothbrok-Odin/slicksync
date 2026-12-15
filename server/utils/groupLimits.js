@@ -610,8 +610,12 @@ async function enforceSwitchOff(prisma, accountId, groups) {
         addonWork("restore", accountId, back, null);
         addonWork("clear", accountId, join, group.name);
         if (back.length || join.length || left.length || ids.size !== (state.ids || []).length) {
-            left.forEach((id) => ids.delete(id));
-            join.forEach((id) => ids.add(id));
+            left.forEach((id) => {
+                ids.delete(id);
+            });
+            join.forEach((id) => {
+                ids.add(id);
+            });
             await patchEntry(prisma, accountId, SWITCH_OFF, group.id, { ...state, ids: [...ids] });
             changed += back.length + join.length;
         }

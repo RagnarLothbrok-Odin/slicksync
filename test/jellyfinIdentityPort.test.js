@@ -69,7 +69,7 @@ function match(row, where = {}) {
 async function run(t, { accounts, users }, serverUrl) {
     const saved = { r: jellyfinConnect.rememberSignIn, s: jellyfinConnect.signInFromBody };
     jellyfinConnect.signInFromBody = async () => ({ login: LOGIN, probe: probeAt(serverUrl) });
-    jellyfinConnect.rememberSignIn = async () => {};
+    jellyfinConnect.rememberSignIn = async () => undefined;
     t.after(() => {
         jellyfinConnect.signInFromBody = saved.s;
         jellyfinConnect.rememberSignIn = saved.r;
@@ -98,7 +98,11 @@ async function run(t, { accounts, users }, serverUrl) {
             findMany: async ({ where }) => users.filter((u) => match(u, where)),
             update: async () => ({}),
             updateMany: async ({ where, data }) => {
-                users.filter((u) => match(u, where)).forEach((u) => Object.assign(u, data));
+                users
+                    .filter((u) => match(u, where))
+                    .forEach((u) => {
+                        Object.assign(u, data);
+                    });
                 return {};
             },
         },

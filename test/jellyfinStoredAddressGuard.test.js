@@ -75,7 +75,7 @@ test("picture push: a loopback server address is refused on a public instance, r
     );
     assert.equal(hits, 0);
     config.INSTANCE_TYPE = "private";
-    await pushPicture(prismaFor(personAt(base)), (v) => v, "acc", "p1").catch(() => {});
+    await pushPicture(prismaFor(personAt(base)), (v) => v, "acc", "p1").catch(() => undefined);
     assert.ok(hits >= 1, "a household install still reaches its own server");
 });
 
@@ -92,7 +92,7 @@ test("picture push: a public address is still used on a public instance", async 
         global.fetch = real;
     });
     await pushPicture(prismaFor(personAt("https://jf.example.com")), (v) => v, "acc", "p1").catch(
-        () => {}
+        () => undefined
     );
     assert.equal(seen[0]?.[0], "https://jf.example.com/UserImage?userId=u1");
     assert.equal(seen[0]?.[1], "DELETE");

@@ -17,7 +17,7 @@ function validZone(zone) {
         return null;
     }
     try {
-        new Intl.DateTimeFormat("en-US", { timeZone: zone.trim() });
+        new Intl.DateTimeFormat("en-US", { timeZone: zone.trim() }).resolvedOptions();
         return zone.trim();
     } catch {
         return null;

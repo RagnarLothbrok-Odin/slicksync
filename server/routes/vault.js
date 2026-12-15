@@ -169,7 +169,9 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                         if (typeof s === "string" && s.length >= 12) {
                             tail = s.slice(-4);
                         }
-                    } catch {}
+                    } catch {
+                        // An unavailable key must not prevent checking other entries.
+                    }
                     return {
                         category: e.category,
                         id: e.id,
@@ -709,7 +711,9 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 let cfg = {};
                 try {
                     cfg = existing.testConfig ? JSON.parse(existing.testConfig) : {};
-                } catch {}
+                } catch {
+                    // Ignore malformed optional data.
+                }
                 iptvBefore = {
                     password: password || "",
                     server: cfg.url || "",
@@ -823,7 +827,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                             body: `${parts.join("; ")}.`,
                             title: `IPTV login: "${existing.name}" changed`,
                             type: "task",
-                        }).catch(() => {});
+                        }).catch(() => undefined);
                     }
                 } catch (e) {
                     console.warn(

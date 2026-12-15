@@ -150,14 +150,14 @@ test.before(async () => {
             getCachedLibrary: () => [],
             JWT_SECRET: SECRET,
             prisma: data,
-            setCachedLibrary: () => {},
+            setCachedLibrary: () => undefined,
         })
     );
     // The admin's lookup, signed in to household acc1.
     app.use(
         "/api/jellyfin",
         require("../server/routes/jellyfin")({
-            assignUserToGroup: async () => {},
+            assignUserToGroup: async () => undefined,
             decrypt: (v) => v,
             encrypt: (v) => v,
             getAccountId: () => "acc1",
@@ -186,7 +186,9 @@ async function call(method, route, { key, body, query } = {}) {
     let json = null;
     try {
         json = await res.json();
-    } catch {}
+    } catch {
+        // Some error responses have no JSON body.
+    }
     return { body: json, status: res.status };
 }
 const lookup = (key, userId, id = "tt0133093", type = "movie") =>

@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-require("../server/utils/jellyfinConnect").rememberSignIn = async () => {};
+require("../server/utils/jellyfinConnect").rememberSignIn = async () => undefined;
 const jfAuth = require("../server/providers/jellyfinAuth");
 const profiles = require("../server/utils/jellyfinProfiles");
 

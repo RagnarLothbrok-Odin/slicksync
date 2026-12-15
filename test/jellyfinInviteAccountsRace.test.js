@@ -33,7 +33,7 @@ function fakeJellyfin(t) {
     serverCollections.call = async (_s, path, opts = {}) => {
         await delay(5);
         if (path === "/Users/New") {
-            if ([...users.values()].some((u) => u.Name === opts.body.Name)) {
+            if ([...users.values()].some((existingUser) => existingUser.Name === opts.body.Name)) {
                 throw Object.assign(new Error("taken"), { status: 400 });
             }
             const id = `u${++n}`.padStart(32, "0");
@@ -138,7 +138,7 @@ function fakePrisma(extra = {}) {
         user: {
             findFirst: async ({ where }) => people.find((p) => matchRow(p, where)) || null,
             findMany: async () => [],
-            update: async () => {},
+            update: async () => undefined,
         },
     };
 }
@@ -206,7 +206,7 @@ async function serve(t, prisma) {
     const app = express();
     app.use(express.json());
     const deps = {
-        assignUserToGroup: async () => {},
+        assignUserToGroup: async () => undefined,
         decrypt: (v) => v,
         encrypt: (v) => v,
         getAccountId: () => "acc1",
@@ -229,7 +229,9 @@ async function serve(t, prisma) {
         let json = null;
         try {
             json = await res.json();
-        } catch {}
+        } catch {
+            // Some error responses have no JSON body.
+        }
         return { body: json, status: res.status };
     };
 }

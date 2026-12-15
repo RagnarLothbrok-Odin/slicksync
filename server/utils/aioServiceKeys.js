@@ -268,7 +268,9 @@ async function changeOptedInConfigs(prisma, decrypt, accountId, change) {
             // Report anything changed elsewhere before this write is folded into the baseline.
             try {
                 await noteOutsideChanges(prisma, person, config);
-            } catch {}
+            } catch {
+                // History recording is independent of the configuration update.
+            }
             const services = change(config);
             if (!services.length) {
                 continue;

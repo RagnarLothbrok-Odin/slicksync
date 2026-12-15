@@ -1171,7 +1171,9 @@ const ACTIONS = {
                 // Only the status matters; don't leave the response body open.
                 try {
                     await res.body?.cancel();
-                } catch {}
+                } catch {
+                    // Cleanup is best effort.
+                }
                 if (!res.ok) {
                     throw new Error(`Webhook returned ${res.status}`);
                 }

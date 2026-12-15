@@ -170,7 +170,7 @@ test("who carries the key: only configurations that answer in time, one entry pe
         if (account === "cfg-2") {
             return { services: [{ credentials: { apiKey: "something-else-entirely" } }] };
         }
-        return new Promise(() => {}); // never answers
+        return new Promise(() => undefined); // never answers
     };
     const found = await aioConfigsUsing(prisma, "acc", {
         decrypt: (v) => v,

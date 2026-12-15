@@ -56,7 +56,7 @@ function movesWatchedAt(existing, session, sessionDuration) {
     const start = session?.startTime ? new Date(session.startTime) : null;
     const newViewing =
         !!start &&
-        !isNaN(start.getTime()) &&
+        !Number.isNaN(start.getTime()) &&
         existing.watchedAt &&
         start > new Date(existing.watchedAt);
     const progress = newViewing
@@ -1201,7 +1201,9 @@ async function processLibraryItem(
                 );
                 maxSeenBig = maxSeen.overall;
                 maxTimeWatchedBig = maxSeen.timeWatched;
-            } catch {}
+            } catch {
+                // Use the local progress when historical progress is unavailable.
+            }
         }
 
         let activityDeltaSeconds = null;

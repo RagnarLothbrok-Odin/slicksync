@@ -602,7 +602,9 @@ function exactIdentityEmail(serverUrl, userId) {
         if (path) {
             extra += `~${require("node:crypto").createHash("sha256").update(path).digest("hex").slice(0, 10)}`;
         }
-    } catch {}
+    } catch {
+        // Keep the fallback host for malformed server addresses.
+    }
     return `${String(userId || "").toLowerCase()}@${host}${extra}`;
 }
 

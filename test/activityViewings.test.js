@@ -3,7 +3,6 @@
 // show) per day, its time added up - not a card and a "play" per slice.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const jwt = require("jsonwebtoken");
 
 const day = (d) => new Date(Date.UTC(2026, 7, d));
 let n = 0;
@@ -40,12 +39,10 @@ stremio.validateStremioAuthKey = async (key) => {
 };
 
 const express = require("express");
-const config = require("../server/utils/config");
 const makePublicLibraryRouter = require("../server/routes/publicLibrary");
 
 const SECRET = "portal-identity-test-secret";
 const realFetch = global.fetch;
-const configuredType = config.INSTANCE_TYPE;
 
 function match(row, where = {}) {
     return Object.entries(where).every(([key, want]) => {
@@ -85,9 +82,9 @@ function table(rows) {
             return r ? pick(r, select) : null;
         },
         rows,
-        update: async ({ where, data, select }) => {
+        update: async ({ where, data: changes, select }) => {
             const r = rows.find((x) => match(x, where));
-            Object.assign(r, data);
+            Object.assign(r, changes);
             return pick(r, select);
         },
     };
@@ -175,7 +172,6 @@ function makeData() {
 let server;
 let base;
 let data;
-const originalFetch = realFetch;
 
 test.before(async () => {
     data = makeData();
@@ -190,7 +186,7 @@ test.before(async () => {
             getCachedLibrary: () => [],
             JWT_SECRET: SECRET,
             prisma: data,
-            setCachedLibrary: () => {},
+            setCachedLibrary: () => undefined,
         })
     );
     await new Promise((resolve) => {
@@ -202,7 +198,6 @@ test.after(() => {
     server.close();
 });
 
-const session = (id, provider) => jwt.sign({ provider, sub: id }, SECRET, { expiresIn: "1h" });
 const stremioKey = (email) => `key-for-${email}`;
 
 async function call(method, route, { key, body, query } = {}) {
@@ -214,7 +209,9 @@ async function call(method, route, { key, body, query } = {}) {
     let json = null;
     try {
         json = await res.json();
-    } catch {}
+    } catch {
+        // Some error responses have no JSON body.
+    }
     return { body: json, status: res.status };
 }
 

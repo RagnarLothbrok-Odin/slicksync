@@ -9,9 +9,9 @@ const { safeFetch } = require("../server/utils/safeUrl");
 test("a small compressed reply that unpacks past the ceiling is cut off; a normal one reads fine", async (t) => {
     const bomb = zlib.gzipSync(Buffer.alloc(8 * 1024 * 1024));
     const fine = zlib.gzipSync(Buffer.from(JSON.stringify({ ok: true })));
-    const server = http.createServer((req, res) => {
-        res.writeHead(200, { "content-encoding": "gzip", "content-type": "application/json" });
-        res.end(req.url === "/bomb" ? bomb : fine);
+    const server = http.createServer((req, response) => {
+        response.writeHead(200, { "content-encoding": "gzip", "content-type": "application/json" });
+        response.end(req.url === "/bomb" ? bomb : fine);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     t.after(() => server.close());

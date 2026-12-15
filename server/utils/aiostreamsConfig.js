@@ -227,7 +227,7 @@ async function writeConfig({ serverUrl, account, password }, config) {
         await assertSafeUrl(base);
     }
     const auth = Buffer.from(`${account}:${password}`).toString("base64");
-    const put = async (cookie) => {
+    const put = async (sessionCookie) => {
         try {
             return await guardedFetch(`${base}/api/v1/user`, {
                 body: JSON.stringify({ config }),
@@ -235,7 +235,7 @@ async function writeConfig({ serverUrl, account, password }, config) {
                     Accept: "application/json",
                     Authorization: `Basic ${auth}`,
                     "Content-Type": "application/json",
-                    ...(cookie ? { Cookie: cookie } : {}),
+                    ...(sessionCookie ? { Cookie: sessionCookie } : {}),
                 },
                 method: "PUT",
                 signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -774,23 +774,25 @@ function scheduleConfigGuard(prisma, decrypt) {
             let failed = null;
             // Profile variants first: a write here re-baselines, so the look that
             // follows doesn't report SlickSync's own fix as an outside change.
-            await require("./aioProfileVariants")
-                .healProfileVariants(prisma, decrypt)
-                .catch((e) => {
-                    failed = e?.message || "profile check failed";
-                    console.warn("[AIOStreamsConfig] profile variants check failed:", e?.message);
-                });
-            await checkConfigs(prisma, decrypt).catch((e) => {
+            try {
+                await require("./aioProfileVariants").healProfileVariants(prisma, decrypt);
+            } catch (e) {
+                failed = e?.message || "profile check failed";
+                console.warn("[AIOStreamsConfig] profile variants check failed:", e?.message);
+            }
+            try {
+                await checkConfigs(prisma, decrypt);
+            } catch (e) {
                 failed = e?.message || "configuration check failed";
                 console.warn("[AIOStreamsConfig] check failed:", e?.message);
-            });
+            }
             // Is their AIOStreams watch history still reaching SlickSync?
-            await require("./aioSlickTrax")
-                .checkSlickTrax(prisma, decrypt)
-                .catch((e) => {
-                    failed = e?.message || "watch history check failed";
-                    console.warn("[AIOStreamsConfig] SlickTrax check failed:", e?.message);
-                });
+            try {
+                await require("./aioSlickTrax").checkSlickTrax(prisma, decrypt);
+            } catch (e) {
+                failed = e?.message || "watch history check failed";
+                console.warn("[AIOStreamsConfig] SlickTrax check failed:", e?.message);
+            }
             require("./jobStatus").noteRun("aiostreams", { message: failed, ok: !failed });
         }).catch((e) => {
             console.warn("[AIOStreamsConfig] pass failed:", e?.message);

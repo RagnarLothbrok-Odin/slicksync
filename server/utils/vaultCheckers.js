@@ -619,8 +619,7 @@ function nntpLineConnection(socket, deadlineMs) {
     socket.setEncoding("utf8");
     socket.on("data", (chunk) => {
         buffer += chunk;
-        let i;
-        while ((i = buffer.indexOf("\n")) >= 0) {
+        for (let i = buffer.indexOf("\n"); i >= 0; i = buffer.indexOf("\n")) {
             const line = buffer.slice(0, i).replace(/\r$/, "");
             buffer = buffer.slice(i + 1);
             if (waiting.length) {
@@ -775,7 +774,7 @@ async function checkJellyfinAuth(secret, config = {}) {
         // Leave no extra sign-in behind on the server's device list.
         await jf
             .signOut(base, token, { deviceId: jf.deviceIdFor("vault-check", base, username) })
-            .catch(() => {});
+            .catch(() => undefined);
         return { message: "Signed in", ok: true };
     } catch (err) {
         if (err?.name === "TimeoutError") {
@@ -1155,7 +1154,7 @@ async function readStart(res, maxBytes) {
         /* what arrived is what is judged */
     }
     clearTimeout(timer);
-    reader.cancel().catch(() => {});
+    reader.cancel().catch(() => undefined);
     return Buffer.concat(chunks).toString("utf8");
 }
 
@@ -1206,13 +1205,17 @@ async function checkM3uPlaylist(secret, config = {}) {
         if (res.status === 401 || res.status === 403) {
             try {
                 res.body?.cancel?.();
-            } catch {}
+            } catch {
+                // The response stream may already be closed.
+            }
             return { message: "The server turned the playlist address down", ok: false };
         }
         if (!res.ok) {
             try {
                 res.body?.cancel?.();
-            } catch {}
+            } catch {
+                // The response stream may already be closed.
+            }
             return { message: `The playlist server returned ${res.status}`, ok: false };
         }
         const start = (await readStart(res, M3U_PEEK_BYTES)).replace(/^\uFEFF/, "");
@@ -1314,7 +1317,7 @@ function storableExpiry(entry, result) {
     if (entry?.costCycle === "once" || entry?.costCycle === "free") {
         return;
     }
-    return result?.expiresAt instanceof Date && !isNaN(result.expiresAt)
+    return result?.expiresAt instanceof Date && !Number.isNaN(result.expiresAt.getTime())
         ? result.expiresAt
         : undefined;
 }

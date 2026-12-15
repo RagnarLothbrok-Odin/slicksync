@@ -422,8 +422,10 @@ async function reloadAddon(
         // Find catalogs that exist in fresh manifest but were NOT in original manifest
         // This excludes catalogs that were previously unselected by the user
         const trulyNewCatalogs = resetCatalogs.filter(
-            (fresh) =>
-                !originalCatalogs.some((orig) => orig.type === fresh.type && orig.id === fresh.id)
+            (updated) =>
+                !originalCatalogs.some(
+                    (orig) => orig.type === updated.type && orig.id === updated.id
+                )
         );
         // New catalogs auto-selected
 
@@ -1390,8 +1392,6 @@ module.exports = ({
             ) {
                 return responseUtils.badRequest(res, "One or more groups were not found");
             }
-
-            const lowerUrl = sanitizedUrl.toLowerCase();
 
             // A SlickTrax url belongs to ONE user - the token in the path is that
             // user's feed. Added here it would become a shared addon, and

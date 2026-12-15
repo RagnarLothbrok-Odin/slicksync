@@ -1396,7 +1396,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
                             found.profile.id,
                             "remove"
                         )
-                        .catch(() => {});
+                        .catch(() => undefined);
                 }
             }
             res.json({

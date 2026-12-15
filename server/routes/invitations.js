@@ -80,8 +80,8 @@ function oneAtATime(key, fn) {
     const before = approvalQueues.get(key) || Promise.resolve();
     const run = before.then(fn);
     const settled = run.then(
-        () => {},
-        () => {}
+        () => undefined,
+        () => undefined
     );
     approvalQueues.set(key, settled);
     settled.then(() => {
@@ -443,7 +443,7 @@ function letsPeopleInRightAway(invitation) {
     );
 }
 
-module.exports = ({ prisma, getAccountId, INSTANCE_TYPE, encrypt, decrypt, assignUserToGroup }) => {
+module.exports = ({ prisma, getAccountId, decrypt }) => {
     const router = express.Router();
 
     router.get("/", async (req, res) => {

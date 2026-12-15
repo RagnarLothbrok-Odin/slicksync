@@ -463,7 +463,9 @@ async function membersOf(prisma, accountId, server) {
         let list = [];
         try {
             list = Array.isArray(g.userIds) ? g.userIds : JSON.parse(g.userIds || "[]");
-        } catch {}
+        } catch {
+            // Ignore malformed optional data.
+        }
         for (const id of list) {
             ids.add(String(id));
         }
@@ -606,14 +608,14 @@ const running = new Map();
 function syncServer(prisma, accountId, id, opts) {
     const key = `${accountId}|${id}`;
     const next = (running.get(key) || Promise.resolve())
-        .catch(() => {})
+        .catch(() => undefined)
         .then(() => syncServerNow(prisma, accountId, id, opts));
     running.set(key, next);
     next.finally(() => {
         if (running.get(key) === next) {
             running.delete(key);
         }
-    }).catch(() => {});
+    }).catch(() => undefined);
     return next;
 }
 

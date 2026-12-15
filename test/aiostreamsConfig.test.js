@@ -163,13 +163,13 @@ test("a pass that is still running is not started a second time on top of itself
         }),
         /boom/
     );
-    assert.equal(await onePassAtATime(async () => {}), true);
+    assert.equal(await onePassAtATime(async () => undefined), true);
 });
 
 test("AIOStreams renaming stremio_nntp to nntp is not an outside change; services are named as AIOStreams names them", () => {
     const {
-        summarize,
-        describeChanges,
+        summarize: summarizeConfig,
+        describeChanges: describeConfigChanges,
         isSameVersion,
     } = require("../server/utils/aiostreamsConfig");
     const was = {
@@ -188,17 +188,23 @@ test("AIOStreams renaming stremio_nntp to nntp is not an outside change; service
     };
     // What AIOStreams reads back after its migration: the id rewritten everywhere but the credentials.
     const now = JSON.parse(JSON.stringify(was).replace(/\bstremio_nntp\b/g, "nntp"));
-    assert.equal(isSameVersion(summarize(was).hash, now), true);
-    assert.deepEqual(describeChanges(summarize(was), summarize(now)), ["changed other settings"]);
+    assert.equal(isSameVersion(summarizeConfig(was).hash, now), true);
+    assert.deepEqual(describeConfigChanges(summarizeConfig(was), summarizeConfig(now)), [
+        "changed other settings",
+    ]);
     // A real change on top of the rename still counts.
     const turnedOff = JSON.parse(JSON.stringify(now));
     turnedOff.services[0].enabled = false;
-    assert.equal(isSameVersion(summarize(was).hash, turnedOff), false);
-    assert.deepEqual(describeChanges(summarize(was), summarize(turnedOff)), ["turned off NNTP"]);
+    assert.equal(isSameVersion(summarizeConfig(was).hash, turnedOff), false);
+    assert.deepEqual(describeConfigChanges(summarizeConfig(was), summarizeConfig(turnedOff)), [
+        "turned off NNTP",
+    ]);
     // New services carry AIOStreams' own names, never a raw id.
     const added = {
         ...now,
         services: [...now.services, { credentials: {}, enabled: true, id: "qbittorrent" }],
     };
-    assert.deepEqual(describeChanges(summarize(now), summarize(added)), ["added qBittorrent"]);
+    assert.deepEqual(describeConfigChanges(summarizeConfig(now), summarizeConfig(added)), [
+        "added qBittorrent",
+    ]);
 });

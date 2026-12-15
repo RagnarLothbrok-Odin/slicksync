@@ -11,8 +11,15 @@ const PLACEHOLDER_ORIGIN = "http://slicksync.invalid";
 // Pages with no sign-in behind them, and the sign-in pages themselves.
 const NOT_A_DESTINATION = ["/login", "/register", "/superadmin", "/invite", "/u", "/api", "/_next"];
 // Control characters are exactly what this refuses.
-// eslint-disable-next-line no-control-regex
-const BAD_CHARS = /[\\\u0000-\u001f\u007f]/;
+function hasUnsafeChars(value) {
+    for (const char of value) {
+        const code = char.charCodeAt(0);
+        if (char === "\\" || code < 32 || code === 127) {
+            return true;
+        }
+    }
+    return false;
+}
 
 function safeNextPath(raw, area = "admin") {
     if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024) {
@@ -22,7 +29,7 @@ function safeNextPath(raw, area = "admin") {
     if (raw[0] !== "/" || raw[1] === "/" || raw[1] === "\\") {
         return null;
     }
-    if (BAD_CHARS.test(raw)) {
+    if (hasUnsafeChars(raw)) {
         return null;
     }
     // The same checks on what it decodes to ('/%2F%2Fevil.com', '/%5Cevil.com').
@@ -32,7 +39,7 @@ function safeNextPath(raw, area = "admin") {
     } catch {
         return null;
     }
-    if (/^\/[/\\]/.test(decoded) || BAD_CHARS.test(decoded)) {
+    if (/^\/[/\\]/.test(decoded) || hasUnsafeChars(decoded)) {
         return null;
     }
     let url;

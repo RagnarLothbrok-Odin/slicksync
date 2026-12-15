@@ -176,7 +176,7 @@ function linkDb() {
             createMany: async ({ data }) => {
                 state.links.push(...data);
             },
-            deleteMany: async () => {},
+            deleteMany: async () => undefined,
         },
     };
     return { prisma, state };

@@ -294,7 +294,7 @@ async function clearedResumes(prisma, accountId, sessions) {
         }
     }
     if (over.length) {
-        prisma.resumeDismissal.deleteMany({ where: { id: { in: over } } }).catch(() => {});
+        prisma.resumeDismissal.deleteMany({ where: { id: { in: over } } }).catch(() => undefined);
     }
     return out;
 }
@@ -352,7 +352,7 @@ async function clearResume(
                 userId,
             },
         })
-        .catch(() => {});
+        .catch(() => undefined);
 }
 
 /**
@@ -1049,7 +1049,7 @@ async function releaseRewatched(prisma, accountIdValue, dismissed) {
     }
     await prisma.dismissedContinueWatching
         .deleteMany({ where: { id: { in: released.map((d) => d.id) } } })
-        .catch(() => {});
+        .catch(() => undefined);
     const gone = new Set(released.map((d) => d.id));
     return dismissed.filter((d) => !gone.has(d.id));
 }

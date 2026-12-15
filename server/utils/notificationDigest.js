@@ -257,7 +257,9 @@ async function sendDueDigests(prisma, now = Date.now()) {
                         type: "task",
                         url: "/activity",
                     });
-                } catch {}
+                } catch {
+                    // Notification delivery must not interrupt the underlying operation.
+                }
 
                 await sendPushToAccount(prisma, account.id, {
                     body: pushSummary,

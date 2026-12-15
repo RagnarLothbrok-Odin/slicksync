@@ -221,7 +221,7 @@ test.before(async () => {
             getCachedLibrary: () => [],
             JWT_SECRET: SECRET,
             prisma: data,
-            setCachedLibrary: () => {},
+            setCachedLibrary: () => undefined,
         })
     );
     await new Promise((resolve) => {
@@ -263,7 +263,9 @@ async function send(
     let body = null;
     try {
         body = await res.json();
-    } catch {}
+    } catch {
+        // Some error responses have no JSON body.
+    }
     return { body, status: res.status };
 }
 

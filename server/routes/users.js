@@ -2650,10 +2650,14 @@ module.exports = ({
             // The open Now Playing cards pick it up at once.
             try {
                 require("../utils/metricsBuilder").invalidateLiveNowPlaying(accountId);
-            } catch {}
+            } catch {
+                // Clients can refresh the saved data on their next poll.
+            }
             try {
                 require("../utils/liveEvents").emitLive(accountId, "nowplaying");
-            } catch {}
+            } catch {
+                // Clients can refresh the saved data on their next poll.
+            }
             res.json({ success: true });
         } catch (e) {
             res.status(500).json({ error: publicMessage(e, "Failed to save claim") });
@@ -3022,7 +3026,9 @@ module.exports = ({
             if (body.clearAll === true) {
                 try {
                     require("../utils/liveEvents").emitLive(accountId, "notification");
-                } catch {}
+                } catch {
+                    // Clients can refresh the saved data on their next poll.
+                }
             }
             res.json(state);
         } catch (error) {

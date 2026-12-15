@@ -372,9 +372,9 @@ test("safeFetch: a redirect to a name that resolves to an internal address is re
 
 test("safeFetch: connects by name to the vetted address (Host header, household install)", async (t) => {
     let seen = null;
-    const base = await listen(t, (req, res) => {
+    const base = await listen(t, (req, response) => {
         seen = req.headers.host;
-        res.end("hello");
+        response.end("hello");
     });
     const port = new URL(base).port;
     resolveTo(t, { "nas.lan": ["127.0.0.1"] });
@@ -411,7 +411,7 @@ test("safeFetch: a compressed answer and a JSON body come through like fetch", a
 });
 
 test("safeFetch: an aborted request rejects with the abort reason", async (t) => {
-    const base = await listen(t, () => {});
+    const base = await listen(t, () => undefined);
     await assert.rejects(
         safeFetch(`${base}/slow`, { signal: AbortSignal.timeout(100) }, { allowPrivate: true }),
         (e) => e.name === "TimeoutError" || e.name === "AbortError"

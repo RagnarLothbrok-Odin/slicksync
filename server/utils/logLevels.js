@@ -42,7 +42,7 @@ function makeThrottledWarn(write, now = () => Date.now()) {
 }
 
 function applyLogLevels({ quiet, debug }) {
-    const noop = () => {};
+    const noop = () => undefined;
     if (quiet) {
         console.log = noop;
         console.info = noop;

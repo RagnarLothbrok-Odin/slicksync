@@ -9,7 +9,7 @@ const { sweepLegacyKey } = require("../server/utils/legacyKeySweep");
 const current = crypto.randomBytes(32);
 const legacy = crypto.randomBytes(32);
 const other = crypto.randomBytes(32);
-const quiet = { log() {}, warn() {} };
+const quiet = { log: () => undefined, warn: () => undefined };
 
 function fakePrisma(rows, { failWrites = false } = {}) {
     return {

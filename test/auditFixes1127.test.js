@@ -113,7 +113,7 @@ test("a route with no person to name goes straight through", () => {
 
 test("a route that never answers gives its turn up", async () => {
     const turn = personLock(() => "acc:p10", 30);
-    turn({ params: {} }, new EventEmitter(), () => {});
+    turn({ params: {} }, new EventEmitter(), () => undefined);
     let ran = false;
     await withPersonSync("acc:p10", async () => {
         ran = true;

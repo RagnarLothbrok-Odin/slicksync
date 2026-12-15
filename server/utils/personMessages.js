@@ -113,7 +113,9 @@ async function messagePerson(
                 url,
             });
             pushed = r?.sent || 0;
-        } catch {}
+        } catch {
+            // Notification delivery must not interrupt the underlying operation.
+        }
     }
     return { pushed, reached: reached || pushed > 0 };
 }

@@ -263,7 +263,7 @@ async function runHistoryImport({
                             },
                         },
                     })
-                    .catch(() => {}); // best-effort - a rating conflict must never fail the whole import
+                    .catch(() => undefined); // best-effort - a rating conflict must never fail the whole import
                 if (!preExistingRatingIds.has(resolved.imdbId)) {
                     preExistingRatingIds.add(resolved.imdbId);
                     createdRatingIds.push(resolved.imdbId);

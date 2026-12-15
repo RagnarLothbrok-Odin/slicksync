@@ -782,7 +782,7 @@ async function handleUpdateVerdict(
     const proofFile = path.join(dataDir, PROOF_FILE);
     const now = versionKey(nowVersion);
     const say = (n) =>
-        typeof notify === "function" ? Promise.resolve(notify(n)).catch(() => {}) : null;
+        typeof notify === "function" ? Promise.resolve(notify(n)).catch(() => undefined) : null;
     let info = null;
     if (fs.existsSync(markerFile)) {
         try {
@@ -1049,7 +1049,7 @@ async function autoUpdateTick(prisma, deps = {}) {
             kind: "failed",
             reason: /backup/i.test(e?.message || "") ? "backup" : "other",
             version: latest,
-        }).catch(() => {});
+        }).catch(() => undefined);
         throw e;
     }
 }

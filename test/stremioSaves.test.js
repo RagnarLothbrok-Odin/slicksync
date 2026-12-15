@@ -423,15 +423,18 @@ test("records not looked at for a day are swept", () => {
     s.forget();
     const DAY = 24 * 60 * 60 * 1000;
     const t0 = Date.now();
-    const item = { _mtime: new Date(t0).toISOString(), state: { timeOffset: 1000, video_id: "v" } };
-    s.observe("u-sweep", "tt1", item, t0);
+    const savedItem = {
+        _mtime: new Date(t0).toISOString(),
+        state: { timeOffset: 1000, video_id: "v" },
+    };
+    s.observe("u-sweep", "tt1", savedItem, t0);
     assert.equal(s.viewing("u-sweep", "tt1", null, t0), null); // first sight is no save, but is held
-    s.observe("u-other", "tt2", item, t0 + DAY + 11 * 60 * 1000); // later pass sweeps the old record
+    s.observe("u-other", "tt2", savedItem, t0 + DAY + 11 * 60 * 1000); // later pass sweeps the old record
     s.observe(
         "u-sweep",
         "tt1",
         {
-            ...item,
+            ...savedItem,
             _mtime: new Date(t0 + 1000).toISOString(),
             state: { timeOffset: 5000, video_id: "v" },
         },
@@ -635,7 +638,7 @@ test("the stream goes to the Nuvio profile when the same person's Stremio opened
         proxyStreamSession: { findMany: async ({ where }) => (where.isActive ? [row] : []) },
         proxyUserIpAffinity: {
             findMany: async () => [{ clientIp: "192.0.2.10", userId: "st" }],
-            upsert: async () => {},
+            upsert: async () => undefined,
         },
         watchSession: { findMany: async () => [] },
     };

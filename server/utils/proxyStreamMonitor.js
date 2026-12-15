@@ -1084,7 +1084,7 @@ async function notifyUnknownDeviceStart(
         return;
     }
     const { nameFromSameFile } = require("./proxyNowPlaying");
-    await nameFromSameFile(prisma, accountId, [row]).catch(() => {});
+    await nameFromSameFile(prisma, accountId, [row]).catch(() => undefined);
     const shownName = readableStreamTitle(proxyDisplayTitle(row) || displayName);
     const itemId = row.metadataItemId || null;
     if (

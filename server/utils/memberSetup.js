@@ -206,7 +206,9 @@ async function tellAdmin(prisma, accountId, user, cause, body, now) {
                 await queueDigestEntry(prisma, accountId, "connection", `${title} — ${body}`);
                 return true;
             }
-        } catch {}
+        } catch {
+            // Notification delivery must not interrupt the underlying operation.
+        }
         try {
             const { isPushEnabled, sendPushToAccount } = require("./pushNotifications");
             if (isPushEnabled()) {
@@ -217,7 +219,9 @@ async function tellAdmin(prisma, accountId, user, cause, body, now) {
                     url: "/users",
                 });
             }
-        } catch {}
+        } catch {
+            // Notification delivery must not interrupt the underlying operation.
+        }
         return true;
     } catch (e) {
         console.warn("[MemberSetup] admin alert failed:", e?.message);

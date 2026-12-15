@@ -44,7 +44,7 @@ function nextRenewal(expiresAt, cycle, now = new Date()) {
         throw new Error("cycle must be monthly or yearly");
     }
     const start = new Date(expiresAt);
-    if (isNaN(start.getTime())) {
+    if (Number.isNaN(start.getTime())) {
         throw new Error("expiresAt must be a valid date");
     }
     if (start.getTime() > now.getTime()) {

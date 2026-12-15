@@ -75,7 +75,7 @@ function vaultFieldProblem(body = {}) {
             typeof expiresAt === "string" || typeof expiresAt === "number"
                 ? new Date(expiresAt).getTime()
                 : Number.NaN;
-        if (isNaN(t)) {
+        if (Number.isNaN(t)) {
             return "expiresAt must be a valid date";
         }
         const year = new Date(t).getUTCFullYear();

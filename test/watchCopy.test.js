@@ -999,7 +999,7 @@ test("Jellyfin undo: what the server refuses is counted and kept for another try
     });
     refuse = false;
     const again = await ADAPTERS.jellyfin.undo(
-        { ...provider, setPosition: async () => {} },
+        { ...provider, setPosition: async () => undefined },
         { ...record, ...out.remaining }
     );
     assert.equal(again.failed, 0);

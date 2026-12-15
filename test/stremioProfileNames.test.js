@@ -131,11 +131,11 @@ function world({
         findMany: async ({ where, distinct, orderBy, cursor, skip, take } = {}) => {
             let out = rows.filter((r) => matches(r, where));
             for (const o of [].concat(orderBy || []).reverse()) {
-                const [k, dir] = Object.entries(o)[0];
+                const [k, direction] = Object.entries(o)[0];
                 out = [...out].sort(
                     (a, b) =>
                         (val(a[k]) < val(b[k]) ? -1 : val(a[k]) > val(b[k]) ? 1 : 0) *
-                        (dir === "desc" ? -1 : 1)
+                        (direction === "desc" ? -1 : 1)
                 );
             }
             if (distinct?.includes("userId")) {

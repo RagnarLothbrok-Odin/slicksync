@@ -118,7 +118,7 @@ test('a change asked for through a route during shutdown gets a plain "restartin
             answer.body = body;
             return res;
         },
-        once: () => {},
+        once: () => undefined,
         set: (name, value) => {
             answer.header = [name, value];
         },

@@ -279,7 +279,7 @@ test("the big reads come in pages and still return every row once, in order, up 
 test("the feed still pairs History rows with their sessions and expands other days, as before", async () => {
     const now = Date.now();
     const watched = new Date(now - 10 * DAY);
-    const sess = (id, userId, itemId, startMs, updatedMs, dur, extra = {}) => ({
+    const sess = (id, userId, itemId, startMs, updatedMs, dur, options = {}) => ({
         accountId: "acc",
         durationSeconds: dur,
         endTime: new Date(updatedMs),
@@ -295,7 +295,7 @@ test("the feed still pairs History rows with their sessions and expands other da
         updatedAt: new Date(updatedMs),
         userId,
         videoId: null,
-        ...extra,
+        ...options,
     });
     const tables = {
         movieWatchHistory: [
@@ -831,7 +831,7 @@ test("Year in Review still buckets each moment by the household month", async ()
             activity("3", "p1", "tt1", "2026-02-01T08:00:00Z", 1000),
             activity("4", "p1", "tt1", "2026-02-01T08:14:00Z", 5000),
             activity("5", "p1", "tt1", "2026-01-01T07:59:00Z", 7), // December 31, 2025 locally: not this year
-        ].map((r) => ({ ...r, accountId: "acc-yir" })),
+        ].map((row) => ({ ...row, accountId: "acc-yir" })),
     };
     const r = await buildYearInReview(fakeDb(tables), "acc-yir", 2026, []);
     assert.equal(r.byMonth[0], 110);

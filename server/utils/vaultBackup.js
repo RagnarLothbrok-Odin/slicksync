@@ -125,7 +125,9 @@ function writeAtomic(target, body) {
     } catch (err) {
         try {
             fs.unlinkSync(tmp);
-        } catch {}
+        } catch {
+            // Cleanup is best effort.
+        }
         throw err;
     }
 }

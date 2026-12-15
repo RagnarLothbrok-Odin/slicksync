@@ -224,14 +224,17 @@ async function pausedOnJellyfin(
         return null;
     }
     const { hasReachedEnd } = require("./sessionTracker");
-    const hits = rows.filter((s) => {
-        if (!(s.lastPosition > 0) || hasReachedEnd(s.lastPosition, s.totalDuration)) {
+    const hits = rows.filter((section) => {
+        if (
+            !(section.lastPosition > 0) ||
+            hasReachedEnd(section.lastPosition, section.totalDuration)
+        ) {
             return false;
         }
-        const item = { id: s.itemId, name: s.itemName, type: s.itemType };
+        const item = { id: section.itemId, name: section.itemName, type: section.itemType };
         return nameUnknown ? !takenElsewhere(item) : pairMatches(described, item);
     });
-    if (new Set(hits.map((s) => s.userId)).size !== 1) {
+    if (new Set(hits.map((section) => section.userId)).size !== 1) {
         return null;
     }
     if (nameUnknown && hits.length !== 1) {
@@ -467,12 +470,13 @@ async function mergeProxyNowPlaying(
     // back into ipAffinityByIp, so a guess can never reinforce itself into a
     // permanent wrong answer.
     function disambiguateMatch(
-        candidates,
+        initialCandidates,
         proxyRow,
         clientIp,
         confidentIfUnique,
         streamStart = null
     ) {
+        let candidates = initialCandidates;
         if (candidates.length <= 1) {
             return { confident: confidentIfUnique, user: candidates[0] || null };
         }

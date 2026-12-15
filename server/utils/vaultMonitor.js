@@ -252,7 +252,7 @@ async function raiseCheckFailed({ prisma, accountId, cfg, entry, result }) {
 // (could not run at all).
 async function checkEntryNow({ prisma, decrypt, accountId, cfg, entry, testType }) {
     const mockReq = { appAccountId: accountId };
-    const account = { id: accountId };
+
     let outcome = "error";
     let expiry = null;
     try {
@@ -301,10 +301,14 @@ async function checkEntryNow({ prisma, decrypt, accountId, cfg, entry, testType 
                         let recoveredPlain = null;
                         try {
                             interimPlain = decrypt(primaryEntry.encryptedSecret, mockReq);
-                        } catch {}
+                        } catch {
+                            // An unavailable key must not prevent checking other entries.
+                        }
                         try {
                             recoveredPlain = decrypt(entry.encryptedSecret, mockReq);
-                        } catch {}
+                        } catch {
+                            // An unavailable key must not prevent checking other entries.
+                        }
                         await prisma.$transaction([
                             prisma.vaultEntry.update({
                                 data: {
@@ -376,7 +380,9 @@ async function checkEntryNow({ prisma, decrypt, accountId, cfg, entry, testType 
                                 title: `"${primaryEntry.name}" recovered - promoted back to primary`,
                                 type: "vault",
                             });
-                        } catch {}
+                        } catch {
+                            // Notification delivery must not interrupt the underlying operation.
+                        }
                     }
                 }
             } catch (e) {
@@ -594,7 +600,7 @@ async function recheckVaultEntry({ prisma, decrypt, accountId, chain }) {
     }
     return outcome === "transient" || outcome === "error" ? "transient" : "gone";
 }
-async function runVaultChecks({ prisma, decrypt, getAccountId }) {
+async function runVaultChecks({ prisma, decrypt }) {
     try {
         const accounts = await prisma.appAccount.findMany({ select: { id: true, sync: true } });
 
@@ -618,8 +624,6 @@ async function runVaultChecks({ prisma, decrypt, getAccountId }) {
             });
 
             for (const entry of entries) {
-                const mockReq = { appAccountId: account.id };
-
                 // A note is text to keep: nothing to check, nothing to expire.
                 if (entry.category === "note") {
                     continue;

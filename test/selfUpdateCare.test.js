@@ -24,7 +24,7 @@ function fakePrisma(sync = {}) {
 
 const quiet = () => {
     const l = console.log;
-    console.log = () => {};
+    console.log = () => undefined;
     return () => {
         console.log = l;
     };
@@ -35,7 +35,7 @@ const capOk = async () => ({ canSelfUpdate: true });
 function tmp() {
     return fs.mkdtempSync(path.join(os.tmpdir(), "selfupdate-"));
 }
-const noPrune = () => {};
+const noPrune = () => undefined;
 
 // ---- skip after rollback ----------------------------------------------------
 
@@ -102,7 +102,7 @@ test("a rollback after the new version had already booted is still noticed", asy
     );
     const v1 = await su.handleUpdateVerdict(prisma, "default", {
         dataDir,
-        notify: () => {},
+        notify: () => undefined,
         nowVersion: "1.114.0",
         schedulePrune: noPrune,
     });
@@ -112,7 +112,7 @@ test("a rollback after the new version had already booted is still noticed", asy
     // The watchdog then brings 1.113.0 back: no marker, but the proof file is there.
     const v2 = await su.handleUpdateVerdict(prisma, "default", {
         dataDir,
-        notify: () => {},
+        notify: () => undefined,
         nowVersion: "1.113.0",
         schedulePrune: noPrune,
     });
@@ -134,7 +134,7 @@ test("a manual rollback skips the release it left", async () => {
     );
     const v = await su.handleUpdateVerdict(prisma, "default", {
         dataDir,
-        notify: () => {},
+        notify: () => undefined,
         nowVersion: "1.113.0",
         schedulePrune: noPrune,
     });
@@ -437,6 +437,7 @@ test("with no time zone set the server clock decides, as before", async () => {
             (await su.autoUpdateTick(prisma, deps(new Date(2026, 11, 7, 4, 30)))).action,
             "started"
         );
+        assert.equal(started, 1);
         assert.equal(su.autoUpdateView({}).autoUpdateTimezone, null);
         assert.equal(
             su.autoUpdateView({ accountTimezone: "Asia/Tokyo" }).autoUpdateTimezone,
@@ -605,7 +606,7 @@ test("without Docker the build name decides, then the version", async () => {
     );
     let v = await su.handleUpdateVerdict(prisma, "default", {
         dataDir,
-        notify: () => {},
+        notify: () => undefined,
         nowBuild: "beta-v1.113.0-9",
         nowVersion: "1.113.0",
         ownImageId: idsNow(null),
@@ -647,7 +648,7 @@ test("a manual rollback reads the image it went back to", async () => {
     fs.writeFileSync(path.join(dataDir, "pending-update-check.json"), JSON.stringify(marker));
     let v = await su.handleUpdateVerdict(prisma, "default", {
         dataDir,
-        notify: () => {},
+        notify: () => undefined,
         nowBuild: "beta-v1.113.0-8",
         nowVersion: "1.113.0",
         ownImageId: idsNow("sha256:old"),
@@ -660,7 +661,7 @@ test("a manual rollback reads the image it went back to", async () => {
     fs.writeFileSync(path.join(dataDir, "pending-update-check.json"), JSON.stringify(marker));
     v = await su.handleUpdateVerdict(prisma, "default", {
         dataDir,
-        notify: () => {},
+        notify: () => undefined,
         nowBuild: "beta-v1.113.0-9",
         nowVersion: "1.113.0",
         ownImageId: idsNow("sha256:new"),
@@ -687,7 +688,7 @@ test("a rollback after boot is noticed by image when the versions match", async 
     // Still the new image: keep proving, no verdict.
     let v = await su.handleUpdateVerdict(prisma, "default", {
         dataDir,
-        notify: () => {},
+        notify: () => undefined,
         nowVersion: "1.113.0",
         ownImageId: idsNow("sha256:new"),
         schedulePrune: () => {
@@ -699,7 +700,7 @@ test("a rollback after boot is noticed by image when the versions match", async 
     // Back on the old image: rolled back.
     v = await su.handleUpdateVerdict(prisma, "default", {
         dataDir,
-        notify: () => {},
+        notify: () => undefined,
         nowVersion: "1.113.0",
         ownImageId: idsNow("sha256:old"),
         schedulePrune: noPrune,

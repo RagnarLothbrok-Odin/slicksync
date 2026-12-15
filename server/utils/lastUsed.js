@@ -64,7 +64,7 @@ async function backfillLastUsed(prisma) {
         }
         await prisma.appAccount
             .update({ data: { lastActiveDay: day }, where: { id: r.id } })
-            .catch(() => {});
+            .catch(() => undefined);
         filled++;
     }
     return filled;

@@ -22,7 +22,7 @@ jellyfinConnect.signInFromBody = async () => ({
     login: { serverId: "srv-1", userId: "jf-user-1", userName: "person" },
     probe: { serverUrl: "https://media.example.com" },
 });
-jellyfinConnect.rememberSignIn = async () => {};
+jellyfinConnect.rememberSignIn = async () => undefined;
 jellyfinConnect.jellyfinFields = () => ({ providerType: "jellyfin" });
 
 const publicAuth = require("../server/routes/publicAuth");

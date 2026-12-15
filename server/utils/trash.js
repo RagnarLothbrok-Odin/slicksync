@@ -145,7 +145,9 @@ async function listTrash(prisma, accountId) {
             let at = null;
             try {
                 at = JSON.parse(r.payload)?.user?.expiresAt || null;
-            } catch {}
+            } catch {
+                // Ignore malformed optional data.
+            }
             if (at && new Date(at).getTime() <= Date.now()) {
                 ended.set(r.id, new Date(at).toISOString());
             }
@@ -273,7 +275,9 @@ async function purgePeopleIn(prisma, items) {
             let entryId = null;
             try {
                 entryId = JSON.parse(item.payload)?.entry?.id || null;
-            } catch {}
+            } catch {
+                // Ignore malformed optional data.
+            }
             const back = entryId
                 ? await prisma.vaultEntry
                       .findUnique({ select: { id: true }, where: { id: entryId } })
@@ -703,7 +707,9 @@ async function restoreExtendedKind(prisma, accountIdValue, item, payload, option
             for (const gid of groupIds || []) {
                 try {
                     if (await members.moveIntoGroup(prisma, accountIdValue, user.id, gid)) {
-                        await putBackAt(prisma, gid, user.id, groupSpots?.[gid]).catch(() => {});
+                        await putBackAt(prisma, gid, user.id, groupSpots?.[gid]).catch(
+                            () => undefined
+                        );
                         break;
                     }
                 } catch {
@@ -908,7 +914,7 @@ async function restoreExtendedKind(prisma, accountIdValue, item, payload, option
                     },
                     where: { accountId: item.accountId, id: h.id },
                 })
-                .catch(() => {});
+                .catch(() => undefined);
         }
         const data = before
             ? {
@@ -923,7 +929,7 @@ async function restoreExtendedKind(prisma, accountIdValue, item, payload, option
                 update: data,
                 where: { accountId: item.accountId },
             })
-            .catch(() => {});
+            .catch(() => undefined);
         try {
             require("./liveEvents").emitLive(item.accountId, "notification");
         } catch {

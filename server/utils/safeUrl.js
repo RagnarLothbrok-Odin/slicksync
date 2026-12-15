@@ -196,11 +196,9 @@ function untilAborted(work, signal) {
  */
 function vettedLookup(allowPrivate) {
     const refused = allowPrivate ? isLinkLocalIp : isPrivateIp;
-    return (host, opts, cb) => {
-        if (typeof opts === "function") {
-            cb = opts;
-            opts = {};
-        }
+    return (host, options, callback) => {
+        const cb = typeof options === "function" ? options : callback;
+        const opts = typeof options === "function" ? {} : options;
         dns.lookup(host, { all: true })
             .then((addresses) => {
                 if (!addresses.length) {
@@ -323,7 +321,7 @@ function pinnedRequest(urlString, options, allowPrivate) {
                     unpack(),
                     inflateCap(MAX_UNPACKED_BYTES),
                     new PassThrough(),
-                    () => {}
+                    () => undefined
                 );
                 responseHeaders.delete("content-encoding");
                 responseHeaders.delete("content-length");

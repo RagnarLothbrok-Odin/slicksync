@@ -214,7 +214,7 @@ async function saveLibrary(cachePath, want) {
         await fs.promises.writeFile(tmp, want.json, "utf8");
         // Replaced or cleared while it was being written: this one is already old.
         if (unsaved.get(cachePath) !== want) {
-            await fs.promises.unlink(tmp).catch(() => {});
+            await fs.promises.unlink(tmp).catch(() => undefined);
             return;
         }
         await fs.promises.rename(tmp, cachePath);
@@ -222,7 +222,7 @@ async function saveLibrary(cachePath, want) {
         if (lastWritten.get(cachePath) === want.hash) {
             lastWritten.delete(cachePath);
         }
-        fs.promises.unlink(tmp).catch(() => {});
+        fs.promises.unlink(tmp).catch(() => undefined);
         console.warn(`Failed to write cache for ${want.who}:`, error.message);
     }
 }
@@ -237,7 +237,7 @@ async function writeOut(cachePath) {
         if (want) {
             await saveLibrary(cachePath, want);
         } else {
-            await fs.promises.unlink(cachePath).catch(() => {});
+            await fs.promises.unlink(cachePath).catch(() => undefined);
         }
         // Nothing newer was asked for meanwhile: the disk has caught up. No
         // await between this check and the delete, or a write could slip in

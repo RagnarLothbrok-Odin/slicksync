@@ -644,7 +644,7 @@ test("switched off but refused by AIOStreams: the healer takes the rows away lat
 test("a deleted owner whose AIOStreams hangs: the deletion waits a few seconds at most", async () => {
     const sync = { aioAiometadataOwn: { prof_kid: true } };
     const { prisma } = fakePrisma({ sync });
-    global.fetch = () => new Promise(() => {});
+    global.fetch = () => new Promise(() => undefined);
     const started = Date.now();
     await rows.forgetOwnRows(prisma, decrypt, "u1");
     assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
@@ -674,7 +674,8 @@ function expiringPrisma(sync) {
 test("an expired owner: their household loses its rows before the person is deleted", async () => {
     const { deleteExpiredUsers } = require("../server/utils/userExpiration");
     const { prisma, state, deleted } = expiringPrisma({ aioAiometadataOwn: { prof_kid: true } });
-    const w = (state.world = fakeWorld(baseConfig(), { version: "3.9.0" }));
+    const w = fakeWorld(baseConfig(), { version: "3.9.0" });
+    state.world = w;
     await rows.healOwnRows(prisma, decrypt);
     assert.ok(variantOf(w.config));
     await deleteExpiredUsers(prisma, decrypt, null, null);

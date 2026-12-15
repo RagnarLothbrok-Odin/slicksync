@@ -15,7 +15,7 @@ async function readBounded(response, { maxBytes, timeoutMs } = {}) {
     }
     const declared = Number(response.headers?.get?.("content-length"));
     if (maxBytes && declared > maxBytes) {
-        reader.cancel().catch(() => {});
+        reader.cancel().catch(() => undefined);
         throw tooBig();
     }
     let timer;
@@ -49,7 +49,7 @@ async function readBounded(response, { maxBytes, timeoutMs } = {}) {
             chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
         }
     } catch (e) {
-        reader.cancel().catch(() => {});
+        reader.cancel().catch(() => undefined);
         throw e;
     } finally {
         clearTimeout(timer);

@@ -52,41 +52,43 @@ const makePublicLibraryRouter = require("../server/routes/publicLibrary");
 const SECRET = "portal-member-features-secret";
 const realFetch = global.fetch;
 
-function match(row, where = {}) {
+function match(itemRow, where = {}) {
     return Object.entries(where).every(([key, want]) => {
         if (key === "OR") {
-            return want.some((w) => match(row, w));
+            return want.some((w) => match(itemRow, w));
         }
         if (want && typeof want === "object" && !(want instanceof Date)) {
             if ("in" in want) {
-                return want.in.includes(row[key]);
+                return want.in.includes(itemRow[key]);
             }
             if ("not" in want) {
-                return row[key] !== want.not;
+                return itemRow[key] !== want.not;
             }
             if ("gte" in want) {
-                return row[key] >= want.gte;
+                return itemRow[key] >= want.gte;
             }
             if ("contains" in want) {
-                return String(row[key] ?? "").includes(want.contains);
+                return String(itemRow[key] ?? "").includes(want.contains);
             }
         }
-        return row[key] === want;
+        return itemRow[key] === want;
     });
 }
-const pick = (row, select) =>
+const pick = (itemRow, select) =>
     select
         ? Object.fromEntries(
               Object.keys(select)
                   .filter((k) => select[k])
-                  .map((k) => [k, row[k]])
+                  .map((k) => [k, itemRow[k]])
           )
-        : { ...row };
+        : { ...itemRow };
 function table(rows) {
     return {
         deleteMany: async ({ where }) => {
             const hit = rows.filter((x) => match(x, where));
-            hit.forEach((r) => rows.splice(rows.indexOf(r), 1));
+            hit.forEach((r) => {
+                rows.splice(rows.indexOf(r), 1);
+            });
             return { count: hit.length };
         },
         findFirst: async ({ where, select } = {}) => {
@@ -100,14 +102,16 @@ function table(rows) {
             return r ? pick(r, select) : null;
         },
         rows,
-        update: async ({ where, data, select }) => {
+        update: async ({ where, data: changes, select }) => {
             const r = rows.find((x) => match(x, where));
-            Object.assign(r, data);
+            Object.assign(r, changes);
             return pick(r, select);
         },
-        updateMany: async ({ where, data }) => {
+        updateMany: async ({ where, data: changes }) => {
             const hit = rows.filter((x) => match(x, where));
-            hit.forEach((r) => Object.assign(r, data));
+            hit.forEach((r) => {
+                Object.assign(r, changes);
+            });
             return { count: hit.length };
         },
     };
@@ -370,7 +374,7 @@ test.before(async () => {
             getCachedLibrary: () => [],
             JWT_SECRET: SECRET,
             prisma: data,
-            setCachedLibrary: () => {},
+            setCachedLibrary: () => undefined,
         })
     );
     await new Promise((resolve) => {
@@ -397,7 +401,9 @@ async function call(method, route, { key, body, query } = {}) {
     let json = null;
     try {
         json = await res.json();
-    } catch {}
+    } catch {
+        // Some error responses have no JSON body.
+    }
     return { body: json, status: res.status };
 }
 
@@ -502,7 +508,9 @@ async function upload(key, userId, bytes, type = "image/png", name = "pic.png") 
     let json = null;
     try {
         json = await res.json();
-    } catch {}
+    } catch {
+        // Some error responses have no JSON body.
+    }
     return { body: json, status: res.status };
 }
 

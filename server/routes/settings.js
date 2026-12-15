@@ -2571,7 +2571,7 @@ module.exports = ({
                 if (INSTANCE_TYPE !== "public") {
                     require("../utils/backup")
                         .refreshBackupZone(prisma)
-                        .catch(() => {});
+                        .catch(() => undefined);
                 }
                 scheduleSyncs(
                     nextMinutes,
@@ -2775,7 +2775,7 @@ module.exports = ({
             if (INSTANCE_TYPE !== "public") {
                 require("../utils/backup")
                     .refreshBackupZone(prisma)
-                    .catch(() => {});
+                    .catch(() => undefined);
             }
             // Reschedule heap with new config (scheduler will re-seed on next scheduleSyncs call)
             const { reloadGroupAddons } = require("../routes/users");
@@ -3453,10 +3453,10 @@ module.exports = ({
             if (!vaultAccess.takeRevealSlot(accountId)) {
                 return res.status(429).json({ message: vaultAccess.LIMIT_MESSAGE });
             }
-            const decrypt = require("../utils/encryption").decrypt;
+            const decryptValue = require("../utils/encryption").decrypt;
             let secret;
             try {
-                secret = decrypt(entry.encryptedSecret, req);
+                secret = decryptValue(entry.encryptedSecret, req);
             } catch {
                 return res.status(500).json({ message: "Failed to decrypt secret" });
             }

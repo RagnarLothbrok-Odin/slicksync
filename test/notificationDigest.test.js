@@ -7,7 +7,7 @@ const pushPath = require.resolve(path.join("..", "server", "utils", "pushNotific
 const pushes = [];
 require.cache[pushPath] = {
     exports: {
-        notifyPushForType: async () => {},
+        notifyPushForType: async () => undefined,
         sendPushToAccount: async (_p, accountId, payload) => {
             pushes.push({ accountId, payload });
             return { sent: 1 };

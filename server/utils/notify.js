@@ -48,8 +48,12 @@ async function postDiscord(webhookUrl, content, options = {}) {
         );
         try {
             await res.body?.cancel();
-        } catch {}
-    } catch {}
+        } catch {
+            // Cleanup is best effort.
+        }
+    } catch {
+        // Cleanup is best effort.
+    }
 }
 
 // In-memory cache for fetchMetadata results, keyed by itemId+itemType+videoId.

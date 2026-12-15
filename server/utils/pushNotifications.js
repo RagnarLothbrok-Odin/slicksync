@@ -183,7 +183,9 @@ async function deliverToSubscriptions(prisma, table, subs, payload, log) {
             try {
                 await prisma[table].delete({ where: { id: sub.id } });
                 result.removed = true;
-            } catch {}
+            } catch {
+                // Cleanup is best effort.
+            }
             result.reason = GONE_REASON;
             continue;
         }
@@ -205,7 +207,9 @@ async function deliverToSubscriptions(prisma, table, subs, payload, log) {
                 try {
                     await prisma[table].delete({ where: { id: sub.id } });
                     result.removed = true;
-                } catch {}
+                } catch {
+                    // Cleanup is best effort.
+                }
                 result.reason = GONE_REASON;
             } else {
                 // Anything else (e.g. the BadJwtToken failure that motivated this

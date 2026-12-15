@@ -2991,9 +2991,9 @@ module.exports = ({
                     for (const groupData of groups) {
                         const {
                             id: _exportGroupId,
-                            addons,
+                            addons: accountAddons,
                             userIds: _legacyUserIds,
-                            users,
+                            users: accountUsers,
                             ...groupFields
                         } = groupData;
                         const group = await prisma.group.create({
@@ -3005,8 +3005,8 @@ module.exports = ({
                         });
                         const groupWithAddons = {
                             ...group,
-                            addons: Array.isArray(addons) ? addons : [],
-                            users: Array.isArray(users) ? users : [], // Expect usernames only
+                            addons: Array.isArray(accountAddons) ? accountAddons : [],
+                            users: Array.isArray(accountUsers) ? accountUsers : [], // Expect usernames only
                         };
                         console.log(
                             `🔍 Storing group "${groupWithAddons.name}" with addons:`,
@@ -3457,7 +3457,9 @@ module.exports = ({
                                     if (byName?.id) {
                                         resolvedId = byName.id;
                                     }
-                                } catch {}
+                                } catch {
+                                    // This additional duplicate check is best effort.
+                                }
                                 // As a last resort, if val corresponds to an addon id in DB, accept it
                                 if (!resolvedId) {
                                     try {
@@ -3468,7 +3470,9 @@ module.exports = ({
                                         if (byId?.id) {
                                             resolvedId = byId.id;
                                         }
-                                    } catch {}
+                                    } catch {
+                                        // This additional duplicate check is best effort.
+                                    }
                                 }
                             }
                             if (resolvedId) {

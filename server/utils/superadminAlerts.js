@@ -153,13 +153,15 @@ async function deliver(prisma, alert, settings, deps) {
             }
         ).catch(() => "failed");
         if (result === "gone") {
-            await prisma.superadminPushSubscription.delete({ where: { id: s.id } }).catch(() => {});
+            await prisma.superadminPushSubscription
+                .delete({ where: { id: s.id } })
+                .catch(() => undefined);
         }
     }
     const webhook = (process.env.SUPERADMIN_NOTIFY_WEBHOOK_URL || "").trim();
     if (settings.discord && webhook) {
         const postDiscord = deps.postDiscord || require("./notify").postDiscord;
-        await postDiscord(webhook, `⚠️ SlickSync alert - ${text}.`).catch(() => {});
+        await postDiscord(webhook, `⚠️ SlickSync alert - ${text}.`).catch(() => undefined);
     }
 }
 
@@ -177,7 +179,7 @@ async function raiseAlert(
     const alert = await prisma.superadminAlert.create({
         data: { address, count, createdAt: now, day: dayKey(now), shortId, type },
     });
-    await deliver(prisma, alert, settings, deps).catch(() => {});
+    await deliver(prisma, alert, settings, deps).catch(() => undefined);
     return alert;
 }
 
@@ -336,8 +338,10 @@ async function pruneOld(prisma, now = new Date()) {
     const before = new Date(now.getTime() - KEEP_MS);
     await prisma.superadminAlert
         .deleteMany({ where: { createdAt: { lt: before } } })
-        .catch(() => {});
-    await prisma.superadminSignin.deleteMany({ where: { lastAt: { lt: before } } }).catch(() => {});
+        .catch(() => undefined);
+    await prisma.superadminSignin
+        .deleteMany({ where: { lastAt: { lt: before } } })
+        .catch(() => undefined);
 }
 
 async function runAlertChecks(prisma, deps = {}, now = new Date()) {

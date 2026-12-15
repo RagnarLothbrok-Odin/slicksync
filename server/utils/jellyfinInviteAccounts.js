@@ -32,8 +32,8 @@ const queues = new Map(); // key -> tail of the queue
 function inQueue(key, task) {
     const run = (queues.get(key) || Promise.resolve()).then(task);
     const tail = run.then(
-        () => {},
-        () => {}
+        () => undefined,
+        () => undefined
     );
     queues.set(key, tail);
     tail.then(() => {
@@ -268,13 +268,17 @@ async function createLocked(prisma, decrypt, invitation, name, pw) {
                 await serverCollections.call(session, `/Users/${jellyfinUserId}`, {
                     method: "DELETE",
                 });
-            } catch {}
+            } catch {
+                // Continue cleanup even if the remote account is unavailable.
+            }
         }
         try {
             await patchMap(prisma, invitation.accountId, "jellyfinInviteAccounts", {
                 [holdKey]: null,
             });
-        } catch {}
+        } catch {
+            // Continue cleanup even if the remote account is unavailable.
+        }
         throw e;
     }
 }

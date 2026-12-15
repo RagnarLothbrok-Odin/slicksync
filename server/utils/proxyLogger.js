@@ -121,7 +121,9 @@ async function pruneRotatedLogs() {
             .filter((name) => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length)))
             .sort((a, b) => Number(b.slice(prefix.length)) - Number(a.slice(prefix.length)));
         for (const name of rotated.slice(KEEP_ROTATED)) {
-            await fs.promises.unlink(path.join(path.dirname(PROXY_LOG_FILE), name)).catch(() => {});
+            await fs.promises
+                .unlink(path.join(path.dirname(PROXY_LOG_FILE), name))
+                .catch(() => undefined);
         }
     } catch {
         // Best effort

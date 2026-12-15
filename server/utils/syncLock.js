@@ -22,7 +22,7 @@ let idleWaiters = [];
 // process is about to go, so the caller is in the same place as if it had
 // already gone. Answering with a failure instead would raise "sync failed"
 // alerts for every person a restart happened to interrupt.
-const NEVER = new Promise(() => {});
+const NEVER = new Promise(() => undefined);
 
 function settleIdle() {
     if (running !== 0) {
@@ -45,7 +45,7 @@ function withPersonSync(key, fn) {
     }
     const before = queues.get(key) || Promise.resolve();
     const run = before
-        .catch(() => {})
+        .catch(() => undefined)
         .then(async () => {
             // Was waiting its turn when the stop signal came: same answer.
             if (isShuttingDown()) {
@@ -59,7 +59,7 @@ function withPersonSync(key, fn) {
                 settleIdle();
             }
         });
-    const tail = run.catch(() => {});
+    const tail = run.catch(() => undefined);
     queues.set(key, tail);
     tail.then(() => {
         if (queues.get(key) === tail) {
@@ -128,7 +128,7 @@ function personLock(keyOf, maxMs = 90_000) {
                     res.once("close", done);
                     next();
                 })
-        ).catch(() => {});
+        ).catch(() => undefined);
     };
 }
 

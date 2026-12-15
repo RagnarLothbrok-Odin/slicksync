@@ -15,7 +15,6 @@ const BACKUP_DIR = path.join(process.cwd(), "data", "backup");
 const BACKUP_CFG = path.join(BACKUP_DIR, "schedule.json");
 let backupTimer = null;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 // setTimeout holds at most 2^31-1 ms (about 24.8 days) and fires at once for
 // anything longer, which made "Every month" back up in a tight loop. Long waits
 // are slept in pieces of this size instead, like syncScheduler.js.
@@ -139,7 +138,9 @@ function writeBackupFrequencyDays(days) {
     ensureBackupDir();
     try {
         fs.writeFileSync(BACKUP_CFG, JSON.stringify({ ...readBackupCfg(), days }), "utf8");
-    } catch {}
+    } catch {
+        // A missing status file must not invalidate the backup operation.
+    }
 }
 
 function readBackupCfg() {
@@ -165,7 +166,9 @@ function writeLastScheduledRun(at) {
             JSON.stringify({ ...readBackupCfg(), lastRunAt: new Date(at).toISOString() }),
             "utf8"
         );
-    } catch {}
+    } catch {
+        // A missing status file must not invalidate the backup operation.
+    }
 }
 
 /**
@@ -494,7 +497,7 @@ function scheduleBackups(days, prisma, opts = {}) {
     // Private instances only: public backups stay on the server clock. A zone
     // found now re-aims the timer below (refreshBackupZone calls back in).
     if (opts.INSTANCE_TYPE !== "public") {
-        refreshBackupZone(prisma).catch(() => {});
+        refreshBackupZone(prisma).catch(() => undefined);
     }
 
     const scheduleNext = () => {

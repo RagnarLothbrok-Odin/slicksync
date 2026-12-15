@@ -46,7 +46,7 @@ function schemaWillChange() {
         if (err.status === 2) {
             return true;
         }
-        throw new Error(`could not compare the schema (exit ${err.status})`);
+        throw new Error(`could not compare the schema (exit ${err.status})`, { cause: err });
     }
 }
 
@@ -97,7 +97,9 @@ async function main() {
     for (const f of old) {
         try {
             fs.unlinkSync(path.join(dir, f));
-        } catch {}
+        } catch {
+            // Cleanup is best effort.
+        }
     }
 }
 

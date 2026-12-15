@@ -260,8 +260,8 @@ async function importFromSlickSync(url) {
                 "utf8"
             )
         );
-    } catch {
-        throw new Error("That URL did not return a SlickSync catalog");
+    } catch (cause) {
+        throw new Error("That URL did not return a SlickSync catalog", { cause });
     }
     if (!(body && Array.isArray(body.items))) {
         throw new Error("That URL did not return a SlickSync catalog");

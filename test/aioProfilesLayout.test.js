@@ -40,8 +40,8 @@ function migrateProfiles(config) {
     return config;
 }
 
-function fakeNightly(config, { max = 20 } = {}) {
-    config = migrateProfiles(clone(config));
+function fakeNightly(initialConfig, { max = 20 } = {}) {
+    let config = migrateProfiles(clone(initialConfig));
     const saved = [];
     const original = global.fetch;
     global.fetch = async (url, opts = {}) => {
@@ -256,16 +256,26 @@ const looked = {
 
 test("an AIOStreams that already moved to profiles before this update is not reported as changed", async () => {
     const config = migrateProfiles(household());
-    const db = lookStore(storedBefore(config));
-    await noteOutsideChanges(db, looked, config, { hash: storedBefore(config), users: ["Leo"] });
-    assert.equal(db.notes.length, 0, 'no "changed outside SlickSync" alert');
-    assert.equal(db.snapshots.length, 1, "no second copy of the same version in its history");
+    const profileStore = lookStore(storedBefore(config));
+    await noteOutsideChanges(profileStore, looked, config, {
+        hash: storedBefore(config),
+        users: ["Leo"],
+    });
+    assert.equal(profileStore.notes.length, 0, 'no "changed outside SlickSync" alert');
+    assert.equal(
+        profileStore.snapshots.length,
+        1,
+        "no second copy of the same version in its history"
+    );
     // A real change after that still shows.
     const changed = clone(config);
     changed.profiles[1].name = "Leon";
-    await noteOutsideChanges(db, looked, changed, { hash: storedBefore(config), users: ["Leo"] });
-    assert.equal(db.notes.length, 1);
-    assert.equal(db.snapshots.length, 2);
+    await noteOutsideChanges(profileStore, looked, changed, {
+        hash: storedBefore(config),
+        users: ["Leo"],
+    });
+    assert.equal(profileStore.notes.length, 1);
+    assert.equal(profileStore.snapshots.length, 2);
 });
 
 test("add: a new household user reaches a newer AIOStreams", async () => {

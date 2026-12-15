@@ -53,7 +53,8 @@ function snap(dir, stamp, bytes, passphrase) {
     );
     return name;
 }
-const run = (env, extra = {}) => bootRestore({ dbPath: env.db, log: () => {}, verify, ...extra });
+const run = (env, extra = {}) =>
+    bootRestore({ dbPath: env.db, log: () => undefined, verify, ...extra });
 
 test("a fine database is left alone", () => {
     const e = setup();

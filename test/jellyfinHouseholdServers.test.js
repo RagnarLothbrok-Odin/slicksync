@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const enc = require("../server/utils/encryption");
 enc.encrypt = (t) => `enc:${t}`;
 enc.decrypt = (t) => String(t).replace(/^enc:/, "");
-require("../server/utils/jellyfinConnect").rememberSignIn = async () => {};
+require("../server/utils/jellyfinConnect").rememberSignIn = async () => undefined;
 const jfAuth = require("../server/providers/jellyfinAuth");
 const servers = require("../server/utils/jellyfinHouseholdServers");
 
@@ -39,18 +39,21 @@ function fakeJellyfin() {
         if (path === "/Users/New" && method === "POST") {
             return users.get(add(opts.body.Name, { password: opts.body.Password }));
         }
-        if ((m = /^\/Users\/(\w+)$/.exec(path)) && method === "GET") {
+        m = /^\/Users\/(\w+)$/.exec(path);
+        if (m && method === "GET") {
             const u = users.get(m[1]);
             if (!u) {
                 throw Object.assign(new Error("nf"), { status: 404 });
             }
             return { ...u, Policy: { ...u.Policy } };
         }
-        if ((m = /^\/Users\/(\w+)\/Policy$/.exec(path))) {
+        m = /^\/Users\/(\w+)\/Policy$/.exec(path);
+        if (m) {
             users.get(m[1]).Policy = { ...opts.body };
             return null;
         }
-        if ((m = /^\/QuickConnect\/Authorize\?code=(\w+)&userId=(\w+)$/.exec(path))) {
+        m = /^\/QuickConnect\/Authorize\?code=(\w+)&userId=(\w+)$/.exec(path);
+        if (m) {
             if (m[1] !== "123456" && !pending.has(m[1])) {
                 throw Object.assign(new Error("nf"), { status: 404 });
             }

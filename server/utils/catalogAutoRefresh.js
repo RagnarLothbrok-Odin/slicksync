@@ -76,7 +76,9 @@ async function runCatalogAutoRefresh(prisma) {
                 try {
                     const cur = JSON.parse(list.itemsJson || "[]");
                     currentCount = Array.isArray(cur) ? cur.length : 0;
-                } catch {}
+                } catch {
+                    // Ignore malformed optional data.
+                }
                 if (!shouldApplyRefresh(currentCount, items.length)) {
                     console.warn(
                         `[CatalogAutoRefresh] Not applying refresh for list ${list.id} (${list.name}): ${items.length} items from the source vs ${currentCount} now`

@@ -2,7 +2,7 @@ const express = require("express");
 const { publicMessage } = require("../utils/publicError");
 const { isOutage, OUTAGE_ANSWER } = require("../utils/outage");
 const { recentlyWatchedGroups, latestProfileLabel } = require("../utils/memberHome");
-const { buildStremioLinks, buildNuvioAppUrl } = require("../utils/appLinks");
+
 const jwt = require("jsonwebtoken");
 const { StremioAPIClient: _StremioAPIClient } = require("stremio-api-client");
 const { validateStremioAuthKey } = require("../utils/stremio");
@@ -10,7 +10,6 @@ const {
     startNuvioTvLogin,
     pollNuvioTvLogin,
     exchangeNuvioTvLogin,
-    isTokenExpired,
 } = require("../providers/nuvioAuth");
 const { makeCreateProvider } = require("../providers");
 const { encrypt: _encrypt, decrypt: _decrypt } = require("../utils/encryption");
@@ -33,9 +32,9 @@ module.exports = ({
 }) => {
     const { findLatestEpisode } = require("../utils/libraryHelpers");
     // The other people in a person's groups (the caller left out)
-    async function getGroupMembers(prisma, accountId, userId) {
+    async function getGroupMembers(database, accountId, userId) {
         try {
-            const groups = await prisma.group.findMany({
+            const groups = await database.group.findMany({
                 select: { id: true, userIds: true },
                 where: { accountId },
             });
@@ -56,7 +55,7 @@ module.exports = ({
             if (ids.size === 0) {
                 return [];
             }
-            return await prisma.user.findMany({
+            return await database.user.findMany({
                 select: {
                     activityVisibility: true,
                     colorIndex: true,
@@ -700,8 +699,8 @@ module.exports = ({
         let who;
         try {
             who = await getStremioCaller(authKey, req, user.id);
-        } catch {
-            throw new Error("Invalid auth key");
+        } catch (cause) {
+            throw new Error("Invalid auth key", { cause });
         }
         if (!who || who.id !== user.id) {
             throw new Error("Invalid auth key");

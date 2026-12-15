@@ -968,7 +968,7 @@ module.exports = ({
             if (gone) {
                 require("../utils/groupLimits")
                     .reapplyMembers(prisma, getAccountId(req), gone)
-                    .catch(() => {});
+                    .catch(() => undefined);
             }
 
             // trashId: the page's Undo restores it from the Trash.
@@ -1874,7 +1874,9 @@ module.exports = ({
                 } else if (cfg && typeof cfg.useCustomNames === "boolean") {
                     useCustomFields = cfg.useCustomNames;
                 }
-            } catch {}
+            } catch {
+                // Ignore malformed optional data.
+            }
             const { syncUserAddons } = require("./users");
             const req = { appAccountId: accountId, body: {}, headers: {} };
             await syncUserAddons(

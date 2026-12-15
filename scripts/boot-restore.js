@@ -59,7 +59,9 @@ function verifyDbFile(file) {
     } finally {
         try {
             db?.close();
-        } catch {}
+        } catch {
+            // Cleanup is best effort.
+        }
     }
 }
 
@@ -185,12 +187,16 @@ function bootRestore({
         }
         try {
             fs.unlinkSync(candidate);
-        } catch {}
+        } catch {
+            // Cleanup is best effort.
+        }
     }
     if (!chosen) {
         try {
             fs.unlinkSync(candidate);
-        } catch {}
+        } catch {
+            // Cleanup is best effort.
+        }
         log("[boot-restore] No snapshot verified. Changing nothing.");
         return { action: "no-snapshot" };
     }
@@ -213,11 +219,15 @@ function bootRestore({
         for (const [from, to] of moved.reverse()) {
             try {
                 fs.renameSync(to, from);
-            } catch {}
+            } catch {
+                // Keep the original restore failure if rollback also fails.
+            }
         }
         try {
             fs.unlinkSync(candidate);
-        } catch {}
+        } catch {
+            // Cleanup is best effort.
+        }
         log(`[boot-restore] Could not swap the files (${e?.message || e}). Changing nothing.`);
         return { action: "no-snapshot", reason: "swap failed" };
     }
@@ -237,7 +247,9 @@ function bootRestore({
     };
     try {
         fs.writeFileSync(path.join(dataDir, "boot-restore.json"), JSON.stringify(marker));
-    } catch {}
+    } catch {
+        // A missing status file must not invalidate the backup operation.
+    }
     log(
         `[boot-restore] Restored ${chosen.name}. The damaged file is kept as ${path.basename(aside)}.`
     );

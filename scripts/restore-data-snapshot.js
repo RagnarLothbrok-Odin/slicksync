@@ -84,11 +84,11 @@ function restoreKey(dataDir, keys) {
         );
     }
     if (keys.length > 1) {
-        keys.slice(1).forEach((k, i) =>
+        keys.slice(1).forEach((k, i) => {
             fs.writeFileSync(path.join(dataDir, `server_secret.key.older-${i + 1}`), String(k), {
                 mode: 0o600,
-            })
-        );
+            });
+        });
         console.log(
             "The old install also read with older keys; they are next to it as server_secret.key.older-*, in case some entries were never re-encrypted."
         );

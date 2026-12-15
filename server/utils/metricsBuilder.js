@@ -3,8 +3,7 @@ const { checkpointSavedAt, RECENT_ACTIVITY_WINDOW_MS } = require("./playbackEvid
 // Consumes cached libraries (from activityMonitor + libraryCache) and only
 // falls back to Stremio API when cache is missing.
 
-const { StremioAPIClient } = require("stremio-api-client");
-const { getCachedLibrary, setCachedLibrary } = require("./libraryCache");
+const { getCachedLibrary } = require("./libraryCache");
 const { libraryItemFor, nuvioProfileFor, latestProfileLabels } = require("./profileLabels");
 const { fetchKitsuMetadata } = require("./kitsuUtils");
 const { enrichPostersFromCinemeta } = require("./libraryHelpers");

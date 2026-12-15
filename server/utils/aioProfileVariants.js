@@ -46,10 +46,10 @@ function slickTraxPreset(config, token) {
 }
 
 /** The profile's own link, on whatever address the configuration already uses. */
-function profileManifestUrl(presetUrl, token, profileId) {
+function profileManifestUrl(manifestUrl, token, profileId) {
     const needle = `/trax/${token}/aio/`;
-    const at = presetUrl.indexOf(needle);
-    return `${presetUrl.slice(0, at)}${needle}p/${encodeURIComponent(profileId)}/manifest.json`;
+    const at = manifestUrl.indexOf(needle);
+    return `${manifestUrl.slice(0, at)}${needle}p/${encodeURIComponent(profileId)}/manifest.json`;
 }
 
 /**
@@ -677,7 +677,7 @@ async function healOwnRows(prisma, decrypt) {
         });
         for (const id of ids) {
             if (!profiles.some((p) => p.id === id)) {
-                await saveOwnRowsChoice(prisma, acc.id, id, false).catch(() => {});
+                await saveOwnRowsChoice(prisma, acc.id, id, false).catch(() => undefined);
             }
         }
         for (const profile of profiles) {
@@ -758,7 +758,7 @@ async function forgetOwnRows(prisma, decrypt, ownerId) {
                     )
                 );
             }
-            await saveOwnRowsChoice(prisma, accountId, profile.id, false).catch(() => {});
+            await saveOwnRowsChoice(prisma, accountId, profile.id, false).catch(() => undefined);
         }
     } catch (e) {
         console.warn("[AioProfileVariants] own rows of a deleted person not cleared:", e?.message);

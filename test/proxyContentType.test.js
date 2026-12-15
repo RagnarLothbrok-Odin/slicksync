@@ -48,7 +48,8 @@ function get(url) {
 
 function quiet(t) {
     const saved = { error: console.error, log: console.log, warn: console.warn };
-    console.log = console.warn = console.error = () => {};
+    const quietLog = () => undefined;
+    Object.assign(console, { error: quietLog, log: quietLog, warn: quietLog });
     t.after(() => Object.assign(console, saved));
 }
 

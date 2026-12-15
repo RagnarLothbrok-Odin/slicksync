@@ -553,7 +553,7 @@ function scheduleSyncs(
                             require("./jobStatus").noteRun("scheduledSync", { ok: true });
                         }
                     })
-                    .catch(() => {})
+                    .catch(() => undefined)
                     .finally(() => {
                         runningAccounts.delete(accountKey);
                         lastRunAtByAccount.set(accountKey, Date.now());

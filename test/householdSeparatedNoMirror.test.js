@@ -6,7 +6,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-require("../server/utils/jellyfinConnect").rememberSignIn = async () => {};
+require("../server/utils/jellyfinConnect").rememberSignIn = async () => undefined;
 const jfAuth = require("../server/providers/jellyfinAuth");
 const profiles = require("../server/utils/jellyfinProfiles");
 
@@ -82,7 +82,9 @@ function fake({ withEchoes = true } = {}) {
         jellyfinProfile: {
             deleteMany: async ({ where }) => {
                 const gone = rows.filter((r) => matches(r, where));
-                gone.forEach((g) => rows.splice(rows.indexOf(g), 1));
+                gone.forEach((g) => {
+                    rows.splice(rows.indexOf(g), 1);
+                });
                 return { count: gone.length };
             },
             findMany: async ({ where } = {}) => rows.filter((r) => matches(r, where)),

@@ -138,7 +138,7 @@ function fakePrisma({ accounts = [], setup = {} } = {}) {
 }
 
 const at = (iso) => new Date(iso);
-const silent = { postDiscord: async () => {}, sendPush: async () => "sent" };
+const silent = { postDiscord: async () => undefined, sendPush: async () => "sent" };
 
 // ---------------------------------------------------------------- what is kept
 
@@ -526,7 +526,7 @@ test("the auth gate records the day an account is used", async () => {
             method: "GET",
             path: "/api/users",
         },
-        { cookie: () => {}, status: () => ({ json: () => {} }) },
+        { cookie: () => undefined, status: () => ({ json: () => undefined }) },
         () => {
             passed = true;
         }

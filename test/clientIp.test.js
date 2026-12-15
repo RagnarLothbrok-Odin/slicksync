@@ -22,7 +22,7 @@ test("the header is ignored from anywhere else, or when the switch is off", () =
 test("the middleware changes req.ip only when it should", () => {
     const run = (env, ip, header) => {
         const req = { get: (h) => (h === "cf-connecting-ip" ? header : undefined), ip };
-        cloudflareClientIp({ env })(req, {}, () => {});
+        cloudflareClientIp({ env })(req, {}, () => undefined);
         return req.ip;
     };
     assert.equal(run({ TRUST_CLOUDFLARE: "true" }, "104.16.0.9", "203.0.113.9"), "203.0.113.9");

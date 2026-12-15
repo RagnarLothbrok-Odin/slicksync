@@ -36,7 +36,9 @@ async function validateNuvioCredentials(email, password, serverConfig) {
         try {
             const j = JSON.parse(bodyText);
             detail = j?.error_description || j?.msg || j?.message || bodyText;
-        } catch {}
+        } catch {
+            // Ignore malformed optional data.
+        }
         console.error(`Nuvio auth failed (${res.status}): ${detail}`);
         const err = new Error(detail || "Authentication failed");
         err.status = res.status;
@@ -79,7 +81,9 @@ async function refreshNuvioToken(refreshToken, serverConfig) {
         try {
             const j = JSON.parse(bodyText);
             detail = j?.error_description || j?.msg || j?.message || bodyText;
-        } catch {}
+        } catch {
+            // Ignore malformed optional data.
+        }
         console.error(`Nuvio token refresh failed (${res.status}): ${detail}`);
         const err = new Error(detail || "Token refresh failed");
         err.status = res.status;

@@ -10,7 +10,7 @@ const path = require("node:path");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "push-test-"));
 process.chdir(scratch);
 const sent = [];
-let behave = () => {};
+let behave = () => undefined;
 const webpushPath = require.resolve("web-push");
 require.cache[webpushPath] = {
     exports: {
@@ -19,7 +19,7 @@ require.cache[webpushPath] = {
             sent.push({ body: JSON.parse(body), endpoint: sub.endpoint });
             return behave(sub);
         },
-        setVapidDetails: () => {},
+        setVapidDetails: () => undefined,
     },
     filename: webpushPath,
     id: webpushPath,
@@ -51,7 +51,7 @@ function fakePrisma(rows) {
                 );
             },
             findMany: async ({ where }) => rows.filter((r) => r.accountId === where.accountId),
-            update: async () => {},
+            update: async () => undefined,
         },
     };
 }
@@ -114,7 +114,7 @@ test("a test push answers per device, sends only to this account, and prunes dea
 
 test("a second test inside 10 seconds is refused, per account", async (t) => {
     sent.length = 0;
-    behave = () => {};
+    behave = () => undefined;
     const post = await start(t, [row("a1", { accountId: "RL1" }), row("b1", { accountId: "RL2" })]);
     assert.equal((await post("RL1")).status, 200);
     const again = await post("RL1");
@@ -131,7 +131,7 @@ test("claimTestPush lets the key through again after 10 seconds", () => {
 
 test("a person's test only reaches their own registrations", async () => {
     sent.length = 0;
-    behave = () => {};
+    behave = () => undefined;
     const people = [
         {
             accountId: "A",
@@ -156,10 +156,10 @@ test("a person's test only reaches their own registrations", async () => {
     ];
     const prisma = {
         personPushSubscription: {
-            delete: async () => {},
+            delete: async () => undefined,
             findMany: async ({ where }) =>
                 people.filter((r) => r.accountId === where.accountId && r.userId === where.userId),
-            update: async () => {},
+            update: async () => undefined,
         },
     };
     const out = await push.sendPushToPerson(prisma, "A", "u1", push.TEST_PUSH_TEXT, {

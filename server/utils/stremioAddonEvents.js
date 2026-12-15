@@ -193,7 +193,7 @@ async function applyPlayerEvent(prisma, user, type, videoIdParam, extra) {
 
     if (ev.action === "stop") {
         if (before) {
-            await prisma.watchStateCursor.delete({ where }).catch(() => {});
+            await prisma.watchStateCursor.delete({ where }).catch(() => undefined);
         }
         setMark(user.id, video.itemId, "ended");
         emitNowPlaying(accountId);
@@ -203,14 +203,14 @@ async function applyPlayerEvent(prisma, user, type, videoIdParam, extra) {
     // A cursor from a viewing that was never stopped (the app was killed) is not
     // this one: start afresh, so the card's start time and the announcement are right.
     if (before && !stillOneViewing(before, now)) {
-        await prisma.watchStateCursor.delete({ where }).catch(() => {});
+        await prisma.watchStateCursor.delete({ where }).catch(() => undefined);
         before = null;
     }
     prisma.watchStateCursor
         .deleteMany({
             where: { updatedAt: { lt: new Date(now - STALE_CURSOR_MS) }, userId: user.id },
         })
-        .catch(() => {});
+        .catch(() => undefined);
 
     const playing = ev.action === "start";
     const live = {

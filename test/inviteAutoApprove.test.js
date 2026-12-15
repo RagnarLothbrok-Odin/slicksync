@@ -82,7 +82,7 @@ async function serve(t, prisma) {
     app.use(
         "/api/invitations",
         makeInvitationsRouter({
-            assignUserToGroup: async () => {},
+            assignUserToGroup: async () => undefined,
             decrypt: (v) => v,
             encrypt: (v) => v,
             getAccountId: () => "acc1",
@@ -93,7 +93,7 @@ async function serve(t, prisma) {
     app.use(
         "/invite",
         makeInvitationsRouter.createPublicRouter({
-            assignUserToGroup: async () => {},
+            assignUserToGroup: async () => undefined,
             decrypt: (v) => v,
             encrypt: (v) => v,
             prisma,
@@ -113,7 +113,9 @@ async function serve(t, prisma) {
         let json = null;
         try {
             json = await res.json();
-        } catch {}
+        } catch {
+            // Some error responses have no JSON body.
+        }
         return { body: json, status: res.status };
     };
 }

@@ -135,7 +135,8 @@ async function runInactivityCheck(prisma, { now = Date.now(), emit } = {}) {
                     );
                     if (result?.fired) {
                         fired++;
-                        (newlyFired[rule.id] = newlyFired[rule.id] || {})[user.id] = marker;
+                        newlyFired[rule.id] ||= {};
+                        newlyFired[rule.id][user.id] = marker;
                     }
                 }
             }

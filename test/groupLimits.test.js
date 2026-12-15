@@ -125,10 +125,16 @@ function world({ sync, users, groups, activity = [] }) {
                 groups.map((g) => ({ id: g.id, name: g.name, userIds: JSON.stringify(g.userIds) })),
         },
         notification: {
-            create: async ({ data }) => (notes.push(data), data),
+            create: async ({ data }) => {
+                notes.push(data);
+                return data;
+            },
             findUnique: async ({ where }) =>
                 notes.find((n) => n.dedupeKey === where.accountId_dedupeKey.dedupeKey) || null,
-            upsert: async ({ create }) => (notes.push(create), create),
+            upsert: async ({ create }) => {
+                notes.push(create);
+                return create;
+            },
         },
         user: {
             findFirst: async ({ where }) => users.find((u) => u.id === where.id),
@@ -136,7 +142,9 @@ function world({ sync, users, groups, activity = [] }) {
             updateMany: async ({ where, data }) => {
                 users
                     .filter((u) => where.id.in.includes(u.id))
-                    .forEach((u) => Object.assign(u, data));
+                    .forEach((u) => {
+                        Object.assign(u, data);
+                    });
             },
         },
         watchActivity: {
@@ -179,7 +187,7 @@ test("a group’s limit alerts for each member, and for someone who joins later"
         sync: { groupScreenTime: { kids: { days: [], minutes: 60 } } },
         users,
     });
-    const emit = async () => {};
+    const emit = async () => undefined;
     assert.equal(await st.checkScreenTime(w.prisma, { emit, now: MON_NOON_LA }), 1);
     assert.match(w.notes[0].title, /Mia reached today's 60-minute limit/);
     groups[0].userIds.push("leo");
@@ -207,7 +215,10 @@ test("the stricter of own and group limits is the one that counts", async () => 
         },
         users,
     });
-    assert.equal(await st.checkScreenTime(w.prisma, { emit: async () => {}, now: MON_NOON_LA }), 1);
+    assert.equal(
+        await st.checkScreenTime(w.prisma, { emit: async () => undefined, now: MON_NOON_LA }),
+        1
+    );
     const view = await st.getLimit(w.prisma, "acc", "mia", {});
     assert.equal(view.limit.minutes, 150);
     assert.equal(view.effective.minutes, 60);
@@ -233,12 +244,12 @@ test("switch everyone off: remembers who it switched off, takes joiners off, res
     assert.deepEqual(w.cfg.groupSwitchOff.kids.ids, ["a"]);
     // Someone joins while it is on: the next check takes them off.
     groups[0].userIds.push("c");
-    await st.checkScreenTime(w.prisma, { emit: async () => {}, now: MON_NOON_LA });
+    await st.checkScreenTime(w.prisma, { emit: async () => undefined, now: MON_NOON_LA });
     assert.equal(users[2].isActive, false);
     assert.deepEqual(w.cfg.groupSwitchOff.kids.ids.sort(), ["a", "c"]);
     // Someone leaves: back on at the next check.
     groups[0].userIds = ["a", "b"];
-    await st.checkScreenTime(w.prisma, { emit: async () => {}, now: MON_NOON_LA });
+    await st.checkScreenTime(w.prisma, { emit: async () => undefined, now: MON_NOON_LA });
     assert.equal(users[2].isActive, true);
     // Off: b was already off, so it stays off.
     await gl.setSwitchOff(w.prisma, "acc", "kids", false);
