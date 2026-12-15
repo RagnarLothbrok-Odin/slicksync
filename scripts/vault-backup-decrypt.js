@@ -1,6 +1,6 @@
 // Prints a Vault backup (data/backup/vault/*.json) as plain JSON.
 //
-//   node scripts/vault-backup-decrypt.js data/backup/vault/latest.json > vault.json
+//   bun scripts/vault-backup-decrypt.js data/backup/vault/latest.json > vault.json
 //
 // Inside the SlickSync container it finds the key by itself. Anywhere else,
 // set the same key the backup was made with: VAULT_BACKUP_PASSPHRASE if the
@@ -13,7 +13,7 @@ const path = require("node:path");
 async function main() {
     const file = process.argv[2];
     if (!file) {
-        console.error("Usage: node scripts/vault-backup-decrypt.js <backup file>");
+        console.error("Usage: bun scripts/vault-backup-decrypt.js <backup file>");
         process.exit(2);
     }
     const contents = JSON.parse(fs.readFileSync(file, "utf8"));

@@ -13,7 +13,7 @@
 // It never stops the boot: any failure is logged loudly and start.sh carries
 // on, the same rule as safe-db-push.js (start.sh runs under set -e).
 //
-//   node scripts/sqlite-schema-backup.js
+//   bun scripts/sqlite-schema-backup.js
 
 const { execSync } = require("node:child_process");
 const fs = require("node:fs");

@@ -7,7 +7,7 @@
 // encryption key (ENCRYPTION_KEY, or the one SlickSync generated). It used to
 // be plain JSON, so anyone who could read the data folder - or a copy of it -
 // had every password and API key in the Vault. Read one with
-//   node scripts/vault-backup-decrypt.js data/backup/vault/latest.json
+//   bun scripts/vault-backup-decrypt.js data/backup/vault/latest.json
 // VAULT_BACKUP_PLAINTEXT=true brings back plain files for anyone who imports
 // them into a password manager on a schedule; nothing else turns that on.
 //

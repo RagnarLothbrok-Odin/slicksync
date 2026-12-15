@@ -106,7 +106,7 @@ else
   # A copy of the database first when the schema is about to change, since
   # --accept-data-loss would take a dropped column's data with it (see
   # scripts/sqlite-schema-backup.js). It never stops the boot.
-  node scripts/sqlite-schema-backup.js || true
+  bun scripts/sqlite-schema-backup.js || true
   bunx prisma db push --schema "$PRISMA_SCHEMA_PATH" --accept-data-loss --skip-generate || \
     echo "❌ The database schema could not be brought up to date. SlickSync is starting anyway, but anything new in this version may fail. A copy taken before the change, if one was needed, is next to the database as *.pre-schema-*."
 fi
