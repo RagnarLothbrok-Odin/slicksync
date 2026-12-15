@@ -1,5 +1,4 @@
 "use client";
-
 import {
     CheckIcon,
     ClipboardDocumentIcon,
@@ -9,13 +8,14 @@ import {
     XMarkIcon,
 } from "@heroicons/react/24/outline";
 import { AnimatePresence, motion } from "framer-motion";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PasswordToggleButton } from "@/components/ui/Input";
 import { toast } from "@/components/ui/Toast";
 import { api } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
 import { readErrorMessage } from "@/lib/errors";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 import { providerTypeLabel } from "@/lib/providers";
 
 interface AccountModalProps {
@@ -48,6 +48,8 @@ export function AccountModal({
     onAccountUpdated,
 }: AccountModalProps) {
     const fieldId1 = useId();
+    // Pages and cards → Back closes the open window.
+    useBackCloses(isOpen, onClose);
     const [mounted, setMounted] = useState(false);
     useEffect(() => {
         setMounted(true);
@@ -92,6 +94,28 @@ export function AccountModal({
         resetState();
         onClose();
     };
+
+    // Dialog a11y: Escape closes, focus moves in on open and back on close.
+    const dialogRef = useRef<HTMLDivElement>(null);
+    const handleCloseRef = useRef(handleClose);
+    handleCloseRef.current = handleClose;
+    useEffect(() => {
+        if (!isOpen) {
+            return;
+        }
+        const previouslyFocused = document.activeElement as HTMLElement | null;
+        dialogRef.current?.focus();
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                handleCloseRef.current();
+            }
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => {
+            document.removeEventListener("keydown", onKeyDown);
+            previouslyFocused?.focus?.();
+        };
+    }, [isOpen]);
 
     // Keep UUID only — remove Stremio
     const handleUnlinkStremio = async () => {
@@ -840,14 +864,18 @@ export function AccountModal({
                         transition={{ duration: 0.2 }}
                     >
                         <div
-                            className="pointer-events-auto w-full overflow-hidden rounded-2xl shadow-2xl"
+                            aria-label={getTitle()}
+                            aria-modal="true"
+                            className="pointer-events-auto w-full overflow-hidden rounded-2xl shadow-2xl outline-none"
                             onClick={(e) => e.stopPropagation()}
-                            role="none"
+                            ref={dialogRef}
+                            role="dialog"
                             style={{
                                 backgroundColor: "var(--color-surface)",
                                 border: "1px solid var(--color-surface-border)",
                                 maxWidth: "384px",
                             }}
+                            tabIndex={-1}
                         >
                             {/* Header */}
                             <div
@@ -861,6 +889,7 @@ export function AccountModal({
                                     {getTitle()}
                                 </h3>
                                 <button
+                                    aria-label="Close"
                                     className="hov-surface rounded-lg p-1.5 transition-all"
                                     onClick={handleClose}
                                     style={{ color: "var(--color-text-muted)" }}

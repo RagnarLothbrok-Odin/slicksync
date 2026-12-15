@@ -107,6 +107,9 @@ module.exports = () => {
             description: typeof m?.description === "string" ? m.description.slice(0, 500) : "",
             id: a?.uuid || a?.slug || m?.id || null,
             logo: m?.logo || null,
+            // The addon's own manifest id - what an installed copy stores as
+            // stremioAddonId, so the UI can tell which listings are already added.
+            manifestId: typeof m?.id === "string" && m.id ? m.id : null,
             manifestUrl: a?.manifestUrl || null,
             name: m?.name || "Untitled addon",
             // Resources arrive as either plain strings or {name} objects.

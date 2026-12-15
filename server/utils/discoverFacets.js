@@ -62,17 +62,17 @@ function ratingOf(item) {
     return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-/** Search does not apply a catalog genre extra, so match its metadata here. */
+/** A search has no catalog genre to ask for, so the picked genre is matched
+ * against each title's own genres ("Science Fiction" and "Sci-Fi" are one). */
 function matchesGenre(item, genre) {
     if (!genre) {
         return true;
     }
+    const { genreSlug } = require("./lumiere");
+    const want = genreSlug(genre);
     return (
         Array.isArray(item?.genres) &&
-        item.genres.some(
-            (value) =>
-                typeof value === "string" && value.toLowerCase() === String(genre).toLowerCase()
-        )
+        item.genres.some((g) => typeof g === "string" && genreSlug(g) === want)
     );
 }
 

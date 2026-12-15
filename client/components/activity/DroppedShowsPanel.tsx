@@ -2,12 +2,17 @@
 
 import { ArchiveBoxIcon } from "@heroicons/react/24/outline";
 import { useCallback, useEffect, useState } from "react";
+import { ArrangeSection } from "@/components/ui/Arrange";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
+import { LoadErrorInline } from "@/components/ui/LoadState";
 import { SelectionCheckbox } from "@/components/ui/SelectionCheckbox";
 import { toast } from "@/components/ui/Toast";
+import { V2Button } from "@/components/v2/V2Bits";
 import { api } from "@/lib/api";
+import type { PageArrange } from "@/lib/arrange";
+import { providerTypeLabel } from "@/lib/providers";
 
 // The Graveyard (renamed from "Dropped" - the user's own word for it, and a
 // better one: bury implied a place, and for a while there wasn't one).
@@ -32,7 +37,8 @@ type Buried = Awaited<ReturnType<typeof api.getBuriedShows>>[number];
 
 const keyOf = (item: { userId: string; showId: string }) => `${item.userId}:${item.showId}`;
 
-export function DroppedShowsPanel() {
+/** `v2Arrange`: Page design v2 - the two shelves as sections the account can move, fold and hide. */
+export function DroppedShowsPanel({ v2Arrange }: { v2Arrange?: PageArrange } = {}) {
     const [items, setItems] = useState<Dropped[] | null>(null);
     const [buried, setBuried] = useState<Buried[] | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -46,6 +52,7 @@ export function DroppedShowsPanel() {
     const [bulkBusy, setBulkBusy] = useState(false);
 
     const load = useCallback(async () => {
+        setError(null);
         try {
             const [abandoned, graves] = await Promise.all([
                 api.getAbandonedShows(),
@@ -103,6 +110,7 @@ export function DroppedShowsPanel() {
                     lastSeason: item.lastSeason,
                     lastWatchedAt: item.lastWatchedAt,
                     poster: item.poster,
+                    providerType: item.providerType,
                     showId: item.showId,
                     showName: item.showName,
                     userId: item.userId,
@@ -129,9 +137,7 @@ export function DroppedShowsPanel() {
                 n.delete(key);
                 return n;
             });
-            toast.success(
-                `${item.showName} dug back up - it returns to Continue Watching or the unfinished list`
-            );
+            toast.success(`Dug up ${item.showName}`, { line: "It’s back in Continue Watching." });
             // The unfinished list may now contain it again - refresh just that half.
             api.getAbandonedShows()
                 .then(setItems)
@@ -171,6 +177,19 @@ export function DroppedShowsPanel() {
             /* private window */
         }
     };
+    // Whether a wipe of this row also reaches the person's app: the option is
+    // on, the person still exists, and their app's library can be edited.
+    const reachesApp = (item: Buried) =>
+        wipeOnDevice && !!item.providerType && item.providerType !== "nuvio";
+    const wipeConfirmText = (item: Buried) => {
+        const what =
+            item.episodesWatched > 0
+                ? `Erase ${item.episodesWatched} episode${item.episodesWatched === 1 ? "" : "s"}`
+                : "Erase its watch history";
+        return reachesApp(item)
+            ? `${what} and remove it from ${item.username}'s ${providerTypeLabel(item.providerType || "")}?`
+            : `${what} forever?`;
+    };
 
     const wipe = async (item: Buried) => {
         const key = keyOf(item);
@@ -192,11 +211,11 @@ export function DroppedShowsPanel() {
             const erased =
                 r.episodesDeleted > 0
                     ? `${r.episodesDeleted} episode${r.episodesDeleted === 1 ? "" : "s"} of history erased`
-                    : "its watch history erased";
-            const device = r.deviceRemoved ? ", removed from the account library" : "";
-            toast.success(
-                `${item.showName} wiped - ${erased}${device} (undoable for 30 days in the Trash)`
-            );
+                    : "Its watch history was erased";
+            const device = r.deviceRemoved ? " It’s gone from the account library too." : "";
+            toast.success(`Wiped ${item.showName}`, {
+                line: `${erased}. It’s in the Trash for 30 days.${device}`,
+            });
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Could not wipe that show");
         } finally {
@@ -227,7 +246,9 @@ export function DroppedShowsPanel() {
         if (ok === targets.length) {
             toast.success(`Buried ${ok} show${ok === 1 ? "" : "s"}`);
         } else {
-            toast.error(`Buried ${ok} of ${targets.length} - the rest failed, try them again`);
+            toast.warning(`Buried ${ok} of ${targets.length} shows`, {
+                line: `${targets.length - ok} couldn’t be buried.`,
+            });
         }
     };
 
@@ -250,9 +271,13 @@ export function DroppedShowsPanel() {
         setSelBuried(new Set());
         await load();
         if (ok === targets.length) {
-            toast.success(`Dug up ${ok} show${ok === 1 ? "" : "s"}`);
+            toast.success(`Dug up ${ok} show${ok === 1 ? "" : "s"}`, {
+                line: "They’re back in Continue Watching.",
+            });
         } else {
-            toast.error(`Dug up ${ok} of ${targets.length} - the rest failed, try them again`);
+            toast.warning(`Dug up ${ok} of ${targets.length} shows`, {
+                line: `${targets.length - ok} couldn’t be dug up.`,
+            });
         }
     };
 
@@ -286,21 +311,20 @@ export function DroppedShowsPanel() {
         setSelBuried(new Set());
         await load();
         if (ok === targets.length) {
-            toast.success(
-                `Wiped ${ok} show${ok === 1 ? "" : "s"} - ${episodes} episode${episodes === 1 ? "" : "s"} of history erased (each undoable for 30 days in the Trash)`
-            );
+            toast.success(`Wiped ${ok} show${ok === 1 ? "" : "s"}`, {
+                line: `${episodes} episode${episodes === 1 ? "" : "s"} of history erased. They’re in the Trash for 30 days.`,
+            });
         } else {
-            toast.error(`Wiped ${ok} of ${targets.length} - the rest failed, try them again`);
+            toast.warning(`Wiped ${ok} of ${targets.length} shows`, {
+                line: `${targets.length - ok} couldn’t be wiped.`,
+            });
         }
     };
 
     if (error) {
         return (
             <Card padding="lg">
-                <p className="text-error text-sm">{error}</p>
-                <Button className="mt-2" onClick={load} size="sm" variant="ghost">
-                    Retry
-                </Button>
+                <LoadErrorInline error={error} onRetry={load} />
             </Card>
         );
     }
@@ -316,6 +340,257 @@ export function DroppedShowsPanel() {
     const selBuriedEpisodes = buried
         .filter((i) => selBuried.has(keyOf(i)))
         .reduce((n, i) => n + (i.episodesWatched || 0), 0);
+
+    if (v2Arrange) {
+        const arrange = v2Arrange;
+        const poster = (url: string | null | undefined, gray = false) =>
+            url ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                    alt=""
+                    className={`w-11 rounded-md object-cover shrink-0${gray ? "grayscale" : ""}`}
+                    height={64}
+                    src={url}
+                    style={{ height: "4rem" }}
+                    width={44}
+                />
+            ) : (
+                <div
+                    className="w-11 shrink-0 rounded-md"
+                    style={{ background: "var(--color-bg-subtle)", height: "4rem" }}
+                />
+            );
+        const textBtn = "text-[13px] text-muted hover:text-default transition-colors";
+        const unfinishedBody =
+            items.length === 0 ? (
+                <div className="v2-box v2-box-pad py-6 text-center">
+                    <ArchiveBoxIcon className="mx-auto mb-2 h-9 w-9 text-subtle" />
+                    <p className="mb-0.5 font-medium text-default">Nothing abandoned</p>
+                    <p className="text-muted text-sm">
+                        Every show anyone started has either been finished or watched recently.
+                    </p>
+                </div>
+            ) : (
+                <>
+                    <p className="mb-3 text-[13.5px] text-muted">
+                        Started, then not touched in over {unfinishedDays} days. Pick one back up,
+                        or bury it.
+                    </p>
+                    <div className="v2-tiles v2-tiles-3">
+                        {items.map((item) => {
+                            const key = keyOf(item);
+                            return (
+                                <div className="v2-tool" key={key} style={{ alignItems: "center" }}>
+                                    {items.length > 1 && (
+                                        <SelectionCheckbox
+                                            checked={selUnfinished.has(key)}
+                                            onChange={() => toggleSel(setSelUnfinished, key)}
+                                        />
+                                    )}
+                                    {poster(item.poster)}
+                                    <span className="min-w-0 flex-1 text-left">
+                                        <span className="block truncate font-semibold text-[14.5px] text-default">
+                                            {item.showName}
+                                        </span>
+                                        <span className="block text-[12.5px] text-muted">
+                                            {item.username} · stopped at S{item.lastSeason}E
+                                            {item.lastEpisode} · {item.daysSince} days ago
+                                        </span>
+                                        <span className="mt-2 flex gap-2">
+                                            <V2Button
+                                                disabled={working === key}
+                                                onClick={() => bury(item)}
+                                            >
+                                                {working === key ? "Burying" : "Bury"}
+                                            </V2Button>
+                                        </span>
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </>
+            );
+        const buriedBody = (
+            <>
+                <p className="mb-3 text-[13.5px] text-muted">
+                    {buried.length === 0
+                        ? "Nothing is buried. A show buried from Continue Watching or the list above rests here."
+                        : "Digging one up puts it back in Continue Watching. Wipe erases its watch history from SlickSync for good."}
+                </p>
+                {buried.length > 0 && (
+                    <button
+                        aria-checked={wipeOnDevice}
+                        className={`wipe-app-opt ${wipeOnDevice ? "wipe-app-opt-on" : ""}`}
+                        onClick={() => toggleWipeOnDevice(!wipeOnDevice)}
+                        role="switch"
+                        style={{ marginBottom: "0.875rem", marginTop: 0 }}
+                        type="button"
+                    >
+                        <span aria-hidden="true" className="wipe-app-mark">
+                            !
+                        </span>
+                        <span className="min-w-0 text-left">
+                            <span className="block font-semibold text-default text-sm">
+                                Also remove it from their apps
+                            </span>
+                            <span className="mt-0.5 block text-muted text-xs leading-relaxed">
+                                Wipe will also delete the title from that person&apos;s Stremio or
+                                Jellyfin library, so it leaves their home screen.{" "}
+                                <span className="wipe-app-strong">
+                                    This can&apos;t be undone in the app.
+                                </span>{" "}
+                                Nuvio libraries can&apos;t be edited, so they&apos;re skipped.
+                            </span>
+                        </span>
+                        <span aria-hidden="true" className="wipe-app-switch">
+                            <i />
+                        </span>
+                    </button>
+                )}
+                <div className="v2-tiles v2-tiles-3">
+                    {buried.map((item) => {
+                        const key = keyOf(item);
+                        const armed = wipeArmed === key;
+                        return (
+                            <div className="v2-tool" key={key} style={{ alignItems: "center" }}>
+                                {buried.length > 1 && (
+                                    <SelectionCheckbox
+                                        checked={selBuried.has(key)}
+                                        onChange={() => toggleSel(setSelBuried, key)}
+                                    />
+                                )}
+                                {poster(item.poster, true)}
+                                <span className="min-w-0 flex-1 text-left">
+                                    <span className="block truncate font-semibold text-[14.5px] text-default">
+                                        {item.showName}
+                                    </span>
+                                    <span className="block text-[12.5px] text-muted">
+                                        {item.username}
+                                        {item.lastSeason != null && item.lastEpisode != null
+                                            ? ` · rested at S${item.lastSeason}E${item.lastEpisode}`
+                                            : ""}{" "}
+                                        · buried {new Date(item.buriedAt).toLocaleDateString()}
+                                    </span>
+                                    {armed && (
+                                        <span
+                                            className="mt-1 block text-[12.5px]"
+                                            style={{ color: "var(--color-error, #ef4444)" }}
+                                        >
+                                            {wipeConfirmText(item)}
+                                        </span>
+                                    )}
+                                    <span className="mt-2 flex flex-wrap gap-2">
+                                        <V2Button
+                                            disabled={working === key}
+                                            onClick={() => unbury(item)}
+                                        >
+                                            Dig up
+                                        </V2Button>
+                                        <V2Button
+                                            disabled={working === key}
+                                            onClick={() => wipe(item)}
+                                        >
+                                            {armed
+                                                ? "Erase forever"
+                                                : reachesApp(item)
+                                                  ? "Wipe + app"
+                                                  : "Wipe"}
+                                        </V2Button>
+                                    </span>
+                                </span>
+                            </div>
+                        );
+                    })}
+                </div>
+            </>
+        );
+        const unfinishedActions =
+            items.length > 1 ? (
+                <span className="flex items-center gap-3">
+                    <button
+                        className={textBtn}
+                        onClick={() =>
+                            setSelUnfinished(
+                                selUnfinished.size === items.length
+                                    ? new Set()
+                                    : new Set(items.map(keyOf))
+                            )
+                        }
+                        type="button"
+                    >
+                        {selUnfinished.size === items.length ? "Select none" : "Select all"}
+                    </button>
+                    {selUnfinished.size > 0 && (
+                        <V2Button disabled={bulkBusy} onClick={buryBulk}>
+                            Bury {selUnfinished.size} selected
+                        </V2Button>
+                    )}
+                </span>
+            ) : undefined;
+        const buriedActions =
+            buried.length > 1 ? (
+                <span className="flex flex-wrap items-center justify-end gap-3">
+                    <button
+                        className={textBtn}
+                        onClick={() => {
+                            setBulkWipeArmed(false);
+                            setSelBuried(
+                                selBuried.size === buried.length
+                                    ? new Set()
+                                    : new Set(buried.map(keyOf))
+                            );
+                        }}
+                        type="button"
+                    >
+                        {selBuried.size === buried.length ? "Select none" : "Select all"}
+                    </button>
+                    {selBuried.size > 0 && (
+                        <>
+                            <V2Button disabled={bulkBusy} onClick={unburyBulk}>
+                                Dig up {selBuried.size} selected
+                            </V2Button>
+                            <V2Button disabled={bulkBusy} onClick={wipeBulk}>
+                                {bulkWipeArmed
+                                    ? selBuriedEpisodes > 0
+                                        ? `Erase ${selBuriedEpisodes} episode${selBuriedEpisodes === 1 ? "" : "s"} across ${selBuried.size} title${selBuried.size === 1 ? "" : "s"}${wipeOnDevice ? " and remove them from their apps" : ""} forever?`
+                                        : `Erase ${selBuried.size} title${selBuried.size === 1 ? "" : "s"} and their watch history${wipeOnDevice ? ", and remove them from their apps" : ""} forever?`
+                                    : `Wipe ${selBuried.size} selected`}
+                            </V2Button>
+                        </>
+                    )}
+                </span>
+            ) : undefined;
+        return (
+            <div className="flex flex-col">
+                {arrange.shown.map((id) =>
+                    id === "unfinished" ? (
+                        <ArrangeSection
+                            actions={unfinishedActions}
+                            arrange={arrange}
+                            id={id}
+                            key={id}
+                            meta={items.length}
+                            title="Unfinished"
+                        >
+                            {unfinishedBody}
+                        </ArrangeSection>
+                    ) : id === "graveyard" ? (
+                        <ArrangeSection
+                            actions={buriedActions}
+                            arrange={arrange}
+                            id={id}
+                            key={id}
+                            meta={buried.length}
+                            title="The Graveyard"
+                        >
+                            {buriedBody}
+                        </ArrangeSection>
+                    ) : null
+                )}
+            </div>
+        );
+    }
 
     return (
         <div className="space-y-4">
@@ -437,11 +712,16 @@ export function DroppedShowsPanel() {
                         type="button"
                     >
                         <div>
-                            <h3 className="font-semibold text-default text-lg">The Graveyard</h3>
+                            <h3 className="font-semibold text-default text-lg">
+                                The Graveyard
+                                {wipeOnDevice && (
+                                    <span className="wipe-app-pill">Also removing from apps</span>
+                                )}
+                            </h3>
                             <p className="mt-0.5 text-muted text-sm">
                                 {buried.length} buried show{buried.length === 1 ? "" : "s"} resting
                                 here. Dig one back up any time - or Wipe it to erase its watch
-                                history permanently.
+                                history from SlickSync permanently.
                             </p>
                         </div>
                         <span className="shrink-0 text-muted text-xs">
@@ -450,20 +730,36 @@ export function DroppedShowsPanel() {
                     </button>
                     {graveOpen && (
                         <>
-                            <label className="mt-3 flex cursor-pointer select-none items-start gap-2 text-muted text-xs">
-                                <input
-                                    checked={wipeOnDevice}
-                                    className="mt-0.5"
-                                    onChange={(e) => toggleWipeOnDevice(e.target.checked)}
-                                    type="checkbox"
-                                />
-                                <span>
-                                    When wiping, also remove the title from the account&apos;s own
-                                    library - so it disappears from the device&apos;s home screen
-                                    too, not just from SlickSync. Skipped automatically for accounts
-                                    whose library can&apos;t be edited.
+                            {/* It reaches past SlickSync into the person's app and can't be
+                  undone there, so it reads as a warning and turns red when on. */}
+                            <button
+                                aria-checked={wipeOnDevice}
+                                className={`wipe-app-opt ${wipeOnDevice ? "wipe-app-opt-on" : ""}`}
+                                onClick={() => toggleWipeOnDevice(!wipeOnDevice)}
+                                role="switch"
+                                type="button"
+                            >
+                                <span aria-hidden="true" className="wipe-app-mark">
+                                    !
                                 </span>
-                            </label>
+                                <span className="min-w-0 text-left">
+                                    <span className="block font-semibold text-default text-sm">
+                                        Also remove it from their apps
+                                    </span>
+                                    <span className="mt-0.5 block text-muted text-xs leading-relaxed">
+                                        Wipe will also delete the title from that person&apos;s
+                                        Stremio or Jellyfin library, so it leaves their home screen.{" "}
+                                        <span className="wipe-app-strong">
+                                            This can&apos;t be undone in the app.
+                                        </span>{" "}
+                                        Nuvio libraries can&apos;t be edited, so they&apos;re
+                                        skipped.
+                                    </span>
+                                </span>
+                                <span aria-hidden="true" className="wipe-app-switch">
+                                    <i />
+                                </span>
+                            </button>
                             {buried.length > 1 && (
                                 <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
                                     <button
@@ -500,8 +796,8 @@ export function DroppedShowsPanel() {
                                             >
                                                 {bulkWipeArmed
                                                     ? selBuriedEpisodes > 0
-                                                        ? `Erase ${selBuriedEpisodes} episode${selBuriedEpisodes === 1 ? "" : "s"} across ${selBuried.size} title${selBuried.size === 1 ? "" : "s"} forever?`
-                                                        : `Erase ${selBuried.size} title${selBuried.size === 1 ? "" : "s"} and their watch history forever?`
+                                                        ? `Erase ${selBuriedEpisodes} episode${selBuriedEpisodes === 1 ? "" : "s"} across ${selBuried.size} title${selBuried.size === 1 ? "" : "s"}${wipeOnDevice ? " and remove them from their apps" : ""} forever?`
+                                                        : `Erase ${selBuried.size} title${selBuried.size === 1 ? "" : "s"} and their watch history${wipeOnDevice ? ", and remove them from their apps" : ""} forever?`
                                                     : `Wipe ${selBuried.size} selected`}
                                             </Button>
                                         </>
@@ -578,11 +874,15 @@ export function DroppedShowsPanel() {
                                                     size="sm"
                                                     variant={wipeArmed === key ? "danger" : "ghost"}
                                                 >
-                                                    {wipeArmed === key
-                                                        ? item.episodesWatched > 0
-                                                            ? `Erase ${item.episodesWatched} episode${item.episodesWatched === 1 ? "" : "s"} forever?`
-                                                            : "Erase its watch history forever?"
-                                                        : "Wipe"}
+                                                    {wipeArmed === key ? (
+                                                        wipeConfirmText(item)
+                                                    ) : reachesApp(item) ? (
+                                                        <span className="wipe-app-label">
+                                                            Wipe + app
+                                                        </span>
+                                                    ) : (
+                                                        "Wipe"
+                                                    )}
                                                 </Button>
                                             </div>
                                         </div>

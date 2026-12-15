@@ -40,14 +40,35 @@ function profileOf(user) {
     return Number.isInteger(n) && n > 0 ? n : 1;
 }
 
-/** Everyone here on one Nuvio account, main profile first. */
+/**
+ * What ties the people on one account together: the Nuvio user id, or for a
+ * Stremio account - whose profiles follow the same rules, see
+ * utils/stremioProfiles.js - 'stremio:<Stremio's account id>'. Routes and
+ * merge records are kept under it in their nuvioUserId column.
+ */
+function groupKeyOf(user) {
+    if (user?.providerType === "nuvio") {
+        return user.nuvioUserId || null;
+    }
+    if ((user?.providerType || "stremio") === "stremio" && user?.stremioAccountId) {
+        return `stremio:${user.stremioAccountId}`;
+    }
+    return null;
+}
+
+/** Everyone here on one Nuvio account (or Stremio account), main profile first. */
 async function loadSiblings(prisma, accountId, nuvioUserId) {
     if (!nuvioUserId) {
         return [];
     }
+    const stremioAccountId = String(nuvioUserId).startsWith("stremio:")
+        ? String(nuvioUserId).slice("stremio:".length)
+        : null;
     const rows = await prisma.user.findMany({
         select: { ...PERSON_SELECT, createdAt: true },
-        where: { accountId, nuvioUserId, providerType: "nuvio" },
+        where: stremioAccountId
+            ? { accountId, providerType: "stremio", stremioAccountId }
+            : { accountId, nuvioUserId, providerType: "nuvio" },
     });
     return rows.sort(
         (a, b) => profileOf(a) - profileOf(b) || new Date(a.createdAt) - new Date(b.createdAt)
@@ -284,13 +305,11 @@ async function mergeProfilePerson(
     if (!(survivor && donorFull)) {
         throw new Error("Person not found");
     }
-    if (
-        survivor.providerType !== "nuvio" ||
-        donorFull.providerType !== "nuvio" ||
-        !donorFull.nuvioUserId ||
-        survivor.nuvioUserId !== donorFull.nuvioUserId
-    ) {
-        throw new Error("Both people must be on the same Nuvio account");
+    const group = groupKeyOf(donorFull);
+    if (!group || groupKeyOf(survivor) !== group) {
+        throw new Error(
+            `Both people must be on the same ${donorFull.providerType === "nuvio" ? "Nuvio" : "Stremio"} account`
+        );
     }
     const profileIndex = profileOf(donorFull);
 
@@ -306,17 +325,13 @@ async function mergeProfilePerson(
 
     await runMembershipTransaction(prisma, accountId, async (tx) => {
         const key = {
-            accountId_nuvioUserId_profileIndex: {
-                accountId,
-                nuvioUserId: donorFull.nuvioUserId,
-                profileIndex,
-            },
+            accountId_nuvioUserId_profileIndex: { accountId, nuvioUserId: group, profileIndex },
         };
         archive.routeBefore = await tx.nuvioProfileRoute.findUnique({ where: key });
         await tx.nuvioProfileRoute.upsert({
             create: {
                 accountId,
-                nuvioUserId: donorFull.nuvioUserId,
+                nuvioUserId: group,
                 profileIndex,
                 skip: false,
                 targetUserId: survivorId,
@@ -410,7 +425,7 @@ async function mergeProfilePerson(
                 archivePath: archiveFilename,
                 donorId,
                 donorUsername: donorFull.username,
-                nuvioUserId: donorFull.nuvioUserId,
+                nuvioUserId: group,
                 profileIndex,
                 profileName,
                 survivorId,
@@ -429,7 +444,7 @@ async function mergeProfilePerson(
                 survivorId,
                 ...archive,
             },
-            null,
+            require("./userMerge").bigintAsText,
             2
         )
     );
@@ -676,15 +691,68 @@ async function tidyMisplaced(prisma, accountId, misplaced) {
     return total;
 }
 
+/** Whether a person is one of a sign-in's other profiles rather than its main profile. */
+function isProfilePerson(user) {
+    if ((user?.providerType || "stremio") === "stremio") {
+        return !!user?.stremioProfileId;
+    }
+    return user?.providerType === "nuvio" && profileOf(user) !== 1;
+}
+
+/**
+ * Whose profile a separated profile is: the main profile's own person on the
+ * same Nuvio login or Stremio account, picked out of `people`; null for anyone
+ * else, or when that person isn't here.
+ */
+function profileMainOf(user, people) {
+    const key = isProfilePerson(user) ? groupKeyOf(user) : null;
+    if (!key) {
+        return null;
+    }
+    return (
+        people
+            .filter((p) => p.id !== user.id && groupKeyOf(p) === key && !isProfilePerson(p))
+            .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0))[0] || null
+    );
+}
+
+/** profileMainOf for one person, read from the database. */
+async function loadProfileMain(prisma, accountId, user) {
+    const key = isProfilePerson(user) ? groupKeyOf(user) : null;
+    if (!key) {
+        return null;
+    }
+    const people = await prisma.user.findMany({
+        select: {
+            createdAt: true,
+            id: true,
+            nuvioProfileId: true,
+            nuvioUserId: true,
+            providerType: true,
+            stremioAccountId: true,
+            stremioProfileId: true,
+            username: true,
+        },
+        where: key.startsWith("stremio:")
+            ? { accountId, providerType: "stremio", stremioAccountId: user.stremioAccountId }
+            : { accountId, nuvioUserId: user.nuvioUserId, providerType: "nuvio" },
+    });
+    return profileMainOf(user, people);
+}
+
 module.exports = {
     findMisplaced,
+    groupKeyOf,
     indexByName,
+    isProfilePerson,
+    loadProfileMain,
     loadRoutes,
     loadSiblings,
     mergeProfilePerson,
     moveProfileHistory,
     ownedProfileIndexes,
     ownerOf,
+    profileMainOf,
     profileOf,
     tidyMisplaced,
     unmergeProfilePerson,

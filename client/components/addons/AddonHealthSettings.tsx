@@ -3,9 +3,34 @@
 import { BoltIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
+import { TVFocusable } from "@/components/tv/TVFocusable";
 import { Button } from "@/components/ui/Button";
 import { toast } from "@/components/ui/Toast";
 import { type AddonHealthConfig, api } from "@/lib/api";
+import { useIsTV } from "@/lib/hooks/useIsTV";
+
+// TV: every button and field here is a remote stop - OK on a field opens the
+// TV's keyboard, OK on a button does what a click does.
+function Stop({
+    on,
+    onEnter,
+    className,
+    children,
+}: {
+    on: boolean;
+    onEnter: () => void;
+    className?: string;
+    children: React.ReactNode;
+}) {
+    return on ? (
+        <TVFocusable className={className} onEnterPress={onEnter}>
+            {children}
+        </TVFocusable>
+    ) : (
+        <>{children}</>
+    );
+}
+const focusIn = (e: HTMLElement | null) => e?.querySelector<HTMLElement>("input")?.focus();
 
 // Per-addon health-check overrides, shown inside the Backup Addon card -
 // the two belong together: the health check is what DECIDES a failover,
@@ -91,6 +116,16 @@ export function AddonHealthSettings({
         router.push("/tasks?open=automation");
     };
 
+    const tv = useIsTV();
+    const toggle = () => setExpanded((v) => !v);
+    const field = (node: React.ReactNode, id: string) =>
+        tv ? (
+            <TVFocusable onEnterPress={() => focusIn(document.getElementById(id))}>
+                <div id={id}>{node}</div>
+            </TVFocusable>
+        ) : (
+            node
+        );
     const inputClass =
         "w-full px-3 py-2 rounded-lg text-sm border border-transparent focus:border-primary focus:outline-none";
     const inputStyle = { background: "var(--color-surface)", color: "var(--color-text)" } as const;
@@ -98,43 +133,52 @@ export function AddonHealthSettings({
     return (
         <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--color-surface-border)" }}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <button className="text-left" onClick={() => setExpanded((v) => !v)} type="button">
-                    <span className="font-medium text-sm" style={{ color: "var(--color-text)" }}>
-                        Health check settings
-                        {customized && (
-                            <span
-                                className="ml-2 rounded-full px-1.5 py-0.5 align-middle font-medium text-[10px]"
-                                style={{
-                                    background: "var(--color-primaryMuted)",
-                                    color: "var(--color-primary)",
-                                }}
-                            >
-                                Customized
-                            </span>
-                        )}
-                    </span>
-                    <span
-                        className="mt-0.5 block text-[11px]"
-                        style={{ color: "var(--color-text-subtle)" }}
-                    >
-                        {expanded
-                            ? 'What counts as "offline" for this addon'
-                            : "Custom probe URL, failure threshold, check interval"}
-                    </span>
-                </button>
+                <Stop on={tv} onEnter={toggle}>
+                    <button className="text-left" onClick={toggle} type="button">
+                        <span
+                            className="font-medium text-sm"
+                            style={{ color: "var(--color-text)" }}
+                        >
+                            Health check settings
+                            {customized && (
+                                <span
+                                    className="ml-2 rounded-full px-1.5 py-0.5 align-middle font-medium text-[10px]"
+                                    style={{
+                                        background: "var(--color-primaryMuted)",
+                                        color: "var(--color-primary)",
+                                    }}
+                                >
+                                    Customized
+                                </span>
+                            )}
+                        </span>
+                        <span
+                            className="mt-0.5 block text-[11px]"
+                            style={{ color: "var(--color-text-subtle)" }}
+                        >
+                            {expanded
+                                ? 'What counts as "offline" for this addon'
+                                : "Custom probe URL, failure threshold, check interval"}
+                        </span>
+                    </button>
+                </Stop>
                 <div className="flex items-center gap-2">
-                    <Button
-                        leftIcon={<BoltIcon className="h-4 w-4" />}
-                        onClick={handleAutomate}
-                        size="sm"
-                        title="Create an automation rule that fires when this addon goes offline"
-                        variant="secondary"
-                    >
-                        Automate
-                    </Button>
-                    <Button onClick={() => setExpanded((v) => !v)} size="sm" variant="ghost">
-                        {expanded ? "Hide" : "Edit"}
-                    </Button>
+                    <Stop on={tv} onEnter={handleAutomate}>
+                        <Button
+                            leftIcon={<BoltIcon className="h-4 w-4" />}
+                            onClick={handleAutomate}
+                            size="sm"
+                            title="Create an automation rule that fires when this addon goes offline"
+                            variant="secondary"
+                        >
+                            Automate
+                        </Button>
+                    </Stop>
+                    <Stop on={tv} onEnter={toggle}>
+                        <Button onClick={toggle} size="sm" variant="ghost">
+                            {expanded ? "Hide" : "Edit"}
+                        </Button>
+                    </Stop>
                 </div>
             </div>
 
@@ -151,16 +195,18 @@ export function AddonHealthSettings({
                                 (optional — default probes the manifest)
                             </span>
                         </label>
-                        <input
-                            className={inputClass}
-                            id={`${fieldId1}-1`}
-                            onChange={(e) => setProbeUrl(e.target.value)}
-                            placeholder="https://… a catalog or status endpoint that only answers when the addon truly works"
-                            spellCheck={false}
-                            style={inputStyle}
-                            type="text"
-                            value={probeUrl}
-                        />
+                        {field(
+                            <input
+                                className={inputClass}
+                                onChange={(e) => setProbeUrl(e.target.value)}
+                                placeholder="https://… a catalog or status endpoint that only answers when the addon truly works"
+                                spellCheck={false}
+                                style={inputStyle}
+                                type="text"
+                                value={probeUrl}
+                            />,
+                            "health-probe-url"
+                        )}
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                         <div>
@@ -172,17 +218,19 @@ export function AddonHealthSettings({
                                 Failures before offline{" "}
                                 <span style={{ color: "var(--color-text-subtle)" }}>(1–10)</span>
                             </label>
-                            <input
-                                className={inputClass}
-                                id={`${fieldId1}-2`}
-                                max={10}
-                                min={1}
-                                onChange={(e) => setThreshold(e.target.value)}
-                                placeholder="1"
-                                style={inputStyle}
-                                type="number"
-                                value={threshold}
-                            />
+                            {field(
+                                <input
+                                    className={inputClass}
+                                    max={10}
+                                    min={1}
+                                    onChange={(e) => setThreshold(e.target.value)}
+                                    placeholder="1"
+                                    style={inputStyle}
+                                    type="number"
+                                    value={threshold}
+                                />,
+                                "health-threshold"
+                            )}
                         </div>
                         <div>
                             <label
@@ -193,17 +241,19 @@ export function AddonHealthSettings({
                                 Check interval, minutes{" "}
                                 <span style={{ color: "var(--color-text-subtle)" }}>(5–1440)</span>
                             </label>
-                            <input
-                                className={inputClass}
-                                id={`${fieldId1}-3`}
-                                max={1440}
-                                min={5}
-                                onChange={(e) => setIntervalMin(e.target.value)}
-                                placeholder="global default"
-                                style={inputStyle}
-                                type="number"
-                                value={interval}
-                            />
+                            {field(
+                                <input
+                                    className={inputClass}
+                                    max={1440}
+                                    min={5}
+                                    onChange={(e) => setIntervalMin(e.target.value)}
+                                    placeholder="global default"
+                                    style={inputStyle}
+                                    type="number"
+                                    value={interval}
+                                />,
+                                "health-interval"
+                            )}
                         </div>
                     </div>
                     <p className="text-[11px]" style={{ color: "var(--color-text-subtle)" }}>
@@ -212,9 +262,23 @@ export function AddonHealthSettings({
                         way. Clearing a field returns it to the default.
                     </p>
                     <div className="flex justify-end">
-                        <Button disabled={saving} onClick={handleSave} size="sm" variant="primary">
-                            {saving ? "Saving…" : "Save settings"}
-                        </Button>
+                        <Stop
+                            on={tv}
+                            onEnter={() => {
+                                if (!saving) {
+                                    handleSave();
+                                }
+                            }}
+                        >
+                            <Button
+                                disabled={saving}
+                                onClick={handleSave}
+                                size="sm"
+                                variant="primary"
+                            >
+                                {saving ? "Saving…" : "Save settings"}
+                            </Button>
+                        </Stop>
                     </div>
                 </div>
             )}

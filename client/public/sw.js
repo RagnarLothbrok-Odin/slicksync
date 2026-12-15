@@ -22,7 +22,7 @@
 
 // Bump these names to force every installed client to drop what it has
 // cached: the activate handler below deletes any cache whose name is not
-// one of these two. Hashed filenames mean a cached asset can never be
+// one of the names below. Hashed filenames mean a cached asset can never be
 // WRONG, but a navigation served from the pages cache (which only happens
 // when the network is slow) hands back HTML that points at an older build's
 // hashes - and those are cached forever. One bump clears that out.
@@ -41,9 +41,29 @@ let imagePutsSinceTrim = 0;
 const DEVELOPMENT =
     new URL(self.location.href).searchParams.has("development") ||
     ["localhost", "127.0.0.1", "[::1]"].includes(self.location.hostname);
+// Hashed assets from every build this install has seen stay cached until
+// dropped; past this many, the oldest go first (a few builds' worth).
+const STATIC_CACHE_MAX = 800;
+let staticPutsSinceTrim = 0;
+// The small static "You're offline" page (public/offline.html), stored at
+// install so there is always something to show. A navigation that failed
+// with nothing cached for it used to throw, and the browser showed its own
+// error page - with no address bar to recover from in an installed app.
+// Bump the version whenever offline.html changes so every install takes the
+// new copy (the old cache is deleted on activate like the others).
+const OFFLINE_CACHE = "slicksync-offline-v1";
+const OFFLINE_URL = "/offline.html";
 
-self.addEventListener("install", () => {
+self.addEventListener("install", (event) => {
     self.skipWaiting();
+    // Best effort: a failed fetch here must not stop the worker installing,
+    // since push goes through it too.
+    event.waitUntil(
+        caches
+            .open(OFFLINE_CACHE)
+            .then((cache) => cache.add(new Request(OFFLINE_URL, { cache: "reload" })))
+            .catch(() => {})
+    );
 });
 
 self.addEventListener("activate", (event) => {
@@ -57,7 +77,10 @@ self.addEventListener("activate", (event) => {
                     .filter((n) =>
                         DEVELOPMENT
                             ? n.startsWith("slicksync-")
-                            : n !== STATIC_CACHE && n !== PAGES_CACHE && n !== IMAGE_CACHE
+                            : n !== STATIC_CACHE &&
+                              n !== PAGES_CACHE &&
+                              n !== IMAGE_CACHE &&
+                              n !== OFFLINE_CACHE
                     )
                     .map((n) => caches.delete(n))
             );
@@ -101,7 +124,27 @@ self.addEventListener("fetch", (event) => {
                 }
                 const res = await fetch(req);
                 if (res.ok) {
-                    cache.put(req, res.clone());
+                    cache
+                        .put(req, res.clone())
+                        .then(() => {
+                            staticPutsSinceTrim += 1;
+                            if (staticPutsSinceTrim < 25) {
+                                return;
+                            }
+                            staticPutsSinceTrim = 0;
+                            return cache.keys().then((keys) => {
+                                if (keys.length <= STATIC_CACHE_MAX) {
+                                    return;
+                                }
+                                // Cache keys come back in insertion order: drop the oldest.
+                                return Promise.all(
+                                    keys
+                                        .slice(0, keys.length - STATIC_CACHE_MAX + 100)
+                                        .map((k) => cache.delete(k))
+                                );
+                            });
+                        })
+                        .catch(() => {});
                 }
                 // A hashed asset that the server no longer has means this page came
                 // from a build that is gone - the one way a cached shell can leave
@@ -169,7 +212,7 @@ self.addEventListener("fetch", (event) => {
                         cache.put(req, res.clone());
                     }
                     return res;
-                } catch (cause) {
+                } catch {
                     const hit = await cache.match(req);
                     if (hit) {
                         return hit;
@@ -180,7 +223,13 @@ self.addEventListener("fetch", (event) => {
                     if (any) {
                         return any;
                     }
-                    throw new Error("offline with empty cache", { cause });
+                    // Nothing saved at all: the plain offline page, which reloads by
+                    // itself once the connection is back.
+                    const offline = await caches.match(OFFLINE_URL, { cacheName: OFFLINE_CACHE });
+                    if (offline) {
+                        return offline;
+                    }
+                    throw new Error("offline with empty cache");
                 }
             })()
         );
@@ -217,28 +266,127 @@ self.addEventListener("push", (event) => {
     event.waitUntil(self.registration.showNotification(title, options));
 });
 
+// Which kind of device this is, so a re-subscribe can reach the right route.
+// The page writes the hint (lib/pushHint.ts) when push is turned on and
+// clears it when it is turned off; without a hint nothing is re-sent, so a
+// browser holding both an admin session and a person's device can never file
+// a new endpoint under the wrong one.
+function readPushHint() {
+    return new Promise((resolve) => {
+        try {
+            const open = indexedDB.open("slicksync-push", 1);
+            open.onupgradeneeded = () => open.result.createObjectStore("kv");
+            open.onerror = () => resolve(null);
+            open.onsuccess = () => {
+                try {
+                    const get = open.result.transaction("kv").objectStore("kv").get("hint");
+                    get.onsuccess = () => resolve(get.result || null);
+                    get.onerror = () => resolve(null);
+                } catch {
+                    resolve(null);
+                }
+            };
+        } catch {
+            resolve(null);
+        }
+    });
+}
+
+function keyFromBase64Url(s) {
+    const raw = atob(
+        (s + "=".repeat((4 - (s.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/")
+    );
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) {
+        out[i] = raw.charCodeAt(i);
+    }
+    return out;
+}
+
+// The browser rotated or dropped the push subscription: the server would keep
+// pushing to a dead endpoint. Best effort - subscribe again with the same key
+// and hand the new endpoint to the same route the page used.
+self.addEventListener("pushsubscriptionchange", (event) => {
+    event.waitUntil(
+        (async () => {
+            try {
+                const hint = await readPushHint();
+                if (!hint?.publicKey) {
+                    return;
+                }
+                const oldKey = event.oldSubscription?.options?.applicationServerKey;
+                const sub =
+                    event.newSubscription ||
+                    (await self.registration.pushManager.subscribe({
+                        applicationServerKey: oldKey || keyFromBase64Url(hint.publicKey),
+                        userVisibleOnly: true,
+                    }));
+                const userAgent = self.navigator ? self.navigator.userAgent : undefined;
+                const post = (path, body, headers) =>
+                    fetch(`/api${path}`, {
+                        body: JSON.stringify(body),
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json", ...(headers || {}) },
+                        method: "POST",
+                    });
+                const person = hint.kind === "person" && hint.userId && hint.authKey;
+                const headers = person ? { "x-stremio-auth": hint.authKey } : undefined;
+                if (person) {
+                    await post(
+                        "/public-library/push/subscribe",
+                        { subscription: sub.toJSON(), userAgent, userId: hint.userId },
+                        headers
+                    );
+                } else if (hint.kind === "admin") {
+                    await post("/push/subscribe", { ...sub.toJSON(), userAgent });
+                } else {
+                    return;
+                }
+                const oldEndpoint = event.oldSubscription?.endpoint;
+                if (oldEndpoint && oldEndpoint !== sub.endpoint) {
+                    await (person
+                        ? post(
+                              "/public-library/push/unsubscribe",
+                              { endpoint: oldEndpoint, userId: hint.userId },
+                              headers
+                          )
+                        : post("/push/unsubscribe", { endpoint: oldEndpoint })
+                    ).catch(() => {});
+                }
+            } catch {}
+        })()
+    );
+});
+
 self.addEventListener("notificationclick", (event) => {
     event.notification.close();
     const target = event.notification.data?.url || "/";
+    const targetHref = new URL(target, self.location.origin).href.split("#")[0];
     event.waitUntil(
         self.clients
             .matchAll({ includeUncontrolled: true, type: "window" })
             .then(async (clientList) => {
-                // Focus an existing SlickSync tab and navigate it, rather than opening
-                // a duplicate, when one is already open.
-                for (const client of clientList) {
-                    if ("focus" in client) {
-                        try {
-                            await client.navigate(target);
-                        } catch {
-                            /* A failed navigation still leaves a tab that can be focused. */
-                        }
-                        return client.focus();
+                const open = () =>
+                    self.clients.openWindow ? self.clients.openWindow(target) : undefined;
+                // A window already on the target just gets focus.
+                const onTarget = clientList.find(
+                    (c) => "focus" in c && c.url.split("#")[0] === targetHref
+                );
+                if (onTarget) {
+                    return onTarget.focus();
+                }
+                // Otherwise reuse a window the person is not looking at. A focused one
+                // may be mid-typing, so it is never navigated out from under them.
+                const idle = clientList.find((c) => "focus" in c && "navigate" in c && !c.focused);
+                if (idle) {
+                    try {
+                        const moved = await idle.navigate(target);
+                        return (moved || idle).focus();
+                    } catch {
+                        return open();
                     }
                 }
-                if (self.clients.openWindow) {
-                    return self.clients.openWindow(target);
-                }
+                return open();
             })
     );
 });

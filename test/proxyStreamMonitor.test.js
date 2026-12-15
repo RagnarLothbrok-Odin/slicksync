@@ -21,6 +21,22 @@ test("parseDisplayName: non-parenthesized year with trailing release tags", () =
     assert.equal(parseDisplayName("Send.Help.2026.WEB-DL.mkv"), "Send Help (2026)");
 });
 
+test("parseDisplayName: underscores separate words like dots do", () => {
+    // Read as a film called "Resident Evil 2026": no poster, no details.
+    assert.equal(
+        parseDisplayName(
+            "Resident_Evil_2026_2160p_MA_WEB-DL_H265_SDR_DDP_Atmos_5_1_English-HONE.mkv"
+        ),
+        "Resident Evil (2026)"
+    );
+    assert.equal(
+        parseDisplayName("Blade_Runner_2049_2017_1080p_BluRay.mkv"),
+        "Blade Runner 2049 (2017)"
+    );
+    assert.equal(parseDisplayName("Some_Film_1979_2024_Remastered_1080p.mkv"), "Some Film (1979)");
+    assert.equal(parseDisplayName("Resident.Evil.2026.MULTI.1080p.mkv"), "Resident Evil (2026)");
+});
+
 test("parseDisplayName: parenthesized year with nothing after it", () => {
     assert.equal(parseDisplayName("Movie.Title.(2020).mkv"), "Movie Title (2020)");
 });
@@ -178,4 +194,80 @@ test("parseDisplayName: a second year that dates an edition is not the release y
         parseDisplayName("Movie.Name.1998.2000.Special.Edition.1080p.mkv"),
         "Movie Name (1998)"
     );
+});
+
+// --- fetchStreamHistory (streamStart.js reads it) ---------------------------
+
+test("fetchStreamHistory: one answer is reused for a minute, and nothing is asked without a poller or a sign-in", async (t) => {
+    const monitor = require("../server/utils/proxyStreamMonitor");
+    const realFetch = global.fetch;
+    t.after(() => {
+        global.fetch = realFetch;
+        monitor._test.reset();
+    });
+    let asked = 0;
+    global.fetch = async (url) => {
+        asked++;
+        assert.equal(
+            String(url),
+            "https://aiostreams.example.com/api/v1/dashboard/streams/history?limit=200"
+        );
+        return new Response(
+            JSON.stringify({
+                data: {
+                    entries: [
+                        {
+                            endedAt: 6000,
+                            lastSeenAt: 5000,
+                            startedAt: 1000,
+                            targetKey: "usenet:abc:0:",
+                            username: "sam",
+                        },
+                        { lastSeenAt: 2500, startedAt: 2000, targetKey: "proxy:xyz", username: "" },
+                        { startedAt: 3000, username: "sam" },
+                    ],
+                    total: 3,
+                },
+                success: true,
+            }),
+            { headers: { "Content-Type": "application/json" }, status: 200 }
+        );
+    };
+
+    monitor._test.reset();
+    assert.equal(await monitor.fetchStreamHistory("acct-1"), null);
+    assert.equal(asked, 0);
+
+    monitor._test.setMonitored("acct-1");
+    monitor._test.setHistorySource("https://aiostreams.example.com", "session=test");
+    assert.equal(await monitor.fetchStreamHistory("someone-else"), null);
+    const first = await monitor.fetchStreamHistory("acct-1", 10_000_000);
+    assert.equal(first.total, 3);
+    assert.deepEqual(first.entries, [
+        { aiostreamsUser: "sam", lastSeenAt: 5000, startedAt: 1000, targetKey: "usenet:abc:0:" },
+        {
+            aiostreamsUser: "__unattributed__",
+            lastSeenAt: 2500,
+            startedAt: 2000,
+            targetKey: "proxy:xyz",
+        },
+    ]);
+    await monitor.fetchStreamHistory("acct-1", 10_030_000);
+    assert.equal(asked, 1);
+    await monitor.fetchStreamHistory("acct-1", 10_061_000);
+    assert.equal(asked, 2);
+});
+
+test("fetchStreamHistory: an AIOStreams without the route answers nothing", async (t) => {
+    const monitor = require("../server/utils/proxyStreamMonitor");
+    const realFetch = global.fetch;
+    t.after(() => {
+        global.fetch = realFetch;
+        monitor._test.reset();
+    });
+    global.fetch = async () => new Response("Not found", { status: 404 });
+    monitor._test.reset();
+    monitor._test.setMonitored("acct-1");
+    monitor._test.setHistorySource("https://aiostreams.example.com", "session=test");
+    assert.equal(await monitor.fetchStreamHistory("acct-1"), null);
 });

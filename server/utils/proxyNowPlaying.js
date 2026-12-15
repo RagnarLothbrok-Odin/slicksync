@@ -11,7 +11,12 @@
 // native session lingers as "active" after the provider's final checkpoint.
 // Kept at the same ~5min margin above that window as before (was 20 vs 15).
 const RECENTLY_CLOSED_MS = 23 * 60 * 1000;
-const { proxyDisplayTitle } = require("./proxyTitle");
+const {
+    proxyDisplayTitle,
+    isOpaqueStreamName,
+    proxyEpisode,
+    TITLE_PENDING_NAME,
+} = require("./proxyTitle");
 // Same title or not - by IMDb id where both sides have one, else by the
 // tidied name. See titleMatch.js for why "contains" was not good enough.
 const { normalizeTitle, pairMatches } = require("./titleMatch");
@@ -44,11 +49,284 @@ const PAUSED_STALE_MS = 3 * 60 * 1000;
 // Addresses already announced as a new device by this process.
 const announcedDevices = new Set();
 
+// Who a stream from an address that isn't the household's is shown as
+// (see unknownDevices.js). One per address, never a real person's id.
+const unknownDeviceUser = (ip) => ({
+    avatarUrl: null,
+    colorIndex: 0,
+    email: null,
+    id: `unknown-device:${ip}`,
+    useGravatar: false,
+    username: "Unknown device",
+});
+
+// Native rows the player itself reported, live: Stremio's player events, a
+// Jellyfin-type server's sessions list, AIOStreams' Watch State. Each names
+// who is watching, which a stream credited by the login's fallback list only
+// guesses.
+const APP_REPORTED = new Set(["stremio", "jellyfin", "aiostreams"]);
+// Of those, the ones that keep confirming while it plays and say when it
+// pauses, with the player's real position: their card outranks a stream the
+// proxy can only see is open, so the proxy card isn't shown as well.
+const PLAYER_OWNS_CARD = new Set(["stremio", "jellyfin"]);
+
 /** How a proxy row is known, for comparing against a library title. */
 const describe = (row) => ({
     id: row.metadataItemId || null,
     titles: [proxyDisplayTitle(row), row.displayName].filter(Boolean),
 });
+
+/** A stream named only by an opaque id (a usenet or cache hash) that no lookup matched. */
+const hasNoReadableName = (row) =>
+    !(row.metadataItemId || row.metadataName) && isOpaqueStreamName(proxyDisplayTitle(row));
+
+/** Someone signed in to the AIOStreams server: their playback goes through its proxy. */
+const playsThroughAiostreams = (u) =>
+    u.providerType === "jellyfin" && u.jellyfinServerKind === "aiostreams";
+
+// A server's sessions list drops a viewing whose app stopped checking in
+// (AIOStreams' after about five minutes), so an app can go quiet while it
+// still plays. A stream that kept reading this long after the app's last
+// word is still playing, not paused.
+const APP_QUIET_STILL_PLAYING_MS = 3 * 60 * 1000;
+
+// How far before the stream opened a native session may have started or
+// last been written and still be this viewing (the provider's own clock and
+// its checkpoint cadence run a little apart from the proxy's).
+const OPAQUE_BORROW_SLACK_MS = 2 * 60 * 1000;
+
+/**
+ * The one native session of a person that is evidently the same viewing as a
+ * proxy stream with no readable title: written or started at or after the
+ * stream's start minus 2 minutes, and not finished. None or several -> null
+ * (a film they just finished or a second candidate must never be shown as
+ * the proxied content).
+ */
+function borrowForOpaqueStream(sessions, streamStart) {
+    const { hasReachedEnd } = require("./sessionTracker");
+    const since = streamStart.getTime() - OPAQUE_BORROW_SLACK_MS;
+    const candidates = sessions.filter((np) => {
+        if (!np.item || hasReachedEnd(np.lastPosition, np.totalDuration)) {
+            return false;
+        }
+        const started =
+            np.watchedAtTimestamp ?? (np.startTime ? new Date(np.startTime).getTime() : null);
+        const stamps = [started, np.reportedAtTimestamp].filter((t) => Number.isFinite(t));
+        return stamps.length > 0 && Math.max(...stamps) >= since;
+    });
+    return candidates.length === 1 ? candidates[0] : null;
+}
+
+/**
+ * A stream named only by an opaque id that is the same file as an earlier
+ * stream with a readable name (the same usenet download or link, played
+ * again - a resume usually is) gets that name. The same file is the same
+ * title, so this is certain, not a guess. Changes the rows in memory only.
+ */
+async function nameFromSameFile(prisma, accountId, rows) {
+    const opaque = rows.filter(
+        (r) =>
+            r.url &&
+            !r.metadataItemId &&
+            !r.metadataName &&
+            isOpaqueStreamName(proxyDisplayTitle(r))
+    );
+    if (!opaque.length) {
+        return;
+    }
+    let earlier = [];
+    try {
+        earlier =
+            (await prisma.proxyStreamSession.findMany({
+                orderBy: { startTime: "desc" },
+                select: {
+                    displayName: true,
+                    filename: true,
+                    id: true,
+                    metadataItemId: true,
+                    metadataItemType: true,
+                    metadataName: true,
+                    posterUrl: true,
+                    url: true,
+                },
+                where: { accountId, url: { in: [...new Set(opaque.map((r) => r.url))] } },
+            })) || [];
+    } catch {
+        return;
+    }
+    for (const row of opaque) {
+        const named = earlier.find(
+            (e) => e.url === row.url && e.id !== row.id && !isOpaqueStreamName(proxyDisplayTitle(e))
+        );
+        if (!named) {
+            continue;
+        }
+        for (const f of [
+            "filename",
+            "displayName",
+            "posterUrl",
+            "metadataItemId",
+            "metadataItemType",
+            "metadataName",
+        ]) {
+            row[f] = named[f];
+        }
+    }
+}
+
+/**
+ * A person signed in to a Jellyfin-type server whose app recorded this title
+ * during this stream and has gone quiet: they paused it (or stopped, with the
+ * player still holding the stream open). Such a server lists a viewing for as
+ * long as it plays, so its silence means it is not playing - unlike a Nuvio or
+ * Stremio library, which only writes at a pause or stop anyway. Exactly one
+ * such person -> their saved spot as a paused viewing; none or several -> null.
+ *
+ * Only the times the app itself gave count (when its viewing began, and when
+ * it ended - at the pause): a session row refreshed later says nothing new.
+ *
+ * A stream with no readable name can't be compared by title. Then only people
+ * signed in to the AIOStreams server count (their playback is what goes
+ * through its proxy), the title must not be one another stream is showing,
+ * and exactly one such session qualifies - its title is this stream's.
+ */
+async function pausedOnJellyfin(
+    prisma,
+    accountId,
+    users,
+    described,
+    streamStart,
+    { nameUnknown = false, takenElsewhere = () => false } = {}
+) {
+    const ids = users
+        .filter((u) => u.providerType === "jellyfin" && (!nameUnknown || playsThroughAiostreams(u)))
+        .map((u) => u.id);
+    if (!ids.length) {
+        return null;
+    }
+    const since = new Date(streamStart.getTime() - OPAQUE_BORROW_SLACK_MS);
+    let rows;
+    try {
+        rows =
+            (await prisma.watchSession.findMany({
+                orderBy: { updatedAt: "desc" },
+                take: 20,
+                where: {
+                    accountId,
+                    OR: [
+                        { endTime: { gte: since } },
+                        { isActive: true, startTime: { gte: since } },
+                    ],
+                    userId: { in: ids },
+                },
+            })) || [];
+    } catch {
+        return null;
+    }
+    const { hasReachedEnd } = require("./sessionTracker");
+    const hits = rows.filter((s) => {
+        if (!(s.lastPosition > 0) || hasReachedEnd(s.lastPosition, s.totalDuration)) {
+            return false;
+        }
+        const item = { id: s.itemId, name: s.itemName, type: s.itemType };
+        return nameUnknown ? !takenElsewhere(item) : pairMatches(described, item);
+    });
+    if (new Set(hits.map((s) => s.userId)).size !== 1) {
+        return null;
+    }
+    if (nameUnknown && hits.length !== 1) {
+        return null;
+    }
+    const s = hits[0];
+    return {
+        item: {
+            episode: s.episode ?? null,
+            id: s.itemId,
+            name: s.itemName,
+            poster: s.poster || null,
+            season: s.season ?? null,
+            type: s.itemType,
+        },
+        lastPosition: s.lastPosition,
+        paused: true,
+        // When the app last spoke for it: the pause.
+        reportedAtTimestamp: (s.endTime || s.updatedAt).getTime(),
+        totalDuration: s.totalDuration || null,
+        userId: s.userId,
+        videoId: s.videoId || null,
+    };
+}
+
+// The resume guess: how far back a checkpoint may be, and how close a second
+// one may sit before neither is picked.
+const RESUME_GUESS_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const RESUME_GUESS_TIE_MS = 10 * 60 * 1000;
+
+/**
+ * While an unnamed stream plays and the app has not said what it is (Nuvio
+ * only writes at pause and stop), the person's most recent unfinished title
+ * - the one Continue Watching offers to resume - is very likely it. Shown as
+ * a guess (item.guessed). A checkpoint the app wrote while this stream was
+ * open (a pause) counts too: it is the strongest sign of all, and it stays
+ * after the app's own entry goes quiet, so a paused stream keeps its title. Nothing unfinished, a second
+ * unfinished title checkpointed within minutes of it, or a title they
+ * dismissed from Continue Watching: no guess.
+ */
+async function guessResumedTitle(prisma, accountId, userId, streamStart) {
+    const { RESUME_MIN_POSITION_MS, RESUME_MAX_RATIO } = require("./continueWatching");
+    const start = streamStart.getTime();
+    let rows;
+    try {
+        rows = await prisma.watchSession.findMany({
+            orderBy: { updatedAt: "desc" },
+            take: 20,
+            where: {
+                accountId,
+                lastPosition: { gte: RESUME_MIN_POSITION_MS },
+                totalDuration: { not: null },
+                updatedAt: { gte: new Date(start - RESUME_GUESS_MAX_AGE_MS) },
+                userId,
+            },
+        });
+    } catch {
+        return null;
+    }
+    const unfinished = rows.filter(
+        (r) => r.totalDuration > 0 && r.lastPosition / r.totalDuration < RESUME_MAX_RATIO
+    );
+    if (!unfinished.length) {
+        return null;
+    }
+    const [first, second] = unfinished;
+    if (second && first.updatedAt.getTime() - second.updatedAt.getTime() < RESUME_GUESS_TIE_MS) {
+        return null;
+    }
+    try {
+        const dismissed = await prisma.dismissedContinueWatching.findFirst({
+            where: { accountId, showId: first.itemId, userId },
+        });
+        if (dismissed) {
+            return null;
+        }
+    } catch {
+        /* not dismissed as far as is known */
+    }
+    return {
+        item: {
+            episode: first.episode ?? null,
+            guessed: true,
+            id: first.itemId,
+            name: first.itemName,
+            poster: first.poster || null,
+            season: first.season ?? null,
+            type: first.itemType,
+        },
+        lastPosition: first.lastPosition,
+        reportedAtTimestamp: first.updatedAt.getTime(),
+        totalDuration: first.totalDuration,
+        videoId: first.videoId || null,
+    };
+}
 
 async function mergeProxyNowPlaying(
     prisma,
@@ -104,6 +382,7 @@ async function mergeProxyNowPlaying(
     if (!confirming) {
         proxySessions = [];
     }
+    await nameFromSameFile(prisma, accountId, proxySessions);
 
     if (proxySessions.length === 0 && recentlyClosedSessions.length === 0) {
         return watchSessionNowPlaying;
@@ -187,7 +466,13 @@ async function mergeProxyNowPlaying(
     // session) rather than a guess - only confident resolutions get written
     // back into ipAffinityByIp, so a guess can never reinforce itself into a
     // permanent wrong answer.
-    function disambiguateMatch(candidates, proxyRow, clientIp, confidentIfUnique) {
+    function disambiguateMatch(
+        candidates,
+        proxyRow,
+        clientIp,
+        confidentIfUnique,
+        streamStart = null
+    ) {
         if (candidates.length <= 1) {
             return { confident: confidentIfUnique, user: candidates[0] || null };
         }
@@ -212,6 +497,28 @@ async function mergeProxyNowPlaying(
         );
         if (titleMatch) {
             return { confident: true, user: titleMatch };
+        }
+
+        // A Stremio app saves to the account the moment it opens something. Once
+        // that library has been read since this stream began and nothing was
+        // opened, the stream is not that app's. Two profiles of one person on one
+        // home network share an address, so the address below can't tell them
+        // apart - this can. A guess still, so never learned as affinity.
+        if (streamStart) {
+            const stremioSaves = require("./stremioSaves");
+            const left = candidates.filter(
+                (u) =>
+                    !(
+                        u.providerType === "stremio" &&
+                        stremioSaves.openedNothingSince(u.id, streamStart)
+                    )
+            );
+            if (left.length === 1) {
+                return { confident: false, user: left[0] };
+            }
+            if (left.length > 1) {
+                candidates = left;
+            }
         }
 
         // No title-match signal available (common while a stream is mid-playback
@@ -268,6 +575,19 @@ async function mergeProxyNowPlaying(
         }
         groupedByTitle.get(key).push(proxy);
     }
+    // Titles the streams with a readable name are showing: a stream named by a
+    // hash is never one of those.
+    const namedStreams = proxySessions.filter((p) => !hasNoReadableName(p)).map(describe);
+    const takenElsewhere = (item) => !!item && namedStreams.some((d) => pairMatches(d, item));
+    // Streams from an address that isn't the household's: their own card as
+    // "Unknown device", never anyone's title, saved spot or address.
+    const unknownByIp = await require("./unknownDevices").unknownAddresses(
+        prisma,
+        accountId,
+        [...proxySessions, ...recentlyClosedSessions].map((p) => p.clientIp)
+    );
+    const fromUnknownDevice = (rows) =>
+        rows.length > 0 && rows.every((p) => unknownByIp.has(p.clientIp));
 
     for (const group of groupedByTitle.values()) {
         // Use the most recently active row in the group as the representative
@@ -297,6 +617,11 @@ async function mergeProxyNowPlaying(
             representative.updatedAt
         );
 
+        // Every connection of this viewing is from an address that isn't theirs.
+        const unknownDevice = fromUnknownDevice(group)
+            ? unknownByIp.get(representative.clientIp)
+            : null;
+
         let candidates = [];
         // True only when `candidates` came from a genuinely unique match
         // (username or email), not an arbitrary configured list - a fallback
@@ -321,16 +646,101 @@ async function mergeProxyNowPlaying(
             candidates = fallbackUserIds.map((id) => usersById.get(id)).filter(Boolean);
         }
 
-        if (candidates.length === 0) {
+        // Unless the login's username names one person, it only says whose login
+        // it is (the profiles sharing its email) or guesses (the fallback list).
+        // A person's own app reporting this title says who is watching, someone
+        // those don't name included (a person signed in to an AIOStreams or
+        // Jellyfin server through the same login) - otherwise the stream showed
+        // as a second card under one of those profiles next to the app's own
+        // card. Never learned as affinity: the address is the household's, the
+        // report is about this one viewing.
+        const described = describe(representative);
+        let reported = null;
+        let pausedReport = null;
+        // The app's own live entry for a stream with no readable name.
+        let unnamedReport = null;
+        if (!(directMatch || unknownDevice)) {
+            // A name to compare by, or - for a stream named by a hash - the time:
+            // an app's viewing that began or reported during this stream, from
+            // someone whose playback goes through the AIOStreams proxy (see
+            // borrowForOpaqueStream).
+            const nameUnknown = hasNoReadableName(representative);
+            const reporters = [];
+            for (const u of users) {
+                const theirs = (watchSessionsByUserId.get(u.id) || []).filter((np) =>
+                    APP_REPORTED.has(np.source)
+                );
+                if (!nameUnknown) {
+                    if (theirs.some((np) => pairMatches(described, np.item))) {
+                        reporters.push({ np: null, u });
+                    }
+                } else if (playsThroughAiostreams(u)) {
+                    const np = borrowForOpaqueStream(
+                        theirs.filter((e) => !takenElsewhere(e.item)),
+                        earliestStartTime
+                    );
+                    if (np) {
+                        reporters.push({ np, u });
+                    }
+                }
+            }
+            if (reporters.length === 1) {
+                reported = reporters[0].u;
+                unnamedReport = reporters[0].np;
+            }
+            const candidateHasIt = candidates.some((u) => {
+                const theirs = watchSessionsByUserId.get(u.id) || [];
+                return nameUnknown
+                    ? !!borrowForOpaqueStream(theirs, earliestStartTime)
+                    : theirs.some((np) => pairMatches(described, np.item));
+            });
+            // Nobody's app is reporting it right now: someone whose Jellyfin-type
+            // app reported it during this stream and went quiet has paused it -
+            // or is still playing, when the stream kept reading long after.
+            if (!(reporters.length || candidateHasIt)) {
+                pausedReport = await pausedOnJellyfin(
+                    prisma,
+                    accountId,
+                    users,
+                    described,
+                    earliestStartTime,
+                    { nameUnknown, takenElsewhere }
+                );
+                reported = pausedReport ? usersById.get(pausedReport.userId) || null : null;
+                if (!reported) {
+                    pausedReport = null;
+                }
+                if (
+                    pausedReport &&
+                    representative.lastSeenAt.getTime() >
+                        pausedReport.reportedAtTimestamp + APP_QUIET_STILL_PLAYING_MS
+                ) {
+                    // Counted on from the app's last word, as an estimate.
+                    pausedReport = {
+                        ...pausedReport,
+                        paused: false,
+                        positionAt: pausedReport.reportedAtTimestamp,
+                        stillPlaying: true,
+                    };
+                }
+            }
+        }
+
+        if (!unknownDevice && candidates.length === 0 && !reported) {
             continue; // no direct match and no usable fallback - skip rather than guess
         }
 
-        const { user, confident } = disambiguateMatch(
-            candidates,
-            representative,
-            representative.clientIp,
-            candidatesAreRealMatch
-        );
+        const { user, confident } = unknownDevice
+            ? { confident: false, user: unknownDeviceUser(representative.clientIp) }
+            : reported
+              ? { confident: false, user: reported }
+              : disambiguateMatch(
+                    candidates,
+                    representative,
+                    representative.clientIp,
+                    candidatesAreRealMatch,
+                    earliestStartTime
+                );
         if (!user) {
             continue;
         }
@@ -366,7 +776,6 @@ async function mergeProxyNowPlaying(
                 .catch(() => undefined); // best-effort, never blocks building the Now Playing list
         }
 
-        const described = describe(representative);
         if (!coveredByUser.has(user.id)) {
             coveredByUser.set(user.id, []);
         }
@@ -378,7 +787,45 @@ async function mergeProxyNowPlaying(
         // as if it were the proxied content. User identity (avatar/username/
         // email) is about the person, not the content, so any of their entries
         // can supply it.
-        const existing = theirSessions.find((np) => pairMatches(described, np.item)) || null;
+        let existing =
+            theirSessions.find((np) => pairMatches(described, np.item)) ||
+            pausedReport ||
+            unnamedReport;
+        // A stream whose only name is an opaque id (a usenet or cache hash the
+        // lookup could not match) can never match by title. Native may still be
+        // showing THIS viewing under its real name - borrow it only when exactly
+        // one of their sessions is evidently this one (see borrowForOpaqueStream).
+        // Otherwise the card says the title is not known yet; it never prints the id.
+        const titlePending =
+            !(existing || representative.metadataItemId || representative.metadataName) &&
+            isOpaqueStreamName(proxyDisplayTitle(representative));
+        if (titlePending) {
+            existing = borrowForOpaqueStream(theirSessions, earliestStartTime);
+            // Nothing from the app yet: the title they were partway through.
+            if (!(existing || unknownDevice)) {
+                existing = await guessResumedTitle(prisma, accountId, user.id, earliestStartTime);
+            }
+            if (existing) {
+                // The native entry is now this card; it must not also be listed below.
+                coveredByUser.get(user.id).push({
+                    id: existing.item.id || null,
+                    titles: [existing.item.name].filter(Boolean),
+                });
+            }
+        }
+        // The player itself said this - Stremio's player events
+        // (utils/stremioAddonEvents.js), a Jellyfin-type server's sessions list
+        // (utils/jellyfinLive.js): its real position and its pause outrank a
+        // stream the proxy can only see is open. That row stays as it is, in the
+        // loop below.
+        if (PLAYER_OWNS_CARD.has(existing?.source)) {
+            continue;
+        }
+        // Its saves to the account say the same, a little later (stremioSaves.js).
+        if (existing?.source === "stremio-saves") {
+            existing.carriedByProxy = true;
+            continue;
+        }
         const existingTitleMatches = !!existing;
         // An open connection cannot override a player's pause or stop state.
         // Direct reports are retained in the final pass below.
@@ -389,27 +836,51 @@ async function mergeProxyNowPlaying(
         ) {
             continue;
         }
+        // A matched show's episode, read from the stream's name: the card says
+        // "Season 2, Episode 6" and gets the episode's name like any other
+        // (nowPlayingEstimate.js), before the app itself reports the viewing.
+        const episode = titlePending ? null : proxyEpisode(representative);
 
         result.push({
             item: existingTitleMatches
                 ? existing.item
                 : {
-                      episode: null,
                       // The matched title's id, type and name where the lookup found one.
                       id: representative.metadataItemId || null,
-                      name: proxyDisplayTitle(representative) || "Unknown",
-                      poster: representative.posterUrl || null,
-                      season: null,
+                      name: titlePending
+                          ? TITLE_PENDING_NAME
+                          : proxyDisplayTitle(representative) || "Unknown",
                       type: representative.metadataItemType || null,
-                      year:
-                          ((representative.displayName || "").match(/\((\d{4})\)\s*$/) || [])[1] ||
-                          null,
+                      year: titlePending
+                          ? null
+                          : ((representative.displayName || "").match(/\((\d{4})\)\s*$/) ||
+                                [])[1] || null,
+                      ...(titlePending ? { titlePending: true } : {}),
+                      episode: episode ? episode.episode : null,
+                      poster: titlePending ? null : representative.posterUrl || null,
+                      season: episode ? episode.season : null,
                   },
             // Same borrow-if-same-title rule as item/videoId above - the proxy
             // itself has no semantic playback position (it only sees byte-range
             // requests), so this is native's data riding along on the proxy's
             // liveness signal, not something the proxy actually knows.
             lastPosition: existingTitleMatches ? (existing.lastPosition ?? null) : null,
+            // When playback stood at lastPosition: the checkpoint's own time, or the
+            // stream's start if it began after that. The card adds the time played
+            // since, as "About 19:04 of 1:35:50", while the stream is live.
+            // A live report that already moved its position on says when it stood
+            // there (positionAt); counting from its report time as well would add
+            // the time since twice. Paused: it stands still.
+            positionAt:
+                existing?.paused === true ||
+                !existingTitleMatches ||
+                typeof existing.lastPosition !== "number"
+                    ? null
+                    : typeof existing.positionAt === "number"
+                      ? existing.positionAt
+                      : typeof existing.reportedAtTimestamp === "number"
+                        ? Math.max(existing.reportedAtTimestamp, earliestStartTime.getTime())
+                        : null,
             totalDuration: existingTitleMatches ? (existing.totalDuration ?? null) : null,
             user: theirSessions[0]?.user ?? {
                 avatarUrl: user.avatarUrl || null,
@@ -420,6 +891,13 @@ async function mergeProxyNowPlaying(
                 username: user.username || user.email,
             },
             videoId: existingTitleMatches ? existing.videoId : null,
+            // Their app saved it at a pause and has said nothing since (pausedOnJellyfin).
+            ...(pausedReport?.paused ? { paused: true } : {}),
+            // A guessed title's position is its last checkpoint plus the time played
+            // since; so is one whose app went quiet while the stream played on.
+            ...(existing?.item?.guessed || pausedReport?.stillPlaying
+                ? { positionEstimated: true }
+                : {}),
             ...(existingTitleMatches && existing.stremioAppUrl
                 ? { nuvioAppUrl: existing.nuvioAppUrl, stremioAppUrl: existing.stremioAppUrl }
                 : {}),
@@ -486,12 +964,21 @@ async function mergeProxyNowPlaying(
                 positionUpdatedAt: existing?.playback?.positionUpdatedAt || null,
                 state: "unknown",
             },
+            // When this stream was last reconfirmed live (the poll cycle that
+            // found it still open) - what the "Live - updated 8 s ago" label on the
+            // cards counts from. Display only; nothing here merges on it.
+            // A paused card counts from the pause instead ("Paused · 3 min ago").
+            reportedAtTimestamp: pausedReport?.paused
+                ? pausedReport.reportedAtTimestamp
+                : mostRecentPollConfirmation.getTime(),
             source: "aiostreams-proxy",
             startTime: earliestStartTime,
             // Proxy startTime/liveness is the authoritative signal here, not
             // whatever the WatchSession entry (if any) happened to record.
             watchedAt: earliestStartTime.toISOString(),
             watchedAtTimestamp: earliestStartTime.getTime(),
+            // What the card's "Who is this?" shows (when it was first seen, how much it watched).
+            ...(unknownDevice ? { unknownDevice } : {}),
         });
     }
 
@@ -500,6 +987,10 @@ async function mergeProxyNowPlaying(
     // drop it so an exited stream doesn't linger in Now Playing for the length
     // of native's freshness window.
     for (const closed of recentlyClosedSessions) {
+        // A stranger's stream ending says nothing about the household's own viewings.
+        if (unknownByIp.has(closed.clientIp)) {
+            continue;
+        }
         const aiostreamsUserLower = (closed.aiostreamsUser || "").toLowerCase();
         let candidates = [];
         const directMatch = userByUsername.get(aiostreamsUserLower);
@@ -533,7 +1024,10 @@ async function mergeProxyNowPlaying(
         // Superseded when the proxy is currently carrying this title (the proxy
         // entry above replaces it), or recently finished carrying it (stale echo).
         const matches = (streams) => !!streams && streams.some((d) => pairMatches(d, np.item));
-        const isSuperseded = matches(active) || matches(ended);
+        const isSuperseded =
+            np.source === "stremio-saves"
+                ? matches(ended) && !matches(active)
+                : !PLAYER_OWNS_CARD.has(np.source) && (matches(active) || matches(ended));
         const directReport =
             np.playback?.evidence === "player" ||
             np.playback?.evidence === "event" ||
@@ -566,4 +1060,4 @@ async function notifyNewDevice(prisma, accountId, user, clientIp) {
     }
 }
 
-module.exports = { mergeProxyNowPlaying };
+module.exports = { guessResumedTitle, mergeProxyNowPlaying, nameFromSameFile };

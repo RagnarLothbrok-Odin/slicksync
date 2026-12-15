@@ -25,7 +25,9 @@ module.exports = ({
     const router = express.Router();
 
     const ensureDefaultAccount = async () => {
-        const privatePassword = process.env.PRIVATE_ACCOUNT_PASSWORD || "private-mode";
+        // Only ever seeded as a placeholder (sign-in doesn't use it), so unless the
+        // operator set one it is random rather than a well-known word.
+        const privatePassword = require("../utils/auth").defaultAccountPassword();
         const defaultSyncPayload = JSON.stringify({
             enabled: false,
             frequency: "0",
@@ -923,8 +925,8 @@ module.exports = ({
         // waiting for the scheduler's own month-rollover check. Defaults to the
         // most recently completed month (same target the scheduler picks);
         // optionally accepts { month: "YYYY-MM" } to regenerate/test a specific
-        // one. No webhook required - generateAndPostMosaic falls back to a
-        // plain push+bell text summary when cfg.webhookUrl is unset.
+        // one. No webhook required - the recap goes to the bell and as a push
+        // either way, and the collage to Discord when cfg.webhookUrl is set.
         router.post("/mosaic/generate-now", async (req, res) => {
             try {
                 const accountId = getAccountId(req) || "default";
@@ -1463,14 +1465,17 @@ module.exports = ({
                         typeof syncCfg.accountTimezone === "string" &&
                         syncCfg.accountTimezone.trim()
                     ),
-                    animeSeasonalRow:
-                        syncCfg && typeof syncCfg === "object" && syncCfg.animeSeasonalRow === true,
                     autoplayTrailerStartMuted:
                         syncCfg &&
                         typeof syncCfg === "object" &&
                         typeof syncCfg.autoplayTrailerStartMuted === "boolean"
                             ? syncCfg.autoplayTrailerStartMuted
                             : true,
+                    autoRestartEnabled: !(
+                        syncCfg &&
+                        typeof syncCfg === "object" &&
+                        syncCfg.autoRestartEnabled === false
+                    ),
                     autoUpdateEnabled:
                         syncCfg &&
                         typeof syncCfg === "object" &&
@@ -1564,14 +1569,6 @@ module.exports = ({
                         typeof syncCfg.keyHealth === "object"
                             ? syncCfg.keyHealth
                             : {},
-                    keyPoolAutoRetire:
-                        syncCfg &&
-                        typeof syncCfg === "object" &&
-                        syncCfg.keyPoolAutoRetire === true,
-                    keyPoolQuotaWeighting:
-                        syncCfg &&
-                        typeof syncCfg === "object" &&
-                        syncCfg.keyPoolQuotaWeighting === true,
                     lastRecoveryKitExportAt:
                         syncCfg && typeof syncCfg === "object"
                             ? syncCfg.lastRecoveryKitExportAt || null
@@ -1600,9 +1597,6 @@ module.exports = ({
                         typeof syncCfg.mdblistApiKeyBackup === "string"
                             ? syncCfg.mdblistApiKeyBackup
                             : "",
-                    mdblistApiKeyPool: Array.isArray(syncCfg?.mdblistApiKeyPool)
-                        ? syncCfg.mdblistApiKeyPool.filter((k) => typeof k === "string")
-                        : [],
                     mode:
                         syncCfg && typeof syncCfg === "object" && syncCfg.mode === "advanced"
                             ? "advanced"
@@ -1617,6 +1611,14 @@ module.exports = ({
                         syncCfg.notifyDigestFrequency === "weekly"
                             ? "weekly"
                             : "daily",
+                    notifyDigestHour:
+                        syncCfg &&
+                        typeof syncCfg === "object" &&
+                        Number.isInteger(syncCfg.notifyDigestHour) &&
+                        syncCfg.notifyDigestHour >= 0 &&
+                        syncCfg.notifyDigestHour <= 23
+                            ? syncCfg.notifyDigestHour
+                            : 9,
                     notifyOnActivity:
                         syncCfg && typeof syncCfg === "object"
                             ? syncCfg.notifyOnActivity === true
@@ -1647,6 +1649,10 @@ module.exports = ({
                         syncCfg && typeof syncCfg === "object"
                             ? syncCfg.notifyOnInvite === true
                             : false,
+                    notifyOnMembership:
+                        syncCfg && typeof syncCfg === "object"
+                            ? syncCfg.notifyOnMembership !== false
+                            : true,
                     notifyOnMosaic:
                         syncCfg && typeof syncCfg === "object"
                             ? syncCfg.notifyOnMosaic === true
@@ -1695,9 +1701,6 @@ module.exports = ({
                         typeof syncCfg.omdbApiKeyBackup === "string"
                             ? syncCfg.omdbApiKeyBackup
                             : "",
-                    omdbApiKeyPool: Array.isArray(syncCfg?.omdbApiKeyPool)
-                        ? syncCfg.omdbApiKeyPool.filter((k) => typeof k === "string")
-                        : [],
                     ownAddress,
                     publicBaseUrl:
                         syncCfg &&
@@ -1705,11 +1708,6 @@ module.exports = ({
                         typeof syncCfg.publicBaseUrl === "string"
                             ? syncCfg.publicBaseUrl
                             : "",
-                    quotaAutopilot:
-                        syncCfg && typeof syncCfg === "object" && syncCfg.quotaAutopilot === true,
-                    quotaAutopilotPercent: Number.isFinite(Number(syncCfg?.quotaAutopilotPercent))
-                        ? Number(syncCfg?.quotaAutopilotPercent)
-                        : 90,
                     rpdbApiKey:
                         syncCfg &&
                         typeof syncCfg === "object" &&
@@ -1722,9 +1720,6 @@ module.exports = ({
                         typeof syncCfg.rpdbApiKeyBackup === "string"
                             ? syncCfg.rpdbApiKeyBackup
                             : "",
-                    rpdbApiKeyPool: Array.isArray(syncCfg?.rpdbApiKeyPool)
-                        ? syncCfg.rpdbApiKeyPool.filter((k) => typeof k === "string")
-                        : [],
                     safe:
                         syncCfg && typeof syncCfg === "object" && typeof syncCfg.safe === "boolean"
                             ? syncCfg.safe
@@ -1749,9 +1744,6 @@ module.exports = ({
                         typeof syncCfg.tmdbApiKeyBackup === "string"
                             ? syncCfg.tmdbApiKeyBackup
                             : "",
-                    tmdbApiKeyPool: Array.isArray(syncCfg?.tmdbApiKeyPool)
-                        ? syncCfg.tmdbApiKeyPool.filter((k) => typeof k === "string")
-                        : [],
                     traktClientId:
                         syncCfg &&
                         typeof syncCfg === "object" &&
@@ -1781,6 +1773,35 @@ module.exports = ({
                         typeof syncCfg.webhookUrl === "string"
                             ? syncCfg.webhookUrl
                             : "",
+                    // { line, kind, at, version } for the card's one status line, and the zone the hour is read in (null = server clock)
+                    ...require("../utils/selfUpdate").autoUpdateView(syncCfg),
+                    animeSeasonalRow:
+                        syncCfg && typeof syncCfg === "object" && syncCfg.animeSeasonalRow === true,
+                    keyPoolAutoRetire:
+                        syncCfg &&
+                        typeof syncCfg === "object" &&
+                        syncCfg.keyPoolAutoRetire === true,
+                    keyPoolQuotaWeighting:
+                        syncCfg &&
+                        typeof syncCfg === "object" &&
+                        syncCfg.keyPoolQuotaWeighting === true,
+                    mdblistApiKeyPool: Array.isArray(syncCfg?.mdblistApiKeyPool)
+                        ? syncCfg.mdblistApiKeyPool.filter((k) => typeof k === "string")
+                        : [],
+                    omdbApiKeyPool: Array.isArray(syncCfg?.omdbApiKeyPool)
+                        ? syncCfg.omdbApiKeyPool.filter((k) => typeof k === "string")
+                        : [],
+                    quotaAutopilot:
+                        syncCfg && typeof syncCfg === "object" && syncCfg.quotaAutopilot === true,
+                    quotaAutopilotPercent: Number.isFinite(Number(syncCfg?.quotaAutopilotPercent))
+                        ? Number(syncCfg?.quotaAutopilotPercent)
+                        : 90,
+                    rpdbApiKeyPool: Array.isArray(syncCfg?.rpdbApiKeyPool)
+                        ? syncCfg.rpdbApiKeyPool.filter((k) => typeof k === "string")
+                        : [],
+                    tmdbApiKeyPool: Array.isArray(syncCfg?.tmdbApiKeyPool)
+                        ? syncCfg.tmdbApiKeyPool.filter((k) => typeof k === "string")
+                        : [],
                 };
 
                 return res.json(response);
@@ -1822,6 +1843,7 @@ module.exports = ({
                         typeof syncCfg.autoplayTrailerStartMuted === "boolean"
                             ? syncCfg.autoplayTrailerStartMuted
                             : true,
+                    autoRestartEnabled: syncCfg.autoRestartEnabled !== false,
                     autoUpdateEnabled: syncCfg.autoUpdateEnabled === true,
                     autoUpdateHour: Number.isInteger(syncCfg.autoUpdateHour)
                         ? syncCfg.autoUpdateHour
@@ -1888,6 +1910,12 @@ module.exports = ({
                     notifyDigestEnabled: syncCfg.notifyDigestEnabled === true,
                     notifyDigestFrequency:
                         syncCfg.notifyDigestFrequency === "weekly" ? "weekly" : "daily",
+                    notifyDigestHour:
+                        Number.isInteger(syncCfg.notifyDigestHour) &&
+                        syncCfg.notifyDigestHour >= 0 &&
+                        syncCfg.notifyDigestHour <= 23
+                            ? syncCfg.notifyDigestHour
+                            : 9,
                     notifyOnActivity: syncCfg.notifyOnActivity === true,
                     notifyOnAddonHealth: syncCfg.notifyOnAddonHealth === true,
                     notifyOnAutomation:
@@ -1897,6 +1925,7 @@ module.exports = ({
                     notifyOnBackup: syncCfg.notifyOnBackup === true,
                     notifyOnConnectionHealth: syncCfg.notifyOnConnectionHealth !== false,
                     notifyOnInvite: syncCfg.notifyOnInvite === true,
+                    notifyOnMembership: syncCfg.notifyOnMembership !== false,
                     notifyOnMosaic: syncCfg.notifyOnMosaic === true,
                     notifyOnProxyHealth: syncCfg.notifyOnProxyHealth === true,
                     notifyOnRecoveryKitStale: syncCfg.notifyOnRecoveryKitStale === true,
@@ -1964,12 +1993,14 @@ module.exports = ({
                 mode: "normal",
                 notifyDigestEnabled: false,
                 notifyDigestFrequency: "daily",
+                notifyDigestHour: 9,
                 notifyOnActivity: false,
                 notifyOnAddonHealth: false,
                 notifyOnAutomation: true,
                 notifyOnBackup: false,
                 notifyOnConnectionHealth: true,
                 notifyOnInvite: false,
+                notifyOnMembership: true,
                 notifyOnMosaic: false,
                 notifyOnProxyHealth: false,
                 notifyOnRecoveryKitStale: false,
@@ -2004,12 +2035,14 @@ module.exports = ({
                 notifyOnBackup,
                 notifyOnProxyHealth,
                 notifyOnConnectionHealth,
+                notifyOnMembership,
                 notifyOnUpdateAvailable,
                 notifyOnRecoveryKitStale,
                 notifyOnMosaic,
                 notifyOnAutomation,
                 notifyDigestEnabled,
                 notifyDigestFrequency,
+                notifyDigestHour,
                 accountTimezone,
                 vaultCurrency,
                 enableWatchlist,
@@ -2123,6 +2156,12 @@ module.exports = ({
                                 ? baseCfg.autoplayTrailerStartMuted
                                 : true
                             : !!autoplayTrailerStartMuted,
+                    // Restart itself when the health check keeps failing (start.sh). On by
+                    // default; start.sh reads the mirror file written below.
+                    autoRestartEnabled:
+                        req.body?.autoRestartEnabled === undefined
+                            ? baseCfg.autoRestartEnabled !== false
+                            : req.body.autoRestartEnabled === true,
                     autoUpdateEnabled:
                         req.body?.autoUpdateEnabled === undefined
                             ? baseCfg.autoUpdateEnabled === true
@@ -2276,6 +2315,14 @@ module.exports = ({
                               : baseCfg.notifyDigestFrequency === "weekly"
                                 ? "weekly"
                                 : "daily",
+                    notifyDigestHour:
+                        Number.isInteger(notifyDigestHour) &&
+                        notifyDigestHour >= 0 &&
+                        notifyDigestHour <= 23
+                            ? notifyDigestHour
+                            : Number.isInteger(baseCfg.notifyDigestHour)
+                              ? baseCfg.notifyDigestHour
+                              : 9,
                     notifyOnActivity:
                         notifyOnActivity === undefined
                             ? baseCfg.notifyOnActivity === undefined
@@ -2310,6 +2357,10 @@ module.exports = ({
                                 ? false
                                 : baseCfg.notifyOnInvite
                             : !!notifyOnInvite,
+                    notifyOnMembership:
+                        notifyOnMembership === undefined
+                            ? baseCfg.notifyOnMembership !== false
+                            : !!notifyOnMembership,
                     notifyOnMosaic:
                         notifyOnMosaic === undefined
                             ? baseCfg.notifyOnMosaic === undefined
@@ -2500,6 +2551,7 @@ module.exports = ({
                         webhookUrl === undefined ? baseCfg.webhookUrl || null : webhookUrl || null,
                 };
 
+                require("../utils/bootNotes").writeAutoRestartFlag(nextCfg.autoRestartEnabled);
                 try {
                     await prisma.appAccount.update({
                         data: { sync: nextCfg },
@@ -2516,6 +2568,11 @@ module.exports = ({
                 const scopedWhere = require("../utils/helpers").scopedWhere;
                 const decryptLocal = require("../utils/encryption").decrypt;
                 const schedulerReq = { appAccountId: DEFAULT_ACCOUNT_ID };
+                if (INSTANCE_TYPE !== "public") {
+                    require("../utils/backup")
+                        .refreshBackupZone(prisma)
+                        .catch(() => {});
+                }
                 scheduleSyncs(
                     nextMinutes,
                     prisma,
@@ -2589,6 +2646,9 @@ module.exports = ({
             if (notifyOnConnectionHealth !== undefined) {
                 partial.notifyOnConnectionHealth = !!notifyOnConnectionHealth;
             }
+            if (notifyOnMembership !== undefined) {
+                partial.notifyOnMembership = !!notifyOnMembership;
+            }
             if (notifyOnUpdateAvailable !== undefined) {
                 partial.notifyOnUpdateAvailable = !!notifyOnUpdateAvailable;
             }
@@ -2607,6 +2667,13 @@ module.exports = ({
             if (notifyDigestFrequency !== undefined) {
                 partial.notifyDigestFrequency =
                     notifyDigestFrequency === "weekly" ? "weekly" : "daily";
+            }
+            if (
+                Number.isInteger(notifyDigestHour) &&
+                notifyDigestHour >= 0 &&
+                notifyDigestHour <= 23
+            ) {
+                partial.notifyDigestHour = notifyDigestHour;
             }
             if (typeof accountTimezone === "string" && accountTimezone.trim()) {
                 partial.accountTimezone = accountTimezone.trim();
@@ -2703,6 +2770,12 @@ module.exports = ({
                     data: { sync: JSON.stringify(nextCfg) },
                     where: { id: req.appAccountId },
                 });
+            }
+            // The nightly backup follows the Timezone setting: re-aim it if that changed.
+            if (INSTANCE_TYPE !== "public") {
+                require("../utils/backup")
+                    .refreshBackupZone(prisma)
+                    .catch(() => {});
             }
             // Reschedule heap with new config (scheduler will re-seed on next scheduleSyncs call)
             const { reloadGroupAddons } = require("../routes/users");
@@ -2903,6 +2976,192 @@ module.exports = ({
         }
     });
 
+    // How this account has arranged SlickSync: page order, hidden and folded
+    // sections, its own menu bar, density, start page and so on. Loose JSON
+    // like themePref (the client owns the shape and always falls back to the
+    // default), stored on AppAccount.sync.arrange so it follows the account to
+    // every device. Capped so a runaway client can't bloat the row.
+    const ARRANGE_MAX_BYTES = 64 * 1024;
+    router.get("/arrange", async (req, res) => {
+        try {
+            const accountId = INSTANCE_TYPE === "public" ? req.appAccountId : DEFAULT_ACCOUNT_ID;
+            if (!accountId) {
+                return res.status(401).json({ message: "Unauthorized" });
+            }
+            if (INSTANCE_TYPE !== "public") {
+                await ensureDefaultAccount();
+            }
+            const acc = await prisma.appAccount.findUnique({
+                select: { sync: true },
+                where: { id: accountId },
+            });
+            let syncCfg = acc?.sync;
+            if (typeof syncCfg === "string") {
+                try {
+                    syncCfg = JSON.parse(syncCfg);
+                } catch {
+                    syncCfg = null;
+                }
+            }
+            const arrange =
+                syncCfg &&
+                typeof syncCfg === "object" &&
+                syncCfg.arrange &&
+                typeof syncCfg.arrange === "object"
+                    ? syncCfg.arrange
+                    : null;
+            return res.json({ arrange });
+        } catch {
+            return res.status(500).json({ message: "Failed to read your arrangement" });
+        }
+    });
+
+    router.put("/arrange", async (req, res) => {
+        try {
+            const accountId = INSTANCE_TYPE === "public" ? req.appAccountId : DEFAULT_ACCOUNT_ID;
+            if (!accountId) {
+                return res.status(401).json({ message: "Unauthorized" });
+            }
+            if (INSTANCE_TYPE !== "public") {
+                await ensureDefaultAccount();
+            }
+            const { arrange } = req.body || {};
+            if (arrange !== null && (typeof arrange !== "object" || Array.isArray(arrange))) {
+                return res.status(400).json({ message: "arrange must be an object or null" });
+            }
+            if (arrange && Buffer.byteLength(JSON.stringify(arrange)) > ARRANGE_MAX_BYTES) {
+                return res.status(413).json({ message: "That arrangement is too large to save" });
+            }
+            const acc = await prisma.appAccount.findUnique({
+                select: { sync: true },
+                where: { id: accountId },
+            });
+            let syncCfg = acc?.sync;
+            if (typeof syncCfg === "string") {
+                try {
+                    syncCfg = JSON.parse(syncCfg);
+                } catch {
+                    syncCfg = null;
+                }
+            }
+            if (!syncCfg || typeof syncCfg !== "object") {
+                syncCfg = {};
+            }
+            const nextCfg = { ...syncCfg, arrange: arrange || undefined };
+            try {
+                await prisma.appAccount.update({
+                    data: { sync: nextCfg },
+                    where: { id: accountId },
+                });
+            } catch {
+                await prisma.appAccount.update({
+                    data: { sync: JSON.stringify(nextCfg) },
+                    where: { id: accountId },
+                });
+            }
+            return res.json({ arrange: arrange || null });
+        } catch {
+            return res.status(500).json({ message: "Failed to save your arrangement" });
+        }
+    });
+
+    // How the option you are on stands out in pop-up menus (Settings → Themes →
+    // Menu highlight). Loose JSON like arrange: the client owns the shape and
+    // falls back to the default for anything it doesn't know. Its own key on
+    // AppAccount.sync so saving it never touches themePref, whose PUT replaces
+    // the whole object.
+    const MENU_HIGHLIGHT_MAX_BYTES = 4 * 1024;
+    router.get("/menu-highlight", async (req, res) => {
+        try {
+            const accountId = INSTANCE_TYPE === "public" ? req.appAccountId : DEFAULT_ACCOUNT_ID;
+            if (!accountId) {
+                return res.status(401).json({ message: "Unauthorized" });
+            }
+            if (INSTANCE_TYPE !== "public") {
+                await ensureDefaultAccount();
+            }
+            const acc = await prisma.appAccount.findUnique({
+                select: { sync: true },
+                where: { id: accountId },
+            });
+            let syncCfg = acc?.sync;
+            if (typeof syncCfg === "string") {
+                try {
+                    syncCfg = JSON.parse(syncCfg);
+                } catch {
+                    syncCfg = null;
+                }
+            }
+            const menuHighlight =
+                syncCfg &&
+                typeof syncCfg === "object" &&
+                syncCfg.menuHighlight &&
+                typeof syncCfg.menuHighlight === "object"
+                    ? syncCfg.menuHighlight
+                    : null;
+            return res.json({ menuHighlight });
+        } catch {
+            return res.status(500).json({ message: "Failed to read your menu highlight" });
+        }
+    });
+
+    router.put("/menu-highlight", async (req, res) => {
+        try {
+            const accountId = INSTANCE_TYPE === "public" ? req.appAccountId : DEFAULT_ACCOUNT_ID;
+            if (!accountId) {
+                return res.status(401).json({ message: "Unauthorized" });
+            }
+            if (INSTANCE_TYPE !== "public") {
+                await ensureDefaultAccount();
+            }
+            const { menuHighlight } = req.body || {};
+            if (
+                menuHighlight !== null &&
+                (typeof menuHighlight !== "object" || Array.isArray(menuHighlight))
+            ) {
+                return res.status(400).json({ message: "menuHighlight must be an object or null" });
+            }
+            if (
+                menuHighlight &&
+                Buffer.byteLength(JSON.stringify(menuHighlight)) > MENU_HIGHLIGHT_MAX_BYTES
+            ) {
+                return res
+                    .status(413)
+                    .json({ message: "That menu highlight is too large to save" });
+            }
+            const acc = await prisma.appAccount.findUnique({
+                select: { sync: true },
+                where: { id: accountId },
+            });
+            let syncCfg = acc?.sync;
+            if (typeof syncCfg === "string") {
+                try {
+                    syncCfg = JSON.parse(syncCfg);
+                } catch {
+                    syncCfg = null;
+                }
+            }
+            if (!syncCfg || typeof syncCfg !== "object") {
+                syncCfg = {};
+            }
+            const nextCfg = { ...syncCfg, menuHighlight: menuHighlight || undefined };
+            try {
+                await prisma.appAccount.update({
+                    data: { sync: nextCfg },
+                    where: { id: accountId },
+                });
+            } catch {
+                await prisma.appAccount.update({
+                    data: { sync: JSON.stringify(nextCfg) },
+                    where: { id: accountId },
+                });
+            }
+            return res.json({ menuHighlight: menuHighlight || null });
+        } catch {
+            return res.status(500).json({ message: "Failed to save your menu highlight" });
+        }
+    });
+
     // POST /account-sync/discover-nuvio - point at a self-hosted Nuvio backend
     // and let it configure itself from /.well-known/nuvio, rather than making
     // the operator copy an anon key out of `./nuvio credentials` by hand.
@@ -2994,7 +3253,12 @@ module.exports = ({
             const decryptLocal = require("../utils/encryption").decrypt;
 
             const accountId = INSTANCE_TYPE === "public" ? req.appAccountId : DEFAULT_ACCOUNT_ID;
-            const syncReq = { appAccountId: accountId, body: {}, headers: {} };
+            const syncReq = {
+                appAccountId: accountId,
+                body: {},
+                headers: {},
+                syncSource: "sync_all",
+            };
 
             const groups = await prisma.group.findMany({
                 select: { id: true },
@@ -3095,6 +3359,7 @@ module.exports = ({
                 data: { apiKeyHash: encrypted },
                 where: { id: req.appAccountId },
             });
+            require("../utils/apiKeyIndex").markKeysChanged();
             // Return the full key ONCE
             return res.json({ apiKey: key });
         } catch (e) {
@@ -3183,13 +3448,24 @@ module.exports = ({
             if (!entry) {
                 return res.status(404).json({ message: "AI Services not configured" });
             }
-            const decryptLocal = require("../utils/encryption").decrypt;
+            // Same limit and the same History as the Vault card's own eye icon.
+            const vaultAccess = require("../utils/vaultAccess");
+            if (!vaultAccess.takeRevealSlot(accountId)) {
+                return res.status(429).json({ message: vaultAccess.LIMIT_MESSAGE });
+            }
+            const decrypt = require("../utils/encryption").decrypt;
             let secret;
             try {
-                secret = decryptLocal(entry.encryptedSecret, req);
+                secret = decrypt(entry.encryptedSecret, req);
             } catch {
                 return res.status(500).json({ message: "Failed to decrypt secret" });
             }
+            await vaultAccess.recordVaultAccess(prisma, {
+                accountId,
+                action: "shown",
+                entryId: entry.id,
+                req,
+            });
             res.json({ secret });
         } catch (e) {
             console.error("Error revealing AI services key:", e);
@@ -3324,6 +3600,14 @@ module.exports = ({
                     data,
                     where: { id: existing.id },
                 });
+                if (trimmedKey) {
+                    await require("../utils/vaultAccess").recordVaultAccess(prisma, {
+                        accountId,
+                        action: "changed",
+                        entryId: existing.id,
+                        req,
+                    });
+                }
                 const verdict = await verifyAndRecordAiServices(accountId, updated);
                 return res.json({ configured: true, ...verdict });
             }
@@ -3347,6 +3631,12 @@ module.exports = ({
                     testConfig,
                     testType: "openai_compatible",
                 },
+            });
+            await require("../utils/vaultAccess").recordVaultAccess(prisma, {
+                accountId,
+                action: "added",
+                entryId: created.id,
+                req,
             });
             const verdict = await verifyAndRecordAiServices(accountId, created);
             return res.status(201).json({ configured: true, ...verdict });
@@ -3748,9 +4038,21 @@ module.exports = ({
                 return res.status(401).json({ error: "Unauthorized" });
             }
             const { restoreTrashItem } = require("../utils/trash");
-            return res.json(await restoreTrashItem(prisma, accountId, req.params.id));
+            // A person whose membership ended comes back with { days } (0 = no end
+            // date) or { expiresAt }; the restore refuses without one.
+            const { days, expiresAt } = req.body || {};
+            const options = {};
+            if (days !== undefined) {
+                options.days = days;
+            } else if (expiresAt !== undefined) {
+                options.expiresAt = expiresAt;
+            }
+            return res.json(await restoreTrashItem(prisma, accountId, req.params.id, options));
         } catch (e) {
-            return res.status(500).json({ error: publicMessage(e, "Restore failed") });
+            const status = e && (e.status === 400 || e.status === 404) ? e.status : 500;
+            return res
+                .status(status)
+                .json({ error: status === 500 ? publicMessage(e, "Restore failed") : e.message });
         }
     });
 
@@ -3767,6 +4069,135 @@ module.exports = ({
             return res.json({ success: true });
         } catch (e) {
             return res.status(500).json({ error: publicMessage(e, "Failed to empty that item") });
+        }
+    });
+
+    // Where Vault alerts go (push, the bell, Discord). One key in the account
+    // settings, written alone (utils/accountSync.js) and holding only what
+    // differs from the default (everything on): { push?: false, bell?: false,
+    // discord?: false }. Read by utils/vaultMonitor.js.
+    router.get("/vault-alerts", async (req, res) => {
+        try {
+            const accountId = INSTANCE_TYPE === "public" ? req.appAccountId : DEFAULT_ACCOUNT_ID;
+            if (!accountId) {
+                return res.status(401).json({ error: "Unauthorized" });
+            }
+            const acc = await prisma.appAccount.findUnique({
+                select: { sync: true },
+                where: { id: accountId },
+            });
+            let cfg = acc?.sync;
+            if (typeof cfg === "string") {
+                try {
+                    cfg = JSON.parse(cfg);
+                } catch {
+                    cfg = {};
+                }
+            }
+            const { _test } = require("../utils/vaultMonitor");
+            return res.json(_test.vaultChannels(cfg || {}));
+        } catch (e) {
+            return res
+                .status(500)
+                .json({ error: publicMessage(e, "Failed to read Vault alert settings") });
+        }
+    });
+
+    router.post("/vault-alerts", async (req, res) => {
+        try {
+            const accountId = INSTANCE_TYPE === "public" ? req.appAccountId : DEFAULT_ACCOUNT_ID;
+            if (!accountId) {
+                return res.status(401).json({ error: "Unauthorized" });
+            }
+            const body = req.body || {};
+            const { _test } = require("../utils/vaultMonitor");
+            const acc = await prisma.appAccount.findUnique({
+                select: { sync: true },
+                where: { id: accountId },
+            });
+            let cfg = acc?.sync;
+            if (typeof cfg === "string") {
+                try {
+                    cfg = JSON.parse(cfg);
+                } catch {
+                    cfg = {};
+                }
+            }
+            const next = { ..._test.vaultChannels(cfg || {}) };
+            for (const k of ["push", "bell", "discord"]) {
+                if (typeof body[k] === "boolean") {
+                    next[k] = body[k];
+                }
+            }
+            // Only what differs from the default is stored.
+            const stored = {};
+            for (const k of ["push", "bell", "discord"]) {
+                if (next[k] === false) {
+                    stored[k] = false;
+                }
+            }
+            const ok = await require("../utils/accountSync").setAccountSyncKeys(prisma, accountId, {
+                vaultAlerts: stored,
+            });
+            if (!ok) {
+                return res.status(500).json({ error: "Could not save Vault alert settings" });
+            }
+            return res.json(next);
+        } catch (e) {
+            return res
+                .status(500)
+                .json({ error: publicMessage(e, "Failed to save Vault alert settings") });
+        }
+    });
+
+    // Clear on the bell, undoable: holds what Clear is about to remove in the
+    // Trash first (utils/trash.js), then does what POST /users/notifications/state
+    // { clearAll } does. Answers with the new bell state and the Trash id.
+    router.post("/bell/clear", async (req, res) => {
+        try {
+            const accountId = INSTANCE_TYPE === "public" ? req.appAccountId : DEFAULT_ACCOUNT_ID;
+            if (!accountId) {
+                return res.status(401).json({ error: "Unauthorized" });
+            }
+            const trash = require("../utils/trash");
+            let trashId = null;
+            try {
+                trashId = (await trash.archiveBellClear(prisma, accountId)).id;
+            } catch (e) {
+                console.warn("[Bell] could not hold the cleared rows:", e?.message);
+            }
+            const bell = require("../utils/bellState");
+            await bell.dismissStored(prisma, accountId);
+            const state = await bell.updateBellState(prisma, accountId, { clearAll: true });
+            try {
+                require("../utils/liveEvents").emitLive(accountId, "notification");
+            } catch {
+                /* live nudge is optional */
+            }
+            return res.json({ state, trashId });
+        } catch (e) {
+            return res
+                .status(500)
+                .json({ error: publicMessage(e, "Failed to clear notifications") });
+        }
+    });
+
+    // The background jobs and when each last ran (utils/jobStatus.js). These
+    // are instance-wide, so on the public multi-tenant instance they are not
+    // shown to accounts at all.
+    router.get("/jobs", async (req, res) => {
+        try {
+            if (INSTANCE_TYPE === "public") {
+                return res.json({ available: false, jobs: [] });
+            }
+            if (!(req.appAccountId || getAccountId(req))) {
+                return res.status(401).json({ error: "Unauthorized" });
+            }
+            return res.json({ available: true, jobs: require("../utils/jobStatus").listJobs() });
+        } catch (e) {
+            return res
+                .status(500)
+                .json({ error: publicMessage(e, "Failed to read background jobs") });
         }
     });
 

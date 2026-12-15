@@ -1,5 +1,8 @@
 const express = require("express");
 const { publicMessage } = require("../utils/publicError");
+const { isOutage, OUTAGE_ANSWER } = require("../utils/outage");
+const { recentlyWatchedGroups, latestProfileLabel } = require("../utils/memberHome");
+const { buildStremioLinks, buildNuvioAppUrl } = require("../utils/appLinks");
 const jwt = require("jsonwebtoken");
 const { StremioAPIClient: _StremioAPIClient } = require("stremio-api-client");
 const { validateStremioAuthKey } = require("../utils/stremio");
@@ -7,7 +10,7 @@ const {
     startNuvioTvLogin,
     pollNuvioTvLogin,
     exchangeNuvioTvLogin,
-    isTokenExpired: _isTokenExpired,
+    isTokenExpired,
 } = require("../providers/nuvioAuth");
 const { makeCreateProvider } = require("../providers");
 const { encrypt: _encrypt, decrypt: _decrypt } = require("../utils/encryption");
@@ -26,12 +29,51 @@ module.exports = ({
     getCachedLibrary,
     setCachedLibrary,
     JWT_SECRET,
-    imageUpload,
+    imageUpload = require("../utils/helpers/multer").imageUpload,
 }) => {
     const { findLatestEpisode } = require("../utils/libraryHelpers");
-    const { getShares, getGroupMembers } = require("../utils/sharesManager");
+    // The other people in a person's groups (the caller left out)
+    async function getGroupMembers(prisma, accountId, userId) {
+        try {
+            const groups = await prisma.group.findMany({
+                select: { id: true, userIds: true },
+                where: { accountId },
+            });
+            const ids = new Set();
+            for (const group of groups) {
+                if (!group.userIds) {
+                    continue;
+                }
+                const userIds = JSON.parse(group.userIds);
+                if (userIds.includes(userId)) {
+                    userIds.forEach((id) => {
+                        if (id !== userId) {
+                            ids.add(id);
+                        }
+                    });
+                }
+            }
+            if (ids.size === 0) {
+                return [];
+            }
+            return await prisma.user.findMany({
+                select: {
+                    activityVisibility: true,
+                    colorIndex: true,
+                    email: true,
+                    id: true,
+                    username: true,
+                },
+                where: { accountId, id: { in: Array.from(ids) }, isActive: true },
+            });
+        } catch (error) {
+            console.error(`Failed to get group members for user ${userId}:`, error.message);
+            return [];
+        }
+    }
     const { getAccountId } = require("../utils/helpers");
     const createProvider = makeCreateProvider({ encrypt, getAccountId, prisma });
+    const { saveAvatarFile, removeAvatarFile, UPLOADED_AVATAR } = require("./avatars");
     const router = express.Router();
     function respondToDatabaseFailure(error, res) {
         const code = error?.code || error?.errorCode;
@@ -226,8 +268,8 @@ module.exports = ({
 
     // Nuvio's identity proof shape is different from Stremio's - a single
     // authKey Stremio re-validates identically on every call vs. a refresh
-    // token that Nuvio ROTATES on use. Proving identity (fresh OAuth exchange,
-    // or a live refreshNuvioToken call) happens at each call site below; this
+    // token that Nuvio ROTATES on use. Proving identity (a fresh OAuth exchange,
+    // or the caller's signed portal session) happens at each call site below; this
     // helper is the shared DB-side half - same USER_NOT_FOUND/USER_NOT_ACTIVE/
     // USER_NOT_IN_GROUP sentinels and the same self-healing re-persist pattern
     // getPublicUser uses for a rotated Stremio authKey, just keyed on
@@ -370,19 +412,113 @@ module.exports = ({
         return decoded?.provider === "jellyfin" && decoded?.sub === expectedUserId;
     }
 
+    function setPortalImageCookie(req, res, user) {
+        try {
+            const {
+                portalImageCookie,
+                PORTAL_IMAGE_COOKIE,
+            } = require("../utils/portalImageCookie");
+            const value = portalImageCookie.sign(
+                user.id,
+                user.accountId || DEFAULT_ACCOUNT_ID,
+                JWT_SECRET
+            );
+            res.cookie(PORTAL_IMAGE_COOKIE, value, {
+                httpOnly: true,
+                maxAge: 30 * 24 * 60 * 60 * 1000,
+                path: "/api",
+                sameSite: "lax",
+                secure: !!req.secure,
+            });
+        } catch {
+            /* pictures fall back to failing; the page itself still works */
+        }
+    }
+
+    // Stremio portal sessions work the same way. The person's Stremio key is
+    // checked once, at sign-in, and stays on the server; the browser keeps only
+    // this token, which works nowhere but here and runs out. A browser still
+    // holding the Stremio key itself (signed in before this) swaps it for a
+    // token on its next visit, and the key keeps working until it does.
+    function issueStremioSessionToken(userId) {
+        return jwt.sign({ provider: "stremio", sub: userId }, JWT_SECRET, {
+            expiresIn: NUVIO_SESSION_TTL,
+        });
+    }
+    function stremioSessionUserId(token) {
+        if (typeof token !== "string" || token.split(".").length !== 3) {
+            return null;
+        }
+        try {
+            const decoded = jwt.verify(token, JWT_SECRET);
+            return decoded?.provider === "stremio" && typeof decoded.sub === "string"
+                ? decoded.sub
+                : null;
+        } catch {
+            return null;
+        }
+    }
+    // The same checks getPublicUser makes, for someone already signed in.
+    async function getPublicUserBySession(token, targetId = null) {
+        const userId = stremioSessionUserId(token);
+        if (!userId || (targetId && targetId !== userId)) {
+            throw new Error("Authentication required");
+        }
+        const user = await prisma.user.findFirst({
+            select: {
+                accountId: true,
+                email: true,
+                id: true,
+                isActive: true,
+                protectedAddons: true,
+                stremioAuthKey: true,
+                username: true,
+            },
+            where: { id: userId, providerType: "stremio" },
+        });
+        if (!user) {
+            throw new Error("USER_NOT_FOUND");
+        }
+        if (!user.isActive) {
+            throw new Error("USER_NOT_ACTIVE");
+        }
+        const groups = await prisma.group.findMany({
+            select: { userIds: true },
+            where: { isActive: true },
+        });
+        const inGroup = groups.some((g) => {
+            try {
+                const ids = JSON.parse(g.userIds || "[]");
+                return Array.isArray(ids) && ids.includes(user.id);
+            } catch {
+                return false;
+            }
+        });
+        if (!inGroup) {
+            throw new Error("USER_NOT_IN_GROUP");
+        }
+        return user;
+    }
+    // A token or, from a browser signed in before tokens, the Stremio key.
+    function getStremioCaller(authKey, req, targetId = null) {
+        return stremioSessionUserId(authKey)
+            ? getPublicUserBySession(authKey, targetId)
+            : getPublicUser(authKey, req, targetId);
+    }
+
     // The person a Jellyfin sign-in belongs to: the same server user, active,
     // and in a group - the same rules getPublicUserNuvio applies. A fresh token
     // from the sign-in replaces the stored one (the server retires the old
     // token for the same device when it issues a new one).
     //
-    // Which server counts as "the same" depends on who is asking (serverMatch):
-    // on an instance serving strangers only the address the person was added
-    // with does (under either scheme), because the server id and user id in a
-    // sign-in are whatever the server at a typed-in address chooses to say. So
-    // someone whose server moves to a new address is reconnected by their admin
-    // before signing in here.
+    // Which server counts as "the same" is provenServerMatch's to say: the
+    // address the person was added with, and on a household's install another
+    // address only once the server stored for them accepts this sign-in's
+    // token - the server id and user id in a sign-in are whatever the server at
+    // a typed-in address chooses to say. So someone whose server moves to a new
+    // address is reconnected by their admin before signing in here.
     async function getPublicUserJellyfin(probe, login) {
-        const { serverMatch } = require("../utils/jellyfinConnect");
+        const { provenServerMatch } = require("../utils/jellyfinConnect");
         const { restrictsPrivateAddresses, addressToKeep } = require("../providers/jellyfinAuth");
         const personSelect = {
             accountId: true,
@@ -425,14 +561,11 @@ module.exports = ({
             }
             return { why: firstRefusal };
         };
+        const match = await provenServerMatch(prisma, probe, login);
         const candidates = await prisma.user.findMany({
             orderBy: { createdAt: "asc" },
             select: personSelect,
-            where: {
-                jellyfinUserId: login.userId,
-                providerType: "jellyfin",
-                ...serverMatch(probe, login),
-            },
+            where: { jellyfinUserId: login.userId, providerType: "jellyfin", ...match },
         });
         let chosen = candidates.length ? await choose(candidates) : null;
         // A household profile (utils/jellyfinProfiles.js) signs in as the person
@@ -440,7 +573,7 @@ module.exports = ({
         if (!candidates.length) {
             const owners = await prisma.user.findMany({
                 select: { id: true },
-                where: { providerType: "jellyfin", ...serverMatch(probe, login) },
+                where: { providerType: "jellyfin", ...match },
             });
             const profiles = owners.length
                 ? await prisma.jellyfinProfile.findMany({
@@ -566,9 +699,9 @@ module.exports = ({
         // someone who merely shares their email; only this person's row counts.
         let who;
         try {
-            who = await getPublicUser(authKey, req, user.id);
-        } catch (cause) {
-            throw new Error("Invalid auth key", { cause });
+            who = await getStremioCaller(authKey, req, user.id);
+        } catch {
+            throw new Error("Invalid auth key");
         }
         if (!who || who.id !== user.id) {
             throw new Error("Invalid auth key");
@@ -740,7 +873,7 @@ module.exports = ({
                 return res.status(400).json({ error: "Auth key is required" });
             }
 
-            const user = await getPublicUser(authKey, req);
+            const user = await getStremioCaller(authKey, req);
 
             // Fetch full user details including createdAt and expiresAt
             const fullUser = await prisma.user.findUnique({
@@ -757,6 +890,7 @@ module.exports = ({
 
             // Return user info (without sensitive data)
             res.json({
+                sessionToken: issueStremioSessionToken(fullUser.id),
                 success: true,
                 user: {
                     colorIndex: fullUser.colorIndex || 0,
@@ -820,7 +954,7 @@ module.exports = ({
             const authKeyToValidate = authKey;
 
             // Validate using getPublicUser which checks existence, active status, and group membership
-            const user = await getPublicUser(authKeyToValidate, req, userId || null);
+            const user = await getStremioCaller(authKeyToValidate, req, userId || null);
             if (userId && user.id !== userId) {
                 return res.status(403).json({
                     error: "Session mismatch",
@@ -829,6 +963,7 @@ module.exports = ({
             }
 
             res.json({
+                sessionToken: issueStremioSessionToken(user.id),
                 success: true,
                 user: {
                     email: user.email,
@@ -839,6 +974,9 @@ module.exports = ({
             });
         } catch (error) {
             console.error("Error validating user:", error);
+            if (isOutage(error)) {
+                return res.status(503).json(OUTAGE_ANSWER);
+            }
 
             // Handle specific errors
             if (error?.message === "USER_NOT_FOUND") {
@@ -1021,10 +1159,9 @@ module.exports = ({
         }
     });
 
-    // Validate a Nuvio user session (mirrors /validate) - given userId, loads
-    // that user's own stored refresh token and live-verifies it against Nuvio
-    // (refreshNuvioToken throws if it's been revoked/expired), then re-checks
-    // active/group status the same way getPublicUserNuvio always does.
+    // Validate a Nuvio user session (mirrors /validate) - given userId and the
+    // caller's own portal session token, re-checks active/group status the same
+    // way getPublicUserNuvio always does.
     router.post("/validate-nuvio", async (req, res) => {
         try {
             const { userId } = req.body;
@@ -1063,9 +1200,11 @@ module.exports = ({
             const mockReq = { appAccountId: user.accountId || DEFAULT_ACCOUNT_ID };
             const storedRefreshToken = decrypt(user.nuvioRefreshToken, mockReq);
 
-            // The signed portal session already proves identity. A page reload must
-            // not consume a rotating provider refresh token: concurrent reloads can
-            // otherwise spend the same token and invalidate a valid portal session.
+            // The signed portal session above already proves who this is. Refreshing
+            // here spent Nuvio's single-use refresh token on every page load, outside
+            // the provider's shared refresh (providers/nuvio.js), so two quick
+            // reloads - or a reload during a sync - left one of them holding a dead
+            // token and signed the person out.
             const validatedUser = await getPublicUserNuvio(
                 user.nuvioUserId,
                 storedRefreshToken,
@@ -1240,6 +1379,9 @@ module.exports = ({
             });
         } catch (error) {
             console.error("Error validating a Jellyfin session:", error?.message);
+            if (isOutage(error)) {
+                return res.status(503).json(OUTAGE_ANSWER);
+            }
             res.status(401).json({ error: "Validation failed", message: "Invalid session" });
         }
     });
@@ -1307,9 +1449,10 @@ module.exports = ({
             } else if (authKey) {
                 // Legacy fallback for a caller with only a Stremio authKey and no
                 // userId at all.
-                const publicUser = await getPublicUser(authKey, req);
+                const publicUser = await getStremioCaller(authKey, req);
                 const fullUser = await prisma.user.findUnique({
                     select: {
+                        accountId: true,
                         activityVisibility: true,
                         avatarUrl: true,
                         colorIndex: true,
@@ -1332,11 +1475,12 @@ module.exports = ({
                 user = fullUser;
             }
 
+            setPortalImageCookie(req, res, user);
             // A solo member still belongs to their group. Read memberships
             // directly rather than using the list of other household members.
             const accountGroups = await prisma.group.findMany({
                 select: { id: true, name: true, userIds: true },
-                where: { accountId: user.accountId || DEFAULT_ACCOUNT_ID },
+                where: { accountId: user.accountId || DEFAULT_ACCOUNT_ID, isActive: true },
             });
             const groups = accountGroups
                 .filter((group) => {
@@ -1771,8 +1915,7 @@ module.exports = ({
                 }
 
                 // Check if requesting user is in the same group and target user is public
-                const { getGroupMembers: getGroupMembersLocal } = require("../utils/sharesManager");
-                const groupMembers = await getGroupMembersLocal(
+                const groupMembers = await getGroupMembers(
                     prisma,
                     user.accountId,
                     requestingUserId
@@ -2175,7 +2318,8 @@ module.exports = ({
             // one path works for either. The "does it already exist" dedup check
             // is provider-agnostic (just comparing transport URLs), unlike the
             // add itself which each provider's addAddon() handles its own way
-            // (Stremio: addonCollectionAdd; Nuvio: an insert into its own table).
+            // (Stremio: the whole list read and written back; Nuvio: an insert into
+            // its own table).
             const mockReq = { appAccountId: user.accountId };
             const provider = createProvider(user, { decrypt, req: mockReq });
             if (!provider) {
@@ -2183,29 +2327,50 @@ module.exports = ({
             }
 
             try {
-                console.log("[public-library] Getting current addon collection");
-                const { addons: rawAddons } = await provider.getAddons();
-                const currentAddons = Array.isArray(rawAddons) ? rawAddons : [];
+                // Read, add and write back in the person's own queue (utils/syncLock.js),
+                // so a sync running at the same moment cannot be overwritten with an old list.
+                const { withPersonSync, personKey } = require("../utils/syncLock");
+                await withPersonSync(
+                    personKey(user.accountId || DEFAULT_ACCOUNT_ID, userId),
+                    async () => {
+                        console.log("[public-library] Getting current addon collection");
+                        const { addons: rawAddons } = await provider.getAddons();
+                        const currentAddons = Array.isArray(rawAddons) ? rawAddons : [];
 
-                console.log(`[public-library] Current addons count: ${currentAddons.length}`);
+                        console.log(
+                            `[public-library] Current addons count: ${currentAddons.length}`
+                        );
 
-                // Check if addon already exists (by URL)
-                const normalizedUrl = canonicalizeManifestUrl(addonUrl);
-                const addonExists = currentAddons.some((a) => {
-                    const existingUrl = a?.transportUrl || a?.manifestUrl || a?.url;
-                    return existingUrl && canonicalizeManifestUrl(existingUrl) === normalizedUrl;
-                });
+                        // Check if addon already exists (by URL)
+                        const normalizedUrl = canonicalizeManifestUrl(addonUrl);
+                        const addonExists = currentAddons.some((a) => {
+                            const existingUrl = a?.transportUrl || a?.manifestUrl || a?.url;
+                            return (
+                                existingUrl &&
+                                canonicalizeManifestUrl(existingUrl) === normalizedUrl
+                            );
+                        });
 
-                if (addonExists) {
-                    console.log("[public-library] Addon already exists in collection");
-                    // Still mark as protected even if it already exists
-                } else {
-                    console.log(
-                        `[public-library] Adding addon via provider: ${manifest?.name || addonUrl}`
-                    );
-                    await provider.addAddon(addonUrl, manifest);
-                    console.log("[public-library] Successfully added addon");
-                }
+                        if (addonExists) {
+                            console.log("[public-library] Addon already exists in collection");
+                            // Still mark as protected even if it already exists
+                        } else {
+                            console.log(
+                                `[public-library] Adding addon via provider: ${manifest?.name || addonUrl}`
+                            );
+                            await provider.addAddon(addonUrl, manifest);
+                            console.log("[public-library] Successfully added addon");
+                            // A deliberate write, so the account guard takes the new list as ours.
+                            const { addons: now } = await provider.getAddons();
+                            await require("../utils/accountGuard").recordAssertedState(
+                                prisma,
+                                userId,
+                                user.providerType,
+                                now
+                            );
+                        }
+                    }
+                );
             } catch (providerError) {
                 console.error("[public-library] Error adding addon:", providerError);
                 console.error(
@@ -2898,17 +3063,23 @@ module.exports = ({
                 return res.status(400).json({ error: "User provider credentials are invalid" });
             }
 
-            const { addons: currentAddonsRaw } = await provider.getAddons();
-            const currentAddons = Array.isArray(currentAddonsRaw) ? currentAddonsRaw : [];
-
-            // Filter out the target addon by matching name (normalized)
-            const filteredAddons = currentAddons.filter((a) => {
-                const aName = a?.manifest?.name || a?.transportName || a?.name || "";
-                return normalizeName(aName) !== targetNameNormalized;
-            });
-
-            // Set the filtered addons
-            await provider.setAddons(filteredAddons);
+            // Read, filter and write back in the person's own queue (utils/syncLock.js),
+            // so a sync running at the same moment cannot be overwritten with an old list.
+            const { withPersonSync, personKey } = require("../utils/syncLock");
+            const filteredAddons = await withPersonSync(
+                personKey(user.accountId || DEFAULT_ACCOUNT_ID, userId),
+                async () => {
+                    const { addons: currentAddonsRaw } = await provider.getAddons();
+                    const currentAddons = Array.isArray(currentAddonsRaw) ? currentAddonsRaw : [];
+                    // Filter out the target addon by matching name (normalized)
+                    const kept = currentAddons.filter((a) => {
+                        const aName = a?.manifest?.name || a?.transportName || a?.name || "";
+                        return normalizeName(aName) !== targetNameNormalized;
+                    });
+                    await provider.setAddons(kept);
+                    return kept;
+                }
+            );
             await require("../utils/accountGuard").recordAssertedState(
                 prisma,
                 userId,
@@ -2994,6 +3165,7 @@ module.exports = ({
                 data: { apiKey: encrypted },
                 where: { id: userId },
             });
+            require("../utils/apiKeyIndex").markKeysChanged();
 
             // Return the key
             res.json({ apiKey: key });
@@ -3186,18 +3358,38 @@ module.exports = ({
             console.log("Fetching watch activity for user:", userId, "account:", user.accountId);
             const watchActivities = await prisma.watchActivity.findMany({
                 orderBy: { date: "desc" },
-                take: Number.parseInt(limit, 10) || 100,
+                // Watch time is stored a minute or two at a time, so one sitting is
+                // many rows; enough are read for `limit` viewings, not `limit` slices.
+                take: 20_000,
                 where: {
                     accountId: user.accountId || DEFAULT_ACCOUNT_ID,
                     userId,
                 },
             });
             console.log("Watch activities found:", watchActivities.length);
+            // One viewing per title (episode, for a show) per day, its time added up.
+            // Each slice used to be its own card and its own "play": a film watched
+            // once showed 27 times.
+            const viewingLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 100, 1), 500);
+            const viewingsByKey = new Map();
+            for (const a of watchActivities) {
+                const key = `${new Date(a.date).toISOString()}|${a.itemId}|${a.videoId || ""}`;
+                const seen = viewingsByKey.get(key);
+                if (seen) {
+                    seen.watchTimeSeconds =
+                        (seen.watchTimeSeconds || 0) + (a.watchTimeSeconds || 0);
+                } else {
+                    viewingsByKey.set(key, { ...a });
+                }
+            }
+            const viewings = [...viewingsByKey.values()];
 
             // Load library cache to get item names and posters
             console.log("Loading library cache for account:", user.accountId);
             const libraryCache = getCachedLibrary(user.accountId || DEFAULT_ACCOUNT_ID, user) || [];
             console.log("Library cache items:", libraryCache.length);
+            // Titles the cache doesn't hold yet are looked up, so a cold cache
+            // never shows ids in place of names.
             const { portalActivityMetadata } = require("../utils/portalActivityMetadata");
             const libraryItemMap = await portalActivityMetadata(libraryCache, watchActivities);
             console.log("Library item map size:", libraryItemMap.size);
@@ -3241,7 +3433,7 @@ module.exports = ({
             // Fetch episode watch history for additional detail
             const episodeHistory = await prisma.episodeWatchHistory.findMany({
                 orderBy: { watchedAt: "desc" },
-                take: Number.parseInt(limit, 10) || 100,
+                take: Math.min(Math.max(Number.parseInt(limit, 10) || 100, 1), 500),
                 where: {
                     accountId: user.accountId || DEFAULT_ACCOUNT_ID,
                     userId,
@@ -3249,7 +3441,7 @@ module.exports = ({
             });
 
             // Transform watch activity into activity items (like old slicksync)
-            const activityItems = watchActivities.map((activity) => {
+            const activityItems = viewings.slice(0, viewingLimit).map((activity) => {
                 // Get item details from library cache
                 const libraryItem = libraryItemMap.get(activity.itemId);
                 const { season, episode } = extractSeasonEpisodeFromId(activity.itemId);
@@ -3342,9 +3534,7 @@ module.exports = ({
             const seriesCount = [...uniqueItems.values()].filter((t) => t === "series").length;
 
             // Items watched this week
-            const recentItemsCount = watchActivities.filter(
-                (a) => new Date(a.date) >= oneWeekAgo
-            ).length;
+            const recentItemsCount = viewings.filter((a) => new Date(a.date) >= oneWeekAgo).length;
 
             // Watch time by day (last 7 days)
             const watchTimeByDay = [];
@@ -3355,7 +3545,7 @@ module.exports = ({
                 const dayEnd = new Date(date);
                 dayEnd.setHours(23, 59, 59, 999);
 
-                const dayActivities = watchActivities.filter((a) => {
+                const dayActivities = viewings.filter((a) => {
                     const activityDate = new Date(a.date);
                     return activityDate >= dayStart && activityDate <= dayEnd;
                 });
@@ -3384,9 +3574,7 @@ module.exports = ({
             // === ADDITIONAL STATS FOR USER HOME ===
 
             // Watched today count
-            const watchedTodayCount = watchActivities.filter(
-                (a) => new Date(a.date) >= todayStart
-            ).length;
+            const watchedTodayCount = viewings.filter((a) => new Date(a.date) >= todayStart).length;
 
             // Calculate watch streak
             let currentStreak = 0;
@@ -3455,7 +3643,7 @@ module.exports = ({
 
             // Most watched item
             const itemCounts = new Map();
-            watchActivities.forEach((a) => {
+            viewings.forEach((a) => {
                 const key = a.itemId;
                 const libraryItem = libraryItemMap.get(a.itemId);
                 if (!itemCounts.has(key)) {
@@ -3489,7 +3677,7 @@ module.exports = ({
             const bingeWatches = [];
             const seriesActivitiesByDay = new Map();
 
-            watchActivities
+            viewings
                 .filter((a) => a.itemType === "series")
                 .forEach((a) => {
                     const dateKey = new Date(a.date).toISOString().split("T")[0];
@@ -3584,7 +3772,18 @@ module.exports = ({
                 episodeHistory: episodeItems,
                 mostWatched,
                 mostWatchedItems,
+                mostWatchedList: mostWatchedItems,
                 nowPlaying,
+                profileLabel: await latestProfileLabel(
+                    prisma,
+                    user.accountId || DEFAULT_ACCOUNT_ID,
+                    userId
+                ),
+                recentlyWatched: await recentlyWatchedGroups(
+                    prisma,
+                    user.accountId || DEFAULT_ACCOUNT_ID,
+                    userId
+                ),
                 sessions: activityItems,
                 source: mdblistStats ? "mdblist" : simklStats ? "simkl" : "slicksync",
                 ...(mdblistStats
@@ -3612,7 +3811,7 @@ module.exports = ({
                     moviesCount,
                     recentItemsCount,
                     seriesCount,
-                    totalSessions: watchActivities.length,
+                    totalSessions: viewings.length,
                     totalWatchTimeHours: totalWatchTimeSeconds / 3600,
                     totalWatchTimeSeconds,
                     watchedTodayCount,
@@ -3851,7 +4050,7 @@ module.exports = ({
                 }
                 let validated;
                 try {
-                    validated = await getPublicUser(authKey, req, userId);
+                    validated = await getStremioCaller(authKey, req, userId);
                 } catch {
                     return res.status(401).json({
                         error: "Invalid or expired Stremio session",
@@ -3901,7 +4100,6 @@ module.exports = ({
                 select: {
                     accountId: true,
                     email: true,
-                    groupId: true,
                     id: true,
                     isActive: true,
                     stremioAuthKey: true,
@@ -3921,12 +4119,12 @@ module.exports = ({
             const result = await syncUserAddons(
                 prisma,
                 userId,
-                [],
                 false,
                 req,
                 decrypt,
-                getAccountId,
-                true
+                () => user.accountId,
+                true,
+                { source: "self" }
             );
 
             if (result.success) {
@@ -3970,7 +4168,10 @@ module.exports = ({
                     accountId: true,
                     id: true,
                     isActive: true,
+                    jellyfinServerKind: true,
                     lastSyncedAt: true,
+                    providerConnectionError: true,
+                    providerType: true,
                     syncErrorMessage: true,
                     syncStatus: true,
                 },
@@ -3996,22 +4197,12 @@ module.exports = ({
                   )
                 : null;
 
-            // Determine risk level
-            let riskLevel = "healthy"; // healthy, warning, critical
-            let riskReason = null;
-
-            if (user.syncStatus === "error" || user.syncStatus === "failed") {
-                riskLevel = "critical";
-                riskReason = user.syncErrorMessage || "Sync is failing";
-            } else if (daysSinceActivity !== null) {
-                if (daysSinceActivity >= 14) {
-                    riskLevel = "critical";
-                    riskReason = `No activity for ${daysSinceActivity} days`;
-                } else if (daysSinceActivity >= 7) {
-                    riskLevel = "warning";
-                    riskReason = `No activity for ${daysSinceActivity} days`;
-                }
-            }
+            // Kept for older cached pages: being idle no longer counts, only a
+            // real problem does (the same one /home-status says in words).
+            const { homeStatusOf } = require("../utils/memberSetup");
+            const said = homeStatusOf(user);
+            const riskLevel = said.state === "ok" ? "healthy" : "critical";
+            const riskReason = said.state === "ok" ? null : said.reason;
 
             res.json({
                 daysSinceActivity,
@@ -4032,90 +4223,147 @@ module.exports = ({
         }
     });
 
-    // Public endpoint: Get user shares
-    router.get("/shares", async (req, res) => {
+    // The member home page in one call: the state in words with its reason,
+    // the "access ends" line and the notes left for them (utils/memberSetup.js,
+    // utils/personMessages.js).
+    router.get("/home-status", async (req, res) => {
         try {
-            const { userId } = req.query;
-            const authKey = getAuthKey(req);
-
+            const userId = req.query.userId;
             if (!userId) {
                 return res.status(400).json({ error: "User ID is required" });
             }
-
-            // Get user
+            if (!(await requireSelf(req, res, userId))) {
+                return;
+            }
             const user = await prisma.user.findUnique({
                 select: {
                     accountId: true,
+                    expiresAt: true,
                     id: true,
                     isActive: true,
-                    nuvioRefreshToken: true,
-                    nuvioUserId: true,
+                    jellyfinServerKind: true,
+                    lastSyncedAt: true,
+                    providerConnectionError: true,
                     providerType: true,
+                    syncErrorMessage: true,
+                    syncStatus: true,
+                    username: true,
                 },
-                where: { id: userId },
+                where: { id: String(userId) },
             });
-
             if (!user?.isActive) {
                 return res.status(404).json({ error: "User not found or inactive" });
             }
-
-            try {
-                await verifyProviderIdentity(user, authKey, req);
-            } catch (e) {
-                return res.status(401).json({ error: publicMessage(e, "Something went wrong") });
-            }
-
-            const shares = getShares(user.accountId, userId);
-            res.json(shares);
+            const { homeStatusOf, accessEndingOf } = require("../utils/memberSetup");
+            const { listPersonMessages } = require("../utils/personMessages");
+            const messages = await listPersonMessages(
+                prisma,
+                user.accountId || DEFAULT_ACCOUNT_ID,
+                user.id
+            ).catch(() => []);
+            res.json({
+                access: accessEndingOf(
+                    user,
+                    Date.now(),
+                    await require("../utils/dateUtils")
+                        .resolveAccountTimezone(prisma, user.accountId || DEFAULT_ACCOUNT_ID)
+                        .catch(() => undefined)
+                ),
+                lastSyncedAt: user.lastSyncedAt,
+                messages: messages.map((m) => ({
+                    at: m.at,
+                    id: m.id,
+                    kind: m.kind || "note",
+                    text: m.text,
+                })),
+                status: homeStatusOf(user),
+            });
         } catch (error) {
-            console.error(`Failed to get shares for user ${req.query.userId}:`, error);
+            console.error("Error reading home status:", error);
             res.status(500).json({
-                error: "Failed to get shares",
-                message: publicMessage(error, "Failed to get shares"),
+                error: "Failed to check status",
+                message: publicMessage(error, "Failed to check status"),
             });
         }
     });
 
-    // Public endpoint: Get user group members
-    router.get("/group-members", async (req, res) => {
+    // A person puts away one of their own notes. Only the signed-in person's
+    // own list is ever touched: the id comes from their session, not the body.
+    router.post("/home-messages/dismiss", async (req, res) => {
         try {
-            const { userId } = req.query;
-            const authKey = getAuthKey(req);
+            const user = await personAsking(req, req.body?.userId);
+            const messageId = String(req.body?.messageId || "");
+            if (!messageId) {
+                return res.status(400).json({ error: "Message is required" });
+            }
+            const { dismissPersonMessage } = require("../utils/personMessages");
+            await dismissPersonMessage(
+                prisma,
+                user.accountId || DEFAULT_ACCOUNT_ID,
+                user.id,
+                messageId
+            );
+            res.json({ dismissed: true });
+        } catch (error) {
+            pushError(res, error, "Could not put that away");
+        }
+    });
 
+    // "Check my setup": looks at this one person's sign-in, addons, server and
+    // last sync, runs the same sync Sync Now ran, and answers with a short list
+    // (utils/memberSetup.js). Repeated presses inside a couple of minutes get
+    // the last answer, so it can't be used to hammer Stremio or Nuvio.
+    router.post("/check-setup", async (req, res) => {
+        try {
+            const { userId } = req.body || {};
             if (!userId) {
                 return res.status(400).json({ error: "User ID is required" });
             }
-
-            // Get user
+            if (!(await requireSelf(req, res, userId))) {
+                return;
+            }
             const user = await prisma.user.findUnique({
                 select: {
                     accountId: true,
                     id: true,
                     isActive: true,
+                    jellyfinServerKind: true,
+                    jellyfinServerUrl: true,
+                    jellyfinToken: true,
+                    lastSyncedAt: true,
                     nuvioRefreshToken: true,
-                    nuvioUserId: true,
+                    providerConnectionError: true,
+                    providerConnectionErrorAt: true,
                     providerType: true,
+                    stremioAuthKey: true,
+                    syncErrorMessage: true,
+                    syncStatus: true,
+                    username: true,
                 },
-                where: { id: userId },
+                where: { id: String(userId) },
             });
-
             if (!user?.isActive) {
                 return res.status(404).json({ error: "User not found or inactive" });
             }
-
-            try {
-                await verifyProviderIdentity(user, authKey, req);
-            } catch (e) {
-                return res.status(401).json({ error: publicMessage(e, "Something went wrong") });
-            }
-
-            const groupMembers = await getGroupMembers(prisma, user.accountId, userId);
-            res.json({ members: groupMembers });
+            const accountId = user.accountId || DEFAULT_ACCOUNT_ID;
+            const { checkMySetup } = require("../utils/memberSetup");
+            const { syncUserAddons } = require("./users");
+            const { shouldSkipLiveRead } = require("../utils/deadSignInBackoff");
+            const { serverAnswers } = require("../utils/connectionAlerts");
+            const result = await checkMySetup(prisma, user, {
+                runSync: () =>
+                    syncUserAddons(prisma, user.id, false, req, decrypt, () => accountId, true, {
+                        source: "self",
+                    }),
+                serverAnswers,
+                shouldSkip: shouldSkipLiveRead,
+            });
+            res.json(result);
         } catch (error) {
-            console.error(`Failed to get group members for user ${req.query.userId}:`, error);
+            console.error("Error checking setup:", error);
             res.status(500).json({
-                error: "Failed to get group members",
-                message: publicMessage(error, "Failed to get group members"),
+                error: "Failed to check",
+                message: publicMessage(error, "Failed to check"),
             });
         }
     });
@@ -4143,6 +4391,29 @@ module.exports = ({
             return null;
         }
     }
+
+    // Keep personal shares scoped to the authenticated profile.
+    router.get("/group-members", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.query.userId);
+            const members = await require("../utils/sharesManager").getGroupMembers(
+                prisma,
+                user.accountId,
+                user.id
+            );
+            res.json({ members });
+        } catch (error) {
+            pushError(res, error, "Could not read household members");
+        }
+    });
+    router.get("/shares", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.query.userId);
+            res.json(require("../utils/sharesManager").getShares(user.accountId, user.id));
+        } catch (error) {
+            pushError(res, error, "Could not read shares");
+        }
+    });
 
     async function personAsking(req, userId) {
         const user = userId
@@ -4172,6 +4443,54 @@ module.exports = ({
         const message = error?.status ? error.message : fallback;
         res.status(error?.status || 500).json({ error: message, message });
     };
+
+    // "Update my rows when catalogs change" (utils/traxCatalogFollow.js): their
+    // own choice, off by default. Only offered with SlickTrax on, on Stremio or
+    // Nuvio - the only apps that keep a copy of the rows.
+    const followAvailable = (u) =>
+        !!u.traxAddonEnabled && (u.providerType === "stremio" || u.providerType === "nuvio");
+    router.get("/trax-follow-catalogs", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.query.userId);
+            const row = await prisma.user.findUnique({
+                select: { providerType: true, traxAddonEnabled: true },
+                where: { id: user.id },
+            });
+            const accountId = user.accountId || DEFAULT_ACCOUNT_ID;
+            res.json({
+                available: followAvailable(row || {}),
+                on: await require("../utils/traxCatalogFollow").isFollowing(
+                    prisma,
+                    accountId,
+                    user.id
+                ),
+            });
+        } catch (error) {
+            pushError(res, error, "Could not read that setting");
+        }
+    });
+    router.put("/trax-follow-catalogs", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const row = await prisma.user.findUnique({
+                select: { providerType: true, traxAddonEnabled: true },
+                where: { id: user.id },
+            });
+            if (!followAvailable(row || {})) {
+                return res.status(400).json({
+                    error: "SlickTrax is not on for you",
+                    message: "SlickTrax is not on for you",
+                });
+            }
+            const accountId = user.accountId || DEFAULT_ACCOUNT_ID;
+            const follow = require("../utils/traxCatalogFollow");
+            const on = await follow.setFollowing(prisma, accountId, user.id, req.body?.on === true);
+            follow.syncSoon(accountId, user.id);
+            res.json({ available: true, on });
+        } catch (error) {
+            pushError(res, error, "Could not save that setting");
+        }
+    });
 
     // Whether they're paused right now (a daily limit or bedtime), for the note
     // on their own home page.
@@ -4212,7 +4531,12 @@ module.exports = ({
             const user = await personAsking(req, req.body?.userId);
             const { endpoint, keys } = req.body?.subscription || {};
             if (
-                !(endpoint && keys?.p256dh && keys?.auth && /^https:\/\//i.test(String(endpoint)))
+                !(
+                    endpoint &&
+                    keys?.p256dh &&
+                    keys?.auth &&
+                    require("../utils/pushNotifications").isAllowedPushEndpoint(endpoint)
+                )
             ) {
                 return res.status(400).json({ error: "Invalid subscription" });
             }
@@ -4232,6 +4556,42 @@ module.exports = ({
             res.json({ success: true });
         } catch (error) {
             pushError(res, error, "Could not turn notifications on");
+        }
+    });
+
+    // A real push to this person's own devices, answered device by device.
+    // Their registrations only (PersonPushSubscription), never the admin's.
+    // One test per 10 seconds per person.
+    router.post("/push/test", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const {
+                isPushEnabled,
+                sendPushToPerson,
+                claimTestPush,
+                TEST_PUSH_TEXT,
+            } = require("../utils/pushNotifications");
+            if (!isPushEnabled()) {
+                return res.status(503).json({
+                    error: "Notifications aren’t available on this server",
+                    message: "Notifications aren’t available on this server",
+                });
+            }
+            const wait = claimTestPush(`person:${user.id}`);
+            if (wait) {
+                const message = `Wait ${wait} second${wait === 1 ? "" : "s"} before sending another test`;
+                return res.status(429).json({ error: message, message, retryAfter: wait });
+            }
+            const { results } = await sendPushToPerson(
+                prisma,
+                user.accountId || DEFAULT_ACCOUNT_ID,
+                user.id,
+                TEST_PUSH_TEXT,
+                { detailed: true }
+            );
+            res.json({ results });
+        } catch (error) {
+            pushError(res, error, "Could not send the test");
         }
     });
 
@@ -4340,6 +4700,834 @@ module.exports = ({
         "/personal",
         require("./portalFeatures")({ createProvider, decrypt, JWT_SECRET, personAsking, prisma })
     );
+
+    // ---- The person's own picture ----
+    // Colour, an image link, an upload, or (Nuvio) a cover from nuvio.tv's
+    // gallery. Every route proves the caller is this exact person (personAsking)
+    // and only ever writes that person's row. Uploaded files are kept to one per
+    // person: a new picture removes the file the old one used.
+
+    // The colours the picker offers (client/components/ui/Avatar.tsx): the eight
+    // theme shades, and the twelve fixed colours from 100.
+    const validAvatarColor = (n) =>
+        Number.isInteger(n) && ((n >= 0 && n <= 7) || (n >= 100 && n <= 111));
+
+    // What an avatarUrl may be: null (none), an http(s) address, or the person's
+    // own current uploaded file. A path to someone else's file is refused - a
+    // new file only arrives through /avatar/upload.
+    function checkedPictureUrl(value, currentUrl) {
+        if (value === null || value === "") {
+            return { url: null };
+        }
+        if (typeof value !== "string" || value.length > 2048) {
+            return { error: "That picture address can’t be used" };
+        }
+        const text = value.trim();
+        if (UPLOADED_AVATAR.test(text)) {
+            return text === currentUrl
+                ? { url: text }
+                : { error: "That picture address can’t be used" };
+        }
+        let parsed;
+        try {
+            parsed = new URL(text);
+        } catch {
+            return { error: "That picture address can’t be used" };
+        }
+        if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) {
+            return { error: "Use a link that starts with http:// or https://" };
+        }
+        return { url: text };
+    }
+
+    // The file an old picture leaves behind goes with it - unless another row
+    // still shows it.
+    async function tidyOldPicture(oldUrl, newUrl, personId) {
+        if (!oldUrl || oldUrl === newUrl || !UPLOADED_AVATAR.test(oldUrl)) {
+            return;
+        }
+        try {
+            const [otherPerson, aGroup] = await Promise.all([
+                prisma.user.findFirst({
+                    select: { id: true },
+                    where: { avatarUrl: oldUrl, id: { not: personId } },
+                }),
+                prisma.group.findFirst({ select: { id: true }, where: { avatarUrl: oldUrl } }),
+            ]);
+            if (!(otherPerson || aGroup)) {
+                removeAvatarFile(oldUrl);
+            }
+        } catch (e) {
+            console.warn("[publicLibrary] could not tidy an old picture:", e?.message);
+        }
+    }
+
+    router.patch("/avatar", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const { avatarUrl, colorIndex } = req.body || {};
+            if (avatarUrl === undefined && colorIndex === undefined) {
+                return res.status(400).json({ error: "Nothing to change" });
+            }
+            const current = await prisma.user.findUnique({
+                select: { avatarUrl: true, colorIndex: true },
+                where: { id: user.id },
+            });
+            const data = {};
+            if (avatarUrl !== undefined) {
+                const checked = checkedPictureUrl(avatarUrl, current?.avatarUrl || null);
+                if (checked.error) {
+                    return res.status(400).json({ error: checked.error, message: checked.error });
+                }
+                data.avatarUrl = checked.url;
+            }
+            if (colorIndex !== undefined) {
+                if (!validAvatarColor(colorIndex)) {
+                    return res.status(400).json({
+                        error: "Pick one of the colors offered",
+                        message: "Pick one of the colors offered",
+                    });
+                }
+                data.colorIndex = colorIndex;
+            }
+            const saved = await prisma.user.update({
+                data,
+                select: { avatarUrl: true, colorIndex: true },
+                where: { id: user.id },
+            });
+            await tidyOldPicture(current?.avatarUrl, saved.avatarUrl, user.id);
+            res.json({
+                avatarUrl: saved.avatarUrl || null,
+                colorIndex: saved.colorIndex || 0,
+                success: true,
+            });
+        } catch (error) {
+            pushError(res, error, "Could not change your picture");
+        }
+    });
+
+    // At most this many uploads an hour per person: a person cannot fill the
+    // disk by uploading in a loop (each one also removes their previous file).
+    const AVATAR_UPLOADS_PER_HOUR = 10;
+    const avatarUploads = new Map();
+    function avatarUploadAllowed(personId) {
+        const now = Date.now();
+        const recent = (avatarUploads.get(personId) || []).filter((t) => now - t < 60 * 60 * 1000);
+        if (recent.length >= AVATAR_UPLOADS_PER_HOUR) {
+            avatarUploads.set(personId, recent);
+            return false;
+        }
+        recent.push(now);
+        avatarUploads.set(personId, recent);
+        return true;
+    }
+
+    // The bytes have to be the kind of picture the type says: the declared type
+    // alone is whatever the sender wrote.
+    function pictureKind(buf) {
+        if (!buf || buf.length < 12) {
+            return null;
+        }
+        if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+            return "image/jpeg";
+        }
+        if (
+            buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+        ) {
+            return "image/png";
+        }
+        if (buf.subarray(0, 4).toString("latin1") === "GIF8") {
+            return "image/gif";
+        }
+        if (
+            buf.subarray(0, 4).toString("latin1") === "RIFF" &&
+            buf.subarray(8, 12).toString("latin1") === "WEBP"
+        ) {
+            return "image/webp";
+        }
+        return null;
+    }
+
+    // Upload and use in one step (the file field is "avatar"; the person's id is
+    // in the address because the body is not read yet). The sign-in is checked
+    // before anything is accepted, so an anonymous caller never gets a file
+    // buffered.
+    router.post("/avatar/upload", async (req, res) => {
+        let user;
+        try {
+            user = await personAsking(req, req.query.userId);
+        } catch (error) {
+            return pushError(res, error, "Could not change your picture");
+        }
+        if (!avatarUploadAllowed(user.id)) {
+            return res.status(429).json({
+                error: "That’s a lot of pictures - try again in a while",
+                message: "That’s a lot of pictures - try again in a while",
+            });
+        }
+        imageUpload.single("avatar")(req, res, async (uploadError) => {
+            try {
+                if (uploadError) {
+                    const message =
+                        uploadError.code === "LIMIT_FILE_SIZE"
+                            ? "That picture is over 5 MB"
+                            : uploadError.message || "Could not read that picture";
+                    return res.status(400).json({ error: message, message });
+                }
+                if (!req.file) {
+                    return res.status(400).json({
+                        error: "Choose a picture first",
+                        message: "Choose a picture first",
+                    });
+                }
+                const kind = pictureKind(req.file.buffer);
+                if (!kind) {
+                    return res.status(400).json({
+                        error: "That isn’t a JPEG, PNG, GIF or WEBP picture",
+                        message: "That isn’t a JPEG, PNG, GIF or WEBP picture",
+                    });
+                }
+                if (!require("../utils/imageEncoder").decodableSize(req.file.buffer)) {
+                    const message = "That picture’s dimensions are too large";
+                    return res.status(400).json({ error: message, message });
+                }
+                const current = await prisma.user.findUnique({
+                    select: { avatarUrl: true },
+                    where: { id: user.id },
+                });
+                const url = saveAvatarFile(req.file.buffer, kind);
+                try {
+                    await prisma.user.update({ data: { avatarUrl: url }, where: { id: user.id } });
+                } catch (e) {
+                    removeAvatarFile(url);
+                    throw e;
+                }
+                await tidyOldPicture(current?.avatarUrl, url, user.id);
+                res.status(201).json({ avatarUrl: url, success: true });
+            } catch (error) {
+                console.error("Error saving a picture:", error?.message);
+                res.status(500).json({
+                    error: "Could not save that picture",
+                    message: "Could not save that picture",
+                });
+            }
+        });
+    });
+
+    // nuvio.tv's cover gallery, for a Nuvio member choosing a picture. Read-only,
+    // and through the member's own Nuvio login only.
+    router.get("/nuvio-covers", async (req, res) => {
+        try {
+            const asker = await personAsking(req, req.query.userId);
+            if (asker.providerType !== "nuvio" || !asker.nuvioUserId) {
+                return res.status(400).json({ error: "Covers are for Nuvio sign-ins" });
+            }
+            const user = await prisma.user.findFirst({
+                where: { accountId: asker.accountId, id: asker.id, providerType: "nuvio" },
+            });
+            const provider = user
+                ? createProvider(user, {
+                      decrypt,
+                      req: { appAccountId: user.accountId || DEFAULT_ACCOUNT_ID },
+                  })
+                : null;
+            if (!provider?.getCommunityCovers) {
+                return res.status(400).json({ error: "Covers are for Nuvio sign-ins" });
+            }
+            const { sort, orientation, format, page, limit, search } = req.query;
+            res.json(
+                await provider.getCommunityCovers({
+                    format: typeof format === "string" ? format : undefined,
+                    limit: limit ? Math.min(Number(limit) || 24, 48) : undefined,
+                    orientation: typeof orientation === "string" ? orientation : undefined,
+                    page: page ? Number(page) : undefined,
+                    search: typeof search === "string" ? search.slice(0, 100) : undefined,
+                    sort: typeof sort === "string" ? sort : undefined,
+                })
+            );
+        } catch (error) {
+            pushError(res, error, "Could not load covers");
+        }
+    });
+
+    // ---- Switching between a Nuvio login's own profiles ----
+    // One Nuvio login can be several people in SlickSync (its profiles). A
+    // member signed in as one of them may move to another of the SAME login in
+    // the SAME household, with no sign-out. A profile is offered only while it is
+    // active, in an active group, and its login is still kept; one whose login
+    // is gone is listed as needing a reconnect and cannot be chosen.
+
+    // The caller's Nuvio login. Rows with no nuvioUserId all look alike to a
+    // query on it (null matches null), so none is ever searched for.
+    function nuvioLoginOf(asker) {
+        if (asker.providerType !== "nuvio") {
+            return { error: "Profiles are for Nuvio sign-ins" };
+        }
+        if (!asker.nuvioUserId) {
+            return { error: "This sign-in has no Nuvio login to switch within" };
+        }
+        return { nuvioUserId: asker.nuvioUserId };
+    }
+
+    async function profilesOfLogin(asker, nuvioUserId) {
+        const rows = await prisma.user.findMany({
+            select: {
+                avatarUrl: true,
+                colorIndex: true,
+                id: true,
+                nuvioProfileId: true,
+                nuvioRefreshToken: true,
+                username: true,
+            },
+            where: {
+                accountId: asker.accountId,
+                isActive: true,
+                nuvioUserId,
+                providerType: "nuvio",
+            },
+        });
+        if (!rows.length) {
+            return [];
+        }
+        const groups = await prisma.group.findMany({
+            select: { userIds: true },
+            where: { accountId: asker.accountId || DEFAULT_ACCOUNT_ID, isActive: true },
+        });
+        const inGroup = new Set();
+        for (const group of groups) {
+            try {
+                const ids = JSON.parse(group.userIds || "[]");
+                if (Array.isArray(ids)) {
+                    for (const id of ids) {
+                        inGroup.add(id);
+                    }
+                }
+            } catch {
+                /* a group with unreadable members has none */
+            }
+        }
+        return rows
+            .filter((r) => inGroup.has(r.id))
+            .sort((a, b) => (a.nuvioProfileId || 0) - (b.nuvioProfileId || 0));
+    }
+
+    router.get("/nuvio-profiles", async (req, res) => {
+        try {
+            const asker = await personAsking(req, req.query.userId);
+            const login = nuvioLoginOf(asker);
+            if (login.error) {
+                return res.status(400).json({ error: login.error, message: login.error });
+            }
+            const profiles = await profilesOfLogin(asker, login.nuvioUserId);
+            res.json({
+                profiles: profiles.map((p) => ({
+                    avatarUrl: p.avatarUrl || null,
+                    colorIndex: p.colorIndex || 0,
+                    current: p.id === asker.id,
+                    id: p.id,
+                    name: p.username,
+                    needsReconnect: !p.nuvioRefreshToken,
+                    profileNumber: p.nuvioProfileId || 1,
+                })),
+            });
+        } catch (error) {
+            pushError(res, error, "Could not load your profiles");
+        }
+    });
+
+    router.post("/switch-nuvio-profile", async (req, res) => {
+        try {
+            const asker = await personAsking(req, req.body?.userId);
+            const login = nuvioLoginOf(asker);
+            if (login.error) {
+                return res.status(400).json({ error: login.error, message: login.error });
+            }
+            const targetId = req.body?.targetId;
+            if (typeof targetId !== "string" || !targetId) {
+                return res.status(400).json({
+                    error: "Choose one of your profiles",
+                    message: "Choose one of your profiles",
+                });
+            }
+            if (targetId === asker.id) {
+                return res.status(400).json({
+                    error: "You are already on this profile",
+                    message: "You are already on this profile",
+                });
+            }
+            const target = (await profilesOfLogin(asker, login.nuvioUserId)).find(
+                (p) => p.id === targetId
+            );
+            if (!target) {
+                return res
+                    .status(404)
+                    .json({ error: "Profile not found", message: "Profile not found" });
+            }
+            if (!target.nuvioRefreshToken) {
+                return res.status(409).json({
+                    error: "This profile needs reconnecting - ask whoever runs SlickSync",
+                    message: "This profile needs reconnecting - ask whoever runs SlickSync",
+                });
+            }
+            const full = await prisma.user.findUnique({
+                select: {
+                    avatarUrl: true,
+                    colorIndex: true,
+                    createdAt: true,
+                    email: true,
+                    expiresAt: true,
+                    id: true,
+                    username: true,
+                },
+                where: { id: target.id },
+            });
+            res.json({
+                sessionToken: issueNuvioSessionToken(full.id),
+                success: true,
+                user: {
+                    avatarUrl: full.avatarUrl || null,
+                    colorIndex: full.colorIndex || 0,
+                    createdAt: full.createdAt,
+                    email: full.email,
+                    expiresAt: full.expiresAt,
+                    id: full.id,
+                    username: full.username,
+                },
+                userId: full.id,
+            });
+        } catch (error) {
+            pushError(res, error, "Could not switch profiles");
+        }
+    });
+
+    // ---- Continue Watching on the person's own Home ----
+    // Their own row only (the history read is narrowed to them before it is
+    // capped), and a dismissal that is theirs alone.
+
+    router.get("/continue-watching", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.query.userId);
+            const { getContinueWatching } = require("../utils/continueWatching");
+            const rows = await getContinueWatching(
+                prisma,
+                user.accountId || DEFAULT_ACCOUNT_ID,
+                12,
+                { userId: user.id }
+            );
+            res.json({
+                items: rows
+                    .filter((r) => r.userId === user.id)
+                    .map((r) => ({
+                        // Only Stremio and Nuvio have an address that opens their app on a
+                        // title; every other sign-in gets the title's page.
+                        appUrl: r.appUrl || null,
+                        background: r.background || null,
+                        contentType: r.contentType,
+                        durationMs: r.durationMs ?? null,
+                        episode: r.nextEpisode?.episode ?? null,
+                        episodeTitle: r.nextEpisode?.title ?? null,
+                        lastWatchedAt: r.lastWatchedAt,
+                        name: r.showName,
+                        positionMs: r.positionMs ?? null,
+                        poster: r.poster || null,
+                        profileLabel: r.profileLabel || null,
+                        progressPercent: r.progressPercent ?? null,
+                        providerType: r.providerType,
+                        remainingMinutes: r.remainingMinutes ?? null,
+                        resume: r.resume === true,
+                        season: r.nextEpisode?.season ?? null,
+                        showId: r.showId,
+                        thumbnail: r.nextEpisode?.thumbnail ?? null,
+                        webUrl: r.webUrl || null,
+                    })),
+            });
+        } catch (error) {
+            pushError(res, error, "Could not load Continue Watching");
+        }
+    });
+
+    // ---- Upcoming on the person's own Home ----
+    // The household's "Coming up" list narrowed to the shows this person has
+    // watched (their own history), soonest first.
+    router.get("/upcoming", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.query.userId);
+            const accountId = user.accountId || DEFAULT_ACCOUNT_ID;
+            const { getUpcomingEpisodes } = require("../utils/episodeAlerts");
+            const [all, theirs] = await Promise.all([
+                getUpcomingEpisodes(prisma, accountId, 120),
+                prisma.episodeWatchHistory.findMany({
+                    distinct: ["showId"],
+                    select: { showId: true },
+                    where: { accountId, userId: user.id },
+                }),
+            ]);
+            const shows = new Set(theirs.map((r) => r.showId));
+            res.json({ items: all.filter((e) => shows.has(e.showId)).slice(0, 40) });
+        } catch (error) {
+            pushError(res, error, "Could not load Upcoming");
+        }
+    });
+
+    // How this person arranged their own Home: section order, folded and
+    // hidden. Loose JSON the client owns (it falls back to the default for
+    // anything it doesn't recognise), capped so it can't bloat the row.
+    router.get("/home-arrange", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.query.userId);
+            const row = await prisma.user.findUnique({
+                select: { homeArrangeJson: true },
+                where: { id: user.id },
+            });
+            let arrange = null;
+            try {
+                arrange = row?.homeArrangeJson ? JSON.parse(row.homeArrangeJson) : null;
+            } catch {
+                arrange = null;
+            }
+            res.json({
+                arrange:
+                    arrange && typeof arrange === "object" && !Array.isArray(arrange)
+                        ? arrange
+                        : null,
+            });
+        } catch (error) {
+            pushError(res, error, "Could not read your Home arrangement");
+        }
+    });
+
+    router.put("/home-arrange", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const arrange = req.body?.arrange;
+            if (arrange !== null && (typeof arrange !== "object" || Array.isArray(arrange))) {
+                return res.status(400).json({
+                    error: "arrange must be an object or null",
+                    message: "arrange must be an object or null",
+                });
+            }
+            const json = arrange ? JSON.stringify(arrange) : null;
+            if (json && Buffer.byteLength(json) > 16 * 1024) {
+                return res
+                    .status(413)
+                    .json({ error: "Too large", message: "That arrangement is too large to save" });
+            }
+            await prisma.user.update({ data: { homeArrangeJson: json }, where: { id: user.id } });
+            res.json({ arrange: arrange || null });
+        } catch (error) {
+            pushError(res, error, "Could not save your Home arrangement");
+        }
+    });
+
+    router.post("/continue-watching/dismiss", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const showId = req.body?.showId;
+            if (typeof showId !== "string" || !showId || showId.length > 200) {
+                return res
+                    .status(400)
+                    .json({ error: "showId required", message: "showId required" });
+            }
+            const accountId = user.accountId || DEFAULT_ACCOUNT_ID;
+            // Only a title in their own history can be removed from their row.
+            const [asShow, asMovie] = await Promise.all([
+                prisma.episodeWatchHistory.findFirst({
+                    select: { id: true },
+                    where: { accountId, showId, userId: user.id },
+                }),
+                prisma.movieWatchHistory.findFirst({
+                    select: { id: true },
+                    where: { accountId, itemId: showId, userId: user.id },
+                }),
+            ]);
+            if (!(asShow || asMovie)) {
+                return res.status(404).json({
+                    error: "Not in your Continue Watching",
+                    message: "Not in your Continue Watching",
+                });
+            }
+            const { dismissContinueWatching } = require("../utils/continueWatching");
+            await dismissContinueWatching(prisma, accountId, user.id, showId);
+            res.json({ success: true });
+        } catch (error) {
+            pushError(res, error, "Could not remove that from Continue Watching");
+        }
+    });
+
+    // ---- "Resume in your app" on a Continue Watching card ----
+    // What the card's app picker needs (lib/openWith.ts), for a Jellyfin or
+    // AIOStreams person asking about themselves: their own server (address, kind,
+    // id), their own user id there, the title's id on that server and, on a real
+    // Jellyfin, the devices their own sign-in can start it on. Never a token,
+    // never another person's server or devices. Shares the admin route's logic
+    // (utils/openTargets.js); the admin's play-on is not reachable from here.
+
+    // The caller's own Jellyfin-compatible sign-in, with what the provider needs
+    // to act on it, or null when they have none.
+    async function ownServerRow(user) {
+        const row = await prisma.user.findUnique({ where: { id: user.id } });
+        if (row?.providerType !== "jellyfin" || !row.jellyfinServerUrl || !row.jellyfinToken) {
+            return null;
+        }
+        return row;
+    }
+    const ownServerProvider = (row) =>
+        createProvider(row, {
+            decrypt,
+            req: { appAccountId: row.accountId || DEFAULT_ACCOUNT_ID },
+        });
+
+    router.get("/open-targets", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.query.userId);
+            const { buildOpenTargets, validTitleId } = require("../utils/openTargets");
+            const id = String(req.query.id || "");
+            const type = req.query.type === "movie" ? "movie" : "series";
+            const row = validTitleId(id) ? await ownServerRow(user) : null;
+            if (!row) {
+                return res.json({ devices: [], servers: [], tmdbId: null });
+            }
+            const found = await buildOpenTargets({
+                id,
+                providerFor: ownServerProvider,
+                rows: [row],
+                type,
+            });
+            // Rebuilt field by field so nothing else on the row can ride along.
+            res.json({
+                devices: found.devices.map((d) => ({
+                    address: d.address,
+                    client: d.client,
+                    credentialId: null,
+                    device: d.device,
+                    itemId: d.itemId,
+                    kind: d.kind,
+                    person: d.person,
+                    personId: user.id,
+                    sessionId: d.sessionId,
+                })),
+                servers: found.servers.map((s) => ({
+                    address: s.address,
+                    itemId: s.itemId,
+                    kind: s.kind,
+                    people: s.people.map((p) => ({ name: p.name, userId: p.userId })),
+                    serverId: s.serverId,
+                })),
+                tmdbId: found.tmdbId,
+            });
+        } catch (error) {
+            if (error?.status) {
+                return pushError(res, error, "Could not look that up");
+            }
+            console.warn("[public-library] open targets failed:", error?.message);
+            res.json({ devices: [], servers: [], tmdbId: null });
+        }
+    });
+
+    // Play on a device: only a device their own sign-in can control, on their
+    // own real Jellyfin or AIOMetadata (4.0 and newer - the provider checks),
+    // with an item id of the shape that server uses.
+    router.post("/open-targets/play-on", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const sessionId = String(req.body?.sessionId || "");
+            const itemId = String(req.body?.itemId || "");
+            if (!(sessionId && /^[A-Za-z0-9-]{8,64}$/.test(itemId))) {
+                return res.status(400).json({ error: "Pick a device", message: "Pick a device" });
+            }
+            const row = await ownServerRow(user);
+            if (
+                !(row && ["jellyfin", "aiometadata"].includes(row.jellyfinServerKind || "jellyfin"))
+            ) {
+                return res.status(400).json({
+                    error: "Only a Jellyfin server or AIOMetadata can do that",
+                    message: "Only a Jellyfin server or AIOMetadata can do that",
+                });
+            }
+            const provider = ownServerProvider(row);
+            const own = await provider.controllableSessions().catch(() => []);
+            if (!own.some((d) => d.id === sessionId)) {
+                return res.status(404).json({
+                    error: "That device is not one of yours",
+                    message: "That device is not one of yours",
+                });
+            }
+            try {
+                await provider.playOn(sessionId, itemId);
+            } catch {
+                return res.status(502).json({
+                    error: "That device did not answer - it may have closed the app",
+                    message: "That device did not answer - it may have closed the app",
+                });
+            }
+            res.json({ success: true });
+        } catch (error) {
+            pushError(res, error, "Could not start that");
+        }
+    });
+
+    // ---- The person's own notification devices ----
+    // Listed, renamed and removed by id, always narrowed to this household and
+    // this person - an id from anyone else's list matches nothing. A POST, so
+    // this device's own address (which can be used to push to it) is in the
+    // body and never the address bar.
+
+    router.post("/push/devices", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint : "";
+            const rows = await prisma.personPushSubscription.findMany({
+                select: {
+                    createdAt: true,
+                    endpoint: true,
+                    id: true,
+                    label: true,
+                    lastSeenAt: true,
+                    userAgent: true,
+                },
+                where: { accountId: user.accountId || DEFAULT_ACCOUNT_ID, userId: user.id },
+            });
+            const devices = rows
+                .map((d) => ({
+                    createdAt: d.createdAt,
+                    current: !!endpoint && d.endpoint === endpoint,
+                    id: d.id,
+                    label: d.label || null,
+                    lastSeenAt: d.lastSeenAt || null,
+                    userAgent: d.userAgent || null,
+                }))
+                .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            res.json({ devices });
+        } catch (error) {
+            pushError(res, error, "Could not list your devices");
+        }
+    });
+
+    router.patch("/push/devices/:id", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const label = req.body?.label;
+            if (typeof label !== "string" || label.trim().length > 60) {
+                return res.status(400).json({
+                    error: "Use a name of 60 characters or fewer",
+                    message: "Use a name of 60 characters or fewer",
+                });
+            }
+            const result = await prisma.personPushSubscription.updateMany({
+                data: { label: label.trim() || null },
+                where: {
+                    accountId: user.accountId || DEFAULT_ACCOUNT_ID,
+                    id: String(req.params.id),
+                    userId: user.id,
+                },
+            });
+            if (!result.count) {
+                return res
+                    .status(404)
+                    .json({ error: "Device not found", message: "Device not found" });
+            }
+            res.json({ success: true });
+        } catch (error) {
+            pushError(res, error, "Could not rename that device");
+        }
+    });
+
+    router.delete("/push/devices/:id", async (req, res) => {
+        try {
+            const user = await personAsking(req, req.body?.userId);
+            const result = await prisma.personPushSubscription.deleteMany({
+                where: {
+                    accountId: user.accountId || DEFAULT_ACCOUNT_ID,
+                    id: String(req.params.id),
+                    userId: user.id,
+                },
+            });
+            if (!result.count) {
+                return res
+                    .status(404)
+                    .json({ error: "Device not found", message: "Device not found" });
+            }
+            res.json({ success: true });
+        } catch (error) {
+            pushError(res, error, "Could not remove that device");
+        }
+    });
+
+    // ---- Importing their own watch history ----
+    // The admin's per-person import (routes/users.js), asked by the person
+    // themselves: the same importer (utils/historyImport.js), their own history
+    // only. It fills SlickSync's history; nothing is written back to the
+    // provider they sign in with. The person's id is in the address (the body is
+    // a file, not read yet) and is proved before the file is accepted.
+    //
+    // Titles with no IMDb id are looked up with the household's OMDb key, which
+    // has a small daily allowance shared by everyone, so one request may spend
+    // at most this many of them (the rest are left as "couldn't resolve" and the
+    // reply says so). A title looked up for the preview is remembered, so
+    // importing what was previewed spends nothing more. Rows that carry an IMDb
+    // id, and titles a LumiereDB answers, cost nothing.
+    const HISTORY_IMPORT_LOOKUPS = 50;
+    // At most this many requests (previews and imports) an hour per person.
+    const HISTORY_IMPORTS_PER_HOUR = 40;
+    const historyImports = new Map();
+    function historyImportAllowed(personId) {
+        const now = Date.now();
+        const recent = (historyImports.get(personId) || []).filter((t) => now - t < 60 * 60 * 1000);
+        if (recent.length >= HISTORY_IMPORTS_PER_HOUR) {
+            historyImports.set(personId, recent);
+            return false;
+        }
+        recent.push(now);
+        historyImports.set(personId, recent);
+        return true;
+    }
+
+    function ownHistoryImport(dryRun) {
+        return async (req, res) => {
+            let user;
+            try {
+                user = await personAsking(req, req.query.userId);
+            } catch (error) {
+                return pushError(res, error, "Could not read your file");
+            }
+            if (!historyImportAllowed(user.id)) {
+                const message = "That’s a lot of imports - try again in a while";
+                return res.status(429).json({ error: message, message });
+            }
+            const { historyUpload, runHistoryImport } = require("../utils/historyImport");
+            historyUpload.single("file")(req, res, async (uploadError) => {
+                try {
+                    if (uploadError) {
+                        const message =
+                            uploadError.code === "LIMIT_FILE_SIZE"
+                                ? "That file is over 20 MB"
+                                : uploadError.message || "Could not read that file";
+                        return res.status(400).json({ error: message, message });
+                    }
+                    if (!req.file) {
+                        return res
+                            .status(400)
+                            .json({ error: "Choose a file first", message: "Choose a file first" });
+                    }
+                    const result = await runHistoryImport({
+                        accountId: user.accountId || DEFAULT_ACCOUNT_ID,
+                        cacheLookups: true,
+                        dryRun,
+                        maxLookups: HISTORY_IMPORT_LOOKUPS,
+                        prisma,
+                        text: req.file.buffer.toString("utf8"),
+                        user,
+                    });
+                    res.status(result.status).json({ ...result.body, message: result.body.error });
+                } catch (error) {
+                    console.error("Error importing a member history file:", error?.message);
+                    pushError(res, error, "Could not import that file");
+                }
+            });
+        };
+    }
+    router.post("/history-import/preview", ownHistoryImport(true));
+    router.post("/history-import", ownHistoryImport(false));
 
     return router;
 };

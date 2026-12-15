@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { fxThemeSpread } from "@/lib/effects";
 
 // Theme IDs
 export const themeIds = [
@@ -191,9 +192,9 @@ export const THEME_REAL_COLORS: Record<
     },
 };
 
-// Fonts the user can pick from in "Build your own theme". All preloaded in
-// layout.tsx so switching is instant with no FOUT. Deliberately spans very
-// different aesthetics so no two picks read as "basically the same font."
+// Fonts the user can pick from in "Build your own theme". Loaded by
+// loadOptionalFonts below once one is chosen or the picker is open. Deliberately
+// spans very different aesthetics so no two picks read as "basically the same font."
 export const FONT_OPTIONS = [
     { family: null, id: "default", label: "Default (Space Grotesk)" },
     { family: '"Poppins", system-ui, sans-serif', id: "poppins", label: "Poppins — rounded sans" },
@@ -400,12 +401,72 @@ function lighten(hex: string, amount = 0.15): string {
     return `#${[up(rgb.r), up(rgb.g), up(rgb.b)].map((c) => c.toString(16).padStart(2, "0")).join("")}`;
 }
 
+function relLum(c: { r: number; g: number; b: number }): number {
+    const f = [c.r, c.g, c.b].map((v) => {
+        const x = v / 255;
+        return x <= 0.039_28 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
+}
+
+/** WCAG contrast ratio of two #rrggbb colours (1 to 21), or null when either isn't one. */
+export function contrastRatio(a: string, b: string): number | null {
+    const x = hexToRgb(a);
+    const y = hexToRgb(b);
+    if (!(x && y)) {
+        return null;
+    }
+    const [hi, lo] = [relLum(x), relLum(y)].sort((m, n) => n - m);
+    return (hi + 0.05) / (lo + 0.05);
+}
+
+// The fill that sits behind white text (buttons, active tabs, chips, tick
+// badges, toggles): the accent itself when white already reads on it
+// (4.5:1), otherwise darkened a step at a time until it does. Text and links
+// keep the plain accent. Hover goes darker, never lighter.
+function solidFor(hex: string): { solid: string; hover: string } {
+    const rgb = hexToRgb(hex);
+    if (!rgb) {
+        return { hover: hex, solid: hex };
+    }
+    const toHex = (c: { r: number; g: number; b: number }) =>
+        `#${[c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+    const darker = (c: { r: number; g: number; b: number }, t: number) => ({
+        b: c.b * (1 - t),
+        g: c.g * (1 - t),
+        r: c.r * (1 - t),
+    });
+    let t = 0;
+    let solid = rgb;
+    while (1.05 / (relLum(solid) + 0.05) < 4.5 && t < 0.9) {
+        t += 0.005;
+        solid = darker(rgb, t);
+    }
+    return { hover: toHex(darker(solid, 0.08)), solid: toHex(solid) };
+}
+
 function rgba(hex: string, alpha: number): string {
     const rgb = hexToRgb(hex);
     if (!rgb) {
         return hex;
     }
     return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+}
+
+// The ten non-default families come from Google Fonts. The stylesheet is
+// added once, and only when a custom theme actually uses one of them or the
+// theme picker (which previews them) is open - never on a plain page load.
+const OPTIONAL_FONTS_URL =
+    "https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Merriweather:wght@300;400;700;900&family=Playfair+Display:wght@400;500;600;700;800;900&family=Bungee&family=Bangers&family=Press+Start+2P&family=Permanent+Marker&family=Luckiest+Guy&family=Orbitron:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap";
+export function loadOptionalFonts() {
+    if (typeof document === "undefined" || document.getElementById("optional-theme-fonts")) {
+        return;
+    }
+    const link = document.createElement("link");
+    link.id = "optional-theme-fonts";
+    link.rel = "stylesheet";
+    link.href = OPTIONAL_FONTS_URL;
+    document.head.appendChild(link);
 }
 
 function fontFamilyFor(id: FontId | null | undefined): string | null {
@@ -424,6 +485,9 @@ const OVERRIDE_VARS = [
     "--color-primary-hover",
     "--color-primary-muted",
     "--color-primaryMuted",
+    "--color-primary-solid",
+    "--color-primary-solid-hover",
+    "--color-on-primary-solid",
     "--color-secondary",
     "--color-secondary-muted",
     "--color-secondaryMuted",
@@ -455,6 +519,11 @@ function applyCustomTheme(el: HTMLElement, custom: CustomTheme) {
     el.className = custom.base;
     el.style.setProperty("--color-primary", custom.primary);
     el.style.setProperty("--color-primary-hover", lighten(custom.primary));
+    const { solid, hover: solidHover } = solidFor(custom.primary);
+    el.style.setProperty("--color-primary-solid", solid);
+    el.style.setProperty("--color-primary-solid-hover", solidHover);
+    // solidFor darkens until white text reads, whatever the base theme does.
+    el.style.setProperty("--color-on-primary-solid", "#fff");
     el.style.setProperty("--color-primary-muted", rgba(custom.primary, 0.15));
     el.style.setProperty("--color-primaryMuted", rgba(custom.primary, 0.15));
     el.style.setProperty("--color-secondary", custom.secondary);
@@ -518,6 +587,7 @@ function applyCustomTheme(el: HTMLElement, custom: CustomTheme) {
 
     const family = fontFamilyFor(custom.fontDisplay);
     if (family) {
+        loadOptionalFonts();
         el.style.setProperty("--font-space-grotesk", family);
         el.style.setProperty("--font-outfit", family);
     } else {
@@ -894,6 +964,33 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pathname]);
 
+    // The browser bar (Android Chrome, an installed app's title bar) takes the
+    // page's theme-color: keep it on the active theme's own background, so a
+    // light theme gets a light bar. Watches <html> itself, which covers built-in
+    // themes (its class), custom ones and live previews (its inline colours).
+    useEffect(() => {
+        const root = document.documentElement;
+        let last = "";
+        const sync = () => {
+            const bg = getComputedStyle(root).getPropertyValue("--color-bg").trim();
+            if (!bg || bg === last) {
+                return;
+            }
+            last = bg;
+            let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+            if (!meta) {
+                meta = document.createElement("meta");
+                meta.name = "theme-color";
+                document.head.appendChild(meta);
+            }
+            meta.content = bg;
+        };
+        sync();
+        const observer = new MutationObserver(sync);
+        observer.observe(root, { attributeFilter: ["class", "style"], attributes: true });
+        return () => observer.disconnect();
+    }, []);
+
     const setTheme = (id: string) => {
         if (isBuiltInThemeId(id) || savedCustomThemes.some((t) => t.id === id)) {
             // Apply straight to the DOM here, not just via setThemeIdState below.
@@ -906,7 +1003,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
             // stuck on screen until a hard refresh remounts this provider and
             // re-derives the DOM fresh from localStorage. Applying unconditionally
             // here makes the reset work regardless of whether themeId "changes."
-            applyThemeForId(id, savedCustomThemes);
+            // Effects → Theme spreads from your pick: the page changes inside a circle that grows from the swatch (at once where that is off).
+            fxThemeSpread(() => applyThemeForId(id, savedCustomThemes));
             // Only worth flagging "skip the effect's re-apply" when themeId is
             // actually about to change - when it's not (the re-click-same-theme
             // case just above), setThemeIdState is a no-op React bails out of, so

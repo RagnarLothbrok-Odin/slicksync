@@ -1,7 +1,8 @@
 "use client";
+import { useId } from "react";
 import { readErrorMessage } from "@/lib/errors";
 
-// Jellyfin | AIOStreams collections, one page. An AIOStreams account and a
+// Jellyfin collections (Jellyfin servers and AIOStreams), one page. An AIOStreams account and a
 // household's own Jellyfin server are both picked here; a Jellyfin server
 // opens components/jellyfin/ServerCollections (catalogs as server-wide
 // Jellyfin collections). For an AIOStreams account, the rest of this note:
@@ -33,11 +34,14 @@ import {
 } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { ServerCollections } from "@/components/jellyfin/ServerCollections";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
 import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection } from "@/components/layout/PageContainer";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVLink } from "@/components/tv/TVLink";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Badge,
     Button,
@@ -51,9 +55,18 @@ import {
     useSortable,
     useSortableSensors,
 } from "@/components/ui";
+import { ArrangeBar, ArrangeButton, ArrangeSection, HiddenTray } from "@/components/ui/Arrange";
 import { Avatar } from "@/components/ui/Avatar";
 import { PasteCodeDialog, ShareCodeDialog } from "@/components/ui/ShareCodeDialog";
 import { toast } from "@/components/ui/Toast";
+import {
+    JfChoices,
+    JfCollectionTile,
+    JfLead,
+    JfSwitcher,
+} from "@/components/v2/JellyfinCollectionsV2";
+import { V2Button, V2Status } from "@/components/v2/V2Bits";
+import { V2DetailHead, type V2MenuItem, V2Tiles } from "@/components/v2/V2Detail";
 import {
     type AioCollection,
     type AioCollectionAccount,
@@ -62,12 +75,38 @@ import {
     api,
     type JellyfinCollectionServer,
 } from "@/lib/api";
+import { usePageArrangement, usePageDesign } from "@/lib/arrange";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
 import { useLayoutMode } from "@/lib/layout-mode";
 import { cachedImageUrl, posterUrl } from "@/lib/posterUrl";
 import { decodeShareCode, encodeAioCollectionsShareCode } from "@/lib/shareCodes";
 
 const LIST = "/catalogs/aiostreams-collections";
+
+// TV: one D-pad stop around a button; OK calls the same handler the click does.
+// Renders its children untouched (no wrapper) off TV.
+function TV({
+    onEnter,
+    className,
+    off,
+    children,
+}: {
+    onEnter: () => void;
+    className?: string;
+    off?: boolean;
+    children: ReactNode;
+}) {
+    const isTV = useIsTV();
+    if (!isTV || off) {
+        return <>{children}</>;
+    }
+    return (
+        <TVFocusable className={className} onEnterPress={onEnter}>
+            {children}
+        </TVFocusable>
+    );
+}
 
 function Tile({
     c,
@@ -92,7 +131,7 @@ function Tile({
         <button
             ref={setNodeRef}
             style={{
-                transform: CSS.Transform.toString(transform),
+                transform: CSS.Translate.toString(transform),
                 transition,
                 zIndex: isDragging ? 10 : undefined,
             }}
@@ -104,28 +143,28 @@ function Tile({
             onClick={onOpen}
             title="Open, or drag to reorder"
         >
-            <div className="relative aspect-[2/3] bg-surface">
-                {coverSrc ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                        alt=""
-                        className="absolute inset-0 h-full w-full object-cover"
-                        draggable={false}
-                        height={450}
-                        src={coverSrc}
-                        width={300}
-                    />
-                ) : (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                        <Squares2X2Icon className="h-10 w-10 text-muted" />
-                    </div>
-                )}
-                {c.hidden && (
-                    <span className="absolute inset-0 flex items-center justify-center bg-black/40">
-                        <EyeSlashIcon className="h-8 w-8 text-white" />
-                    </span>
-                )}
-            </div>
+            <TV onEnter={onOpen}>
+                <div className="relative aspect-[2/3] bg-surface">
+                    {coverSrc ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                            alt=""
+                            className="absolute inset-0 h-full w-full object-cover"
+                            draggable={false}
+                            src={coverSrc}
+                        />
+                    ) : (
+                        <div className="absolute inset-0 flex items-center justify-center">
+                            <Squares2X2Icon className="h-10 w-10 text-muted" />
+                        </div>
+                    )}
+                    {c.hidden && (
+                        <span className="absolute inset-0 flex items-center justify-center bg-black/40">
+                            <EyeSlashIcon className="h-8 w-8 text-white" />
+                        </span>
+                    )}
+                </div>
+            </TV>
             <div className="p-2.5">
                 <p className="truncate font-medium text-default text-sm">{c.name}</p>
                 <p className="truncate text-[11px] text-muted">
@@ -138,28 +177,32 @@ function Tile({
                     onPointerDown={(e) => e.stopPropagation()}
                     role="none"
                 >
-                    <button
-                        aria-label={c.hidden ? `Show ${c.name}` : `Hide ${c.name}`}
-                        className="rounded-lg p-1.5 text-muted hover:bg-surface hover:text-default"
-                        onClick={onToggle}
-                        title={c.hidden ? "Show" : "Hide"}
-                        type="button"
-                    >
-                        {c.hidden ? (
-                            <EyeIcon className="h-4 w-4" />
-                        ) : (
-                            <EyeSlashIcon className="h-4 w-4" />
-                        )}
-                    </button>
-                    <button
-                        aria-label={`Remove ${c.name}`}
-                        className="ml-auto rounded-lg p-1.5 text-muted hover:bg-surface hover:text-error"
-                        onClick={onRemove}
-                        title="Remove"
-                        type="button"
-                    >
-                        <TrashIcon className="h-4 w-4" />
-                    </button>
+                    <TV onEnter={onToggle}>
+                        <button
+                            aria-label={c.hidden ? `Show ${c.name}` : `Hide ${c.name}`}
+                            className="rounded-lg p-1.5 text-muted hover:bg-surface hover:text-default"
+                            onClick={onToggle}
+                            title={c.hidden ? "Show" : "Hide"}
+                            type="button"
+                        >
+                            {c.hidden ? (
+                                <EyeIcon className="h-4 w-4" />
+                            ) : (
+                                <EyeSlashIcon className="h-4 w-4" />
+                            )}
+                        </button>
+                    </TV>
+                    <TV className="ml-auto" onEnter={onRemove}>
+                        <button
+                            aria-label={`Remove ${c.name}`}
+                            className="ml-auto rounded-lg p-1.5 text-muted hover:bg-surface hover:text-error"
+                            onClick={onRemove}
+                            title="Remove"
+                            type="button"
+                        >
+                            <TrashIcon className="h-4 w-4" />
+                        </button>
+                    </TV>
                 </div>
             </div>
         </button>
@@ -173,6 +216,11 @@ export default function AiostreamsCollectionsPage() {
     const userId = searchParams.get("user") || "";
     const profileParam = searchParams.get("profile") || "";
     const { layoutMode } = useLayoutMode();
+    // v2 page design (Themes → Layout → Page design); Classic stays as it is.
+    const { design } = usePageDesign();
+    const isTV = useIsTV();
+    const v2 = design === "v2" && !isTV;
+    const Wrapper = isTV ? TVPageProvider : Fragment;
     const [accounts, setAccounts] = useState<AioCollectionAccount[] | null>(
         () =>
             api.peekGet<{ accounts: AioCollectionAccount[] }>("/jellyfin/collections/accounts")
@@ -230,30 +278,44 @@ export default function AiostreamsCollectionsPage() {
         );
 
     const backButton = (
-        <Button
-            leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
-            onClick={() => router.push("/catalogs")}
-            size="sm"
-            variant="ghost"
-        >
-            Back
-        </Button>
+        <TV onEnter={() => router.push("/catalogs")}>
+            <Button
+                leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
+                onClick={() => router.push("/catalogs")}
+                size="sm"
+                variant="ghost"
+            >
+                Back
+            </Button>
+        </TV>
     );
     const subtitle =
         "Which catalogs show up as collections in AIOStreams’ apps and on your own Jellyfin server";
+    const switcher = (
+        <JfSwitcher
+            accountId={selected?.id || ""}
+            accounts={accounts || []}
+            onPickAccount={pick}
+            onPickProfile={pickProfile}
+            onPickServer={pickServer}
+            profileId={profile?.id || null}
+            serverKey={selectedServer?.key || ""}
+            servers={servers || []}
+        />
+    );
 
     return (
-        <>
+        <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
                     actions={backButton}
-                    subtitle={subtitle}
+                    subtitle={v2 ? "" : subtitle}
                     title={
                         <Breadcrumbs
                             className="font-semibold text-xl"
                             items={[
                                 { href: "/catalogs", label: "Catalogs" },
-                                { label: "Jellyfin | AIOStreams Collections" },
+                                { label: "Jellyfin Collections" },
                             ]}
                         />
                     }
@@ -268,226 +330,292 @@ export default function AiostreamsCollectionsPage() {
                             : undefined
                     }
                 >
-                    {layoutMode === "nebula" && (
-                        <NebulaPageHeading
-                            leading={backButton}
-                            subtitle={subtitle}
-                            title="Jellyfin | AIOStreams Collections"
-                        />
-                    )}
+                    {layoutMode === "nebula" &&
+                        (v2 ? (
+                            <NebulaPageHeading leading={backButton} title="Catalogs" />
+                        ) : (
+                            <NebulaPageHeading
+                                leading={backButton}
+                                subtitle={subtitle}
+                                title="Jellyfin Collections"
+                            />
+                        ))}
 
-                    <PageSection>
-                        {/* Same account grid -> compact strip as Nuvio Collections. */}
-                        {selectedServer ? (
+                    {v2 &&
+                        (selectedServer ? (
                             <ServerCollections
                                 canSwitch={choices > 1}
                                 key={selectedServer.key}
                                 onSwitch={() => pick("")}
                                 server={selectedServer}
+                                switcher={switcher}
+                                v2
                             />
                         ) : selected ? (
-                            <Card className="mb-6" padding="lg">
-                                <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
-                                    <button
-                                        className="flex items-center gap-3 rounded-xl pr-3 text-left transition-colors hover:bg-surface-hover"
-                                        onClick={() => (choices > 1 ? pick("") : undefined)}
-                                        title={choices > 1 ? "Switch account" : undefined}
-                                        type="button"
-                                    >
-                                        <Avatar
-                                            colorIndex={selected.colorIndex ?? undefined}
-                                            email={selected.email || undefined}
-                                            name={selected.name}
-                                            size="md"
-                                            src={selected.avatarUrl || undefined}
-                                            useGravatar={selected.useGravatar}
-                                        />
-                                        <div className="min-w-0">
-                                            <div className="flex min-w-0 items-center gap-2">
-                                                <p className="truncate font-medium text-default text-sm">
-                                                    {selected.name}
-                                                </p>
-                                                <Badge
-                                                    className="shrink-0"
-                                                    size="sm"
-                                                    variant="aiostreams"
-                                                >
-                                                    AIOStreams
-                                                </Badge>
-                                            </div>
-                                            {choices > 1 && (
-                                                <p className="text-primary text-xs">
-                                                    Switch account
-                                                </p>
-                                            )}
-                                        </div>
-                                    </button>
-
-                                    {selected.profiles.length > 0 && (
-                                        <fieldset
-                                            aria-labelledby={`${groupLabelId1}-1`}
-                                            className="mx-0 min-w-0 border-0 p-0"
-                                        >
-                                            <p
-                                                className="mb-1.5 block font-medium text-muted text-xs"
-                                                id={`${groupLabelId1}-1`}
-                                            >
-                                                Profile
-                                            </p>
-                                            {/* Same profile pills as Nuvio Collections. A profile still on its
-                          account's collections says so; one with its own is marked. */}
-                                            <div className="flex flex-wrap gap-2">
-                                                {[
-                                                    {
-                                                        id: null as string | null,
-                                                        name: selected.name,
-                                                        own: true,
-                                                    },
-                                                    ...selected.profiles,
-                                                ].map((p) => {
-                                                    const on =
-                                                        (p.id || null) === (profile?.id || null);
-                                                    return (
-                                                        <button
-                                                            aria-pressed={on}
-                                                            className={`flex items-center gap-2 rounded-lg border py-1.5 pr-3 pl-1.5 text-sm transition-colors ${
-                                                                on
-                                                                    ? "border-primary bg-primary/10 text-default"
-                                                                    : "border-default bg-subtle text-subtle hover:bg-surface-hover hover:text-default"
-                                                            }`}
-                                                            key={p.id || "main"}
-                                                            onClick={() => pickProfile(p.id)}
-                                                            type="button"
-                                                        >
-                                                            <Avatar name={p.name} size="xs" />
-                                                            <span
-                                                                className="truncate"
-                                                                style={{ maxWidth: "120px" }}
-                                                            >
-                                                                {p.name}
-                                                            </span>
-                                                            {p.id && !p.own && (
-                                                                <span className="whitespace-nowrap text-[10px] text-muted">
-                                                                    shared
-                                                                </span>
-                                                            )}
-                                                        </button>
-                                                    );
-                                                })}
-                                            </div>
-                                        </fieldset>
-                                    )}
-                                </div>
-                            </Card>
-                        ) : (
-                            <Card className="mb-6" padding="lg">
-                                <h3 className="mb-3 block font-medium text-muted text-xs">
-                                    AIOStreams account or Jellyfin server
-                                </h3>
-                                {loading || (!(userId || serverKey) && choices === 1) ? (
-                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                                        {Array.from({ length: 4 }).map((_, i) => (
-                                            <div
-                                                className="h-20 animate-pulse rounded-xl bg-surface-hover"
-                                                key={i}
-                                            />
-                                        ))}
-                                    </div>
-                                ) : choices === 0 ? (
-                                    <p className="text-subtle text-xs">
-                                        Nobody here signs in with AIOStreams or to a Jellyfin server
-                                        of their own yet. Add someone with Users &rarr; Add &rarr;
-                                        Jellyfin | AIOStreams.{" "}
-                                        <Link
-                                            className="text-primary hover:underline"
-                                            href="/guides/add-jellyfin-account"
-                                        >
-                                            How
-                                        </Link>
-                                    </p>
-                                ) : (
-                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                                        {(servers || []).map((s) => (
-                                            <button
-                                                className="flex items-center gap-3 rounded-xl border border-default bg-subtle p-3 text-left transition-colors hover:border-primary/50 hover:bg-surface-hover"
-                                                key={s.key}
-                                                onClick={() => pickServer(s.key)}
-                                                type="button"
-                                            >
-                                                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-hover">
-                                                    <ServerStackIcon className="h-5 w-5 text-muted" />
-                                                </span>
-                                                <div className="min-w-0">
-                                                    <p className="truncate font-medium text-default text-sm">
-                                                        {s.name}
-                                                    </p>
-                                                    <p className="truncate text-subtle text-xs">
-                                                        {s.people.map((p) => p.username).join(", ")}
-                                                    </p>
-                                                    <Badge
-                                                        className="mt-1"
-                                                        size="sm"
-                                                        variant="jellyfin"
-                                                    >
-                                                        Jellyfin
-                                                    </Badge>
-                                                </div>
-                                            </button>
-                                        ))}
-                                        {(accounts || []).map((a) => (
-                                            <button
-                                                className="flex items-center gap-3 rounded-xl border border-default bg-subtle p-3 text-left transition-colors hover:border-primary/50 hover:bg-surface-hover"
-                                                key={a.id}
-                                                onClick={() => pick(a.id)}
-                                                type="button"
-                                            >
-                                                <Avatar
-                                                    colorIndex={a.colorIndex ?? undefined}
-                                                    email={a.email || undefined}
-                                                    name={a.name}
-                                                    size="md"
-                                                    src={a.avatarUrl || undefined}
-                                                    useGravatar={a.useGravatar}
-                                                />
-                                                <div className="min-w-0">
-                                                    <p className="truncate font-medium text-default text-sm">
-                                                        {a.name}
-                                                    </p>
-                                                    {a.profiles.length > 0 && (
-                                                        <p className="truncate text-subtle text-xs">
-                                                            {a.profiles
-                                                                .map((p) => p.name)
-                                                                .join(", ")}
-                                                        </p>
-                                                    )}
-                                                    <Badge
-                                                        className="mt-1"
-                                                        size="sm"
-                                                        variant="aiostreams"
-                                                    >
-                                                        AIOStreams
-                                                    </Badge>
-                                                </div>
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </Card>
-                        )}
-
-                        {selected && (
                             <AccountCollections
                                 account={selected}
                                 accounts={accounts || []}
                                 key={`${selected.id}:${profile?.id || ""}`}
                                 onProfileChanged={loadAccounts}
                                 profile={profile}
+                                switcher={switcher}
+                                v2
                             />
-                        )}
-                    </PageSection>
+                        ) : (
+                            <>
+                                <V2DetailHead
+                                    facts="collections on a Jellyfin server or AIOStreams"
+                                    lead={<JfLead />}
+                                    title="Jellyfin Collections"
+                                />
+                                <JfChoices
+                                    accounts={accounts || []}
+                                    loading={loading || (!(userId || serverKey) && choices === 1)}
+                                    onPickAccount={pick}
+                                    onPickServer={pickServer}
+                                    servers={servers || []}
+                                />
+                            </>
+                        ))}
+
+                    {!v2 && (
+                        <PageSection>
+                            {/* Same account grid -> compact strip as Nuvio Collections. */}
+                            {selectedServer ? (
+                                <ServerCollections
+                                    canSwitch={choices > 1}
+                                    key={selectedServer.key}
+                                    onSwitch={() => pick("")}
+                                    server={selectedServer}
+                                />
+                            ) : selected ? (
+                                <Card className="mb-6" padding="lg">
+                                    <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+                                        <TV
+                                            off={choices <= 1}
+                                            onEnter={() => (choices > 1 ? pick("") : undefined)}
+                                        >
+                                            <button
+                                                className="flex items-center gap-3 rounded-xl pr-3 text-left transition-colors hover:bg-surface-hover"
+                                                onClick={() => (choices > 1 ? pick("") : undefined)}
+                                                title={choices > 1 ? "Switch account" : undefined}
+                                                type="button"
+                                            >
+                                                <Avatar
+                                                    colorIndex={selected.colorIndex ?? undefined}
+                                                    email={selected.email || undefined}
+                                                    name={selected.name}
+                                                    size="md"
+                                                    src={selected.avatarUrl || undefined}
+                                                    useGravatar={selected.useGravatar}
+                                                />
+                                                <div className="min-w-0">
+                                                    <div className="flex min-w-0 items-center gap-2">
+                                                        <p className="truncate font-medium text-default text-sm">
+                                                            {selected.name}
+                                                        </p>
+                                                        <Badge
+                                                            className="shrink-0"
+                                                            size="sm"
+                                                            variant="aiostreams"
+                                                        >
+                                                            AIOStreams
+                                                        </Badge>
+                                                    </div>
+                                                    {choices > 1 && (
+                                                        <p className="text-primary text-xs">
+                                                            Switch account
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            </button>
+                                        </TV>
+
+                                        {selected.profiles.length > 0 && (
+                                            <div>
+                                                <label className="mb-1.5 block font-medium text-muted text-xs">
+                                                    Profile
+                                                </label>
+                                                {/* Same profile pills as Nuvio Collections. A profile still on its
+                          account's collections says so; one with its own is marked. */}
+                                                <div className="flex flex-wrap gap-2">
+                                                    {[
+                                                        {
+                                                            id: null as string | null,
+                                                            name: selected.name,
+                                                            own: true,
+                                                        },
+                                                        ...selected.profiles,
+                                                    ].map((p) => {
+                                                        const on =
+                                                            (p.id || null) ===
+                                                            (profile?.id || null);
+                                                        return (
+                                                            <TV
+                                                                key={p.id || "main"}
+                                                                onEnter={() => pickProfile(p.id)}
+                                                            >
+                                                                <button
+                                                                    aria-pressed={on}
+                                                                    className={`flex items-center gap-2 rounded-lg border py-1.5 pr-3 pl-1.5 text-sm transition-colors ${
+                                                                        on
+                                                                            ? "border-primary bg-primary/10 text-default"
+                                                                            : "border-default bg-subtle text-subtle hover:bg-surface-hover hover:text-default"
+                                                                    }`}
+                                                                    onClick={() =>
+                                                                        pickProfile(p.id)
+                                                                    }
+                                                                    type="button"
+                                                                >
+                                                                    <Avatar
+                                                                        name={p.name}
+                                                                        size="xs"
+                                                                    />
+                                                                    <span
+                                                                        className="truncate"
+                                                                        style={{
+                                                                            maxWidth: "120px",
+                                                                        }}
+                                                                    >
+                                                                        {p.name}
+                                                                    </span>
+                                                                    {p.id && !p.own && (
+                                                                        <span className="whitespace-nowrap text-[10px] text-muted">
+                                                                            shared
+                                                                        </span>
+                                                                    )}
+                                                                </button>
+                                                            </TV>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                </Card>
+                            ) : (
+                                <Card className="mb-6" padding="lg">
+                                    <label className="mb-3 block font-medium text-muted text-xs">
+                                        AIOStreams account or Jellyfin server
+                                    </label>
+                                    {loading || (!(userId || serverKey) && choices === 1) ? (
+                                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                                            {Array.from({ length: 4 }).map((_, i) => (
+                                                <div
+                                                    className="skeleton-fill h-20 rounded-xl"
+                                                    key={i}
+                                                />
+                                            ))}
+                                        </div>
+                                    ) : choices === 0 ? (
+                                        <p className="text-subtle text-xs">
+                                            Nobody here signs in with AIOStreams or to a Jellyfin
+                                            server of their own yet. Add someone with Users &rarr;
+                                            Add &rarr; Jellyfin.{" "}
+                                            <TVLink
+                                                className="text-primary hover:underline"
+                                                href="/guides/add-jellyfin-account"
+                                                inline
+                                            >
+                                                How
+                                            </TVLink>
+                                        </p>
+                                    ) : (
+                                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                                            {(servers || []).map((s) => (
+                                                <TV
+                                                    className="[&>button]:w-full"
+                                                    key={s.key}
+                                                    onEnter={() => pickServer(s.key)}
+                                                >
+                                                    <button
+                                                        className="flex items-center gap-3 rounded-xl border border-default bg-subtle p-3 text-left transition-colors hover:border-primary/50 hover:bg-surface-hover"
+                                                        onClick={() => pickServer(s.key)}
+                                                        type="button"
+                                                    >
+                                                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-hover">
+                                                            <ServerStackIcon className="h-5 w-5 text-muted" />
+                                                        </span>
+                                                        <div className="min-w-0">
+                                                            <p className="truncate font-medium text-default text-sm">
+                                                                {s.name}
+                                                            </p>
+                                                            <p className="truncate text-subtle text-xs">
+                                                                {s.people
+                                                                    .map((p) => p.username)
+                                                                    .join(", ")}
+                                                            </p>
+                                                            <Badge
+                                                                className="mt-1"
+                                                                size="sm"
+                                                                variant="jellyfin"
+                                                            >
+                                                                Jellyfin
+                                                            </Badge>
+                                                        </div>
+                                                    </button>
+                                                </TV>
+                                            ))}
+                                            {(accounts || []).map((a) => (
+                                                <TV
+                                                    className="[&>button]:w-full"
+                                                    key={a.id}
+                                                    onEnter={() => pick(a.id)}
+                                                >
+                                                    <button
+                                                        className="flex items-center gap-3 rounded-xl border border-default bg-subtle p-3 text-left transition-colors hover:border-primary/50 hover:bg-surface-hover"
+                                                        onClick={() => pick(a.id)}
+                                                        type="button"
+                                                    >
+                                                        <Avatar
+                                                            colorIndex={a.colorIndex ?? undefined}
+                                                            email={a.email || undefined}
+                                                            name={a.name}
+                                                            size="md"
+                                                            src={a.avatarUrl || undefined}
+                                                            useGravatar={a.useGravatar}
+                                                        />
+                                                        <div className="min-w-0">
+                                                            <p className="truncate font-medium text-default text-sm">
+                                                                {a.name}
+                                                            </p>
+                                                            {a.profiles.length > 0 && (
+                                                                <p className="truncate text-subtle text-xs">
+                                                                    {a.profiles
+                                                                        .map((p) => p.name)
+                                                                        .join(", ")}
+                                                                </p>
+                                                            )}
+                                                            <Badge
+                                                                className="mt-1"
+                                                                size="sm"
+                                                                variant="aiostreams"
+                                                            >
+                                                                AIOStreams
+                                                            </Badge>
+                                                        </div>
+                                                    </button>
+                                                </TV>
+                                            ))}
+                                        </div>
+                                    )}
+                                </Card>
+                            )}
+
+                            {selected && (
+                                <AccountCollections
+                                    account={selected}
+                                    accounts={accounts || []}
+                                    key={`${selected.id}:${profile?.id || ""}`}
+                                    onProfileChanged={loadAccounts}
+                                    profile={profile}
+                                />
+                            )}
+                        </PageSection>
+                    )}
                 </div>
             </div>
-        </>
+        </Wrapper>
     );
 }
 
@@ -506,15 +634,22 @@ function AccountCollections({
     profile,
     accounts,
     onProfileChanged,
+    v2 = false,
+    switcher,
 }: {
     account: AioCollectionAccount;
     profile: AioCollectionAccount["profiles"][number] | null;
     /** Every AIOStreams account here - where "Copy to" can send these. */
     accounts: AioCollectionAccount[];
     onProfileChanged: () => void;
+    /** The v2 page design: the same collections and actions, drawn as v2. */
+    v2?: boolean;
+    /** v2's button for which server, sign-in and profile this is. */
+    switcher?: ReactNode;
 }) {
     const router = useRouter();
     const sensors = useSortableSensors();
+    const arrange = usePageArrangement("jellyfin-collections", ["collections"]);
     const userId = account.id;
     const profileId = profile?.id || null;
     const path = api.aioCollectionsPath(userId, profileId);
@@ -775,79 +910,70 @@ function AccountCollections({
         }
     };
 
+    const moreItems: V2MenuItem[] = [
+        ...(profile
+            ? !shared && view?.profile
+                ? [
+                      {
+                          icon: <ArrowUturnLeftIcon className="h-4 w-4" />,
+                          label: `Use ${account.name}’s collections`,
+                          onClick: () => setConfirmReset(true),
+                      },
+                  ]
+                : []
+            : view?.configured
+              ? [
+                    {
+                        icon: <ArrowUturnLeftIcon className="h-4 w-4" />,
+                        label: "One per catalog",
+                        onClick: () => setConfirmReset(true),
+                    },
+                ]
+              : []),
+        {
+            disabled: collections.length === 0 || targets.length === 0,
+            icon: <DocumentDuplicateIcon className="h-4 w-4" />,
+            label: "Copy to another profile…",
+            onClick: () => setCopyOpen(true),
+        },
+        {
+            icon: <ArrowUpTrayIcon className="h-4 w-4" />,
+            label: "Import from a file…",
+            onClick: () => fileRef.current?.click(),
+        },
+        {
+            disabled: collections.length === 0,
+            icon: <ArrowUpTrayIcon className="h-4 w-4" />,
+            label: "Export to a file",
+            onClick: exportFile,
+        },
+        {
+            icon: <DocumentDuplicateIcon className="h-4 w-4" />,
+            label: "Paste a code…",
+            onClick: () => setPasteOpen(true),
+        },
+        {
+            disabled: collections.length === 0,
+            icon: <DocumentDuplicateIcon className="h-4 w-4" />,
+            label: "Create a code…",
+            onClick: () => setShareOpen(true),
+        },
+    ];
+
+    const v2Status = view ? (
+        shared ? (
+            <V2Status tone="off">Using {account.name}’s</V2Status>
+        ) : view.configured ? (
+            <V2Status tone="ok">Arranged</V2Status>
+        ) : (
+            <V2Status tone="off">One per catalog</V2Status>
+        )
+    ) : undefined;
+
     return (
         <>
-            {view && !view.linked && (
-                <Card className="mb-4" padding="md">
-                    <p className="text-default text-sm">
-                        These reach AIOStreams through this account&rsquo;s AIOStreams watch history
-                        link. Turn it on (their page &rarr; Watch-tracking integrations) and add its
-                        link to AIOStreams.{" "}
-                        <Link
-                            className="text-primary hover:underline"
-                            href="/guides/aiostreams-watch-history"
-                        >
-                            How
-                        </Link>
-                    </p>
-                </Card>
-            )}
-
-            {profile && view?.profile && (
-                <Card className="mb-4" padding="md">
-                    <p className="text-default text-sm">
-                        {shared ? (
-                            <>
-                                {profile.name} sees {account.name}&rsquo;s collections. Change
-                                anything below and {profile.name} gets their own &ndash; SlickSync
-                                sets that up for {profile.name} in AIOStreams.
-                            </>
-                        ) : (
-                            <>
-                                {profile.name} has their own collections. {account.name} and the
-                                other profiles don&rsquo;t see these.
-                            </>
-                        )}
-                        {shared && !account.canSplit && (
-                            <>
-                                {" "}
-                                To do that, SlickSync needs {account.name}&rsquo;s AIOStreams
-                                configuration password &ndash; sign {account.name} in again with it.
-                            </>
-                        )}
-                    </p>
-                </Card>
-            )}
-
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <p className="text-muted text-sm">
-                    {view?.configured
-                        ? "Tap a collection to change it, or drag to reorder. Each one holds the titles of the catalogs in it."
-                        : "Right now every catalog is its own collection. Tap one to change it, or drag to reorder."}
-                </p>
-                <div className="flex items-center gap-2">
-                    {profile
-                        ? !shared &&
-                          view?.profile && (
-                              <Button
-                                  leftIcon={<ArrowUturnLeftIcon className="h-4 w-4" />}
-                                  onClick={() => setConfirmReset(true)}
-                                  size="sm"
-                                  variant="ghost"
-                              >
-                                  Use {account.name}&rsquo;s
-                              </Button>
-                          )
-                        : view?.configured && (
-                              <Button
-                                  leftIcon={<ArrowUturnLeftIcon className="h-4 w-4" />}
-                                  onClick={() => setConfirmReset(true)}
-                                  size="sm"
-                                  variant="ghost"
-                              >
-                                  One per catalog
-                              </Button>
-                          )}
+            {v2 && (
+                <>
                     <input
                         accept="application/json"
                         className="hidden"
@@ -861,146 +987,423 @@ function AccountCollections({
                         ref={fileRef}
                         type="file"
                     />
-                    <div className="relative" ref={transferRef}>
-                        <Button
-                            aria-expanded={transferOpen}
-                            leftIcon={<ArrowUpTrayIcon className="h-4 w-4" />}
-                            onClick={toggleTransfer}
-                            size="sm"
-                            variant="ghost"
-                        >
-                            Transfer
-                        </Button>
-                        {transferOpen && (
-                            <div
-                                className="absolute top-full z-20 mt-2 w-60 rounded-xl border border-default bg-surface p-1.5 shadow-xl"
-                                style={{ left: transferLeft }}
-                            >
-                                <button
-                                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-40"
-                                    disabled={collections.length === 0 || targets.length === 0}
-                                    onClick={() => {
-                                        setTransferOpen(false);
-                                        setCopyOpen(true);
-                                    }}
-                                    type="button"
+                    <V2DetailHead
+                        actions={
+                            <>
+                                <ArrangeButton arrange={arrange} />
+                                <V2Button
+                                    icon={<PlusIcon className="h-4 w-4" />}
+                                    onClick={() => open("new")}
+                                    primary
                                 >
-                                    <DocumentDuplicateIcon className="h-4 w-4" /> Copy to another
-                                    profile…
-                                </button>
-                                <p className="px-3 pt-2 pb-1 font-semibold text-[10px] text-muted uppercase tracking-wider">
-                                    As a file
-                                </p>
-                                <button
-                                    className="w-full rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover"
-                                    onClick={() => {
-                                        setTransferOpen(false);
-                                        fileRef.current?.click();
-                                    }}
-                                    type="button"
-                                >
-                                    Import from a file…
-                                </button>
-                                <button
-                                    className="w-full rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-40"
-                                    disabled={collections.length === 0}
-                                    onClick={() => {
-                                        setTransferOpen(false);
-                                        exportFile();
-                                    }}
-                                    type="button"
-                                >
-                                    Export to a file
-                                </button>
-                                <p className="px-3 pt-2 pb-1 font-semibold text-[10px] text-muted uppercase tracking-wider">
-                                    As a share code
-                                </p>
-                                <button
-                                    className="w-full rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover"
-                                    onClick={() => {
-                                        setTransferOpen(false);
-                                        setPasteOpen(true);
-                                    }}
-                                    type="button"
-                                >
-                                    Paste a code…
-                                </button>
-                                <button
-                                    className="w-full rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-40"
-                                    disabled={collections.length === 0}
-                                    onClick={() => {
-                                        setTransferOpen(false);
-                                        setShareOpen(true);
-                                    }}
-                                    type="button"
-                                >
-                                    Create a code…
-                                </button>
-                            </div>
-                        )}
-                    </div>
-                    <Button
-                        leftIcon={<PlusIcon className="h-4 w-4" />}
-                        onClick={() => open("new")}
-                        size="sm"
-                        variant="secondary"
-                    >
-                        New collection
-                    </Button>
-                </div>
-            </div>
+                                    New collection
+                                </V2Button>
+                            </>
+                        }
+                        facts={`${collections.length} collection${collections.length === 1 ? "" : "s"} · AIOStreams`}
+                        lead={<JfLead />}
+                        more={moreItems}
+                        status={v2Status}
+                        title="Jellyfin Collections"
+                    />
+                    <ArrangeBar arrange={arrange} />
+                    {switcher && <div className="mb-5">{switcher}</div>}
 
-            {view ? (
-                collections.length === 0 ? (
-                    <Card padding="lg">
-                        <p className="text-center text-muted text-sm">
-                            {view.configured
-                                ? "No collections. Add one with New collection, or go back to One per catalog."
-                                : "No catalogs with titles yet. Make one on the Catalogs page."}
-                        </p>
-                    </Card>
-                ) : (
-                    <DndContext
-                        collisionDetection={closestCenter}
-                        onDragCancel={() => {
-                            draggedAt.current = Date.now();
-                        }}
-                        onDragEnd={onDragEnd}
-                        sensors={sensors}
-                    >
-                        <SortableContext
-                            items={collections.map((c) => c.id)}
-                            strategy={rectSortingStrategy}
+                    {view && !view.linked && (
+                        <div className="v2-box v2-box-pad mb-4">
+                            <p className="text-default text-sm">
+                                These reach AIOStreams through this account&rsquo;s AIOStreams watch
+                                history link. Turn it on (their page &rarr; Watch-tracking
+                                integrations) and add its link to AIOStreams.{" "}
+                                <Link
+                                    className="text-primary hover:underline"
+                                    href="/guides/aiostreams-watch-history"
+                                >
+                                    How
+                                </Link>
+                            </p>
+                        </div>
+                    )}
+
+                    {profile && view?.profile && (
+                        <div className="v2-box v2-box-pad mb-4">
+                            <p className="text-default text-sm">
+                                {shared ? (
+                                    <>
+                                        {profile.name} sees {account.name}&rsquo;s collections.
+                                        Change anything below and {profile.name} gets their own
+                                        &ndash; SlickSync sets that up for {profile.name} in
+                                        AIOStreams.
+                                    </>
+                                ) : (
+                                    <>
+                                        {profile.name} has their own collections. {account.name} and
+                                        the other profiles don&rsquo;t see these.
+                                    </>
+                                )}
+                                {shared && !account.canSplit && (
+                                    <>
+                                        {" "}
+                                        To do that, SlickSync needs {account.name}&rsquo;s
+                                        AIOStreams configuration password &ndash; sign{" "}
+                                        {account.name} in again with it.
+                                    </>
+                                )}
+                            </p>
+                        </div>
+                    )}
+
+                    {arrange.shown.includes("collections") && (
+                        <ArrangeSection
+                            arrange={arrange}
+                            id="collections"
+                            meta={view ? `${collections.length} · drag to reorder` : undefined}
+                            noun="section"
+                            title="Collections"
                         >
-                            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                                {collections.map((c) => (
-                                    <Tile
-                                        c={c}
-                                        key={c.id}
-                                        onOpen={() => open(c.id)}
-                                        onRemove={() => setRemoving(c)}
-                                        onToggle={() =>
-                                            change(
-                                                collections.map((x) =>
-                                                    x.id === c.id ? { ...x, hidden: !x.hidden } : x
-                                                )
-                                            )
-                                        }
-                                    />
-                                ))}
+                            {view ? (
+                                collections.length === 0 ? (
+                                    <div className="v2-box v2-box-pad">
+                                        <p className="text-center text-muted text-sm">
+                                            {view.configured
+                                                ? "No collections. Add one with New collection, or go back to One per catalog (in ⋯)."
+                                                : "No catalogs with titles yet. Make one on the Catalogs page."}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <DndContext
+                                        collisionDetection={closestCenter}
+                                        onDragCancel={() => {
+                                            draggedAt.current = Date.now();
+                                        }}
+                                        onDragEnd={onDragEnd}
+                                        sensors={sensors}
+                                    >
+                                        <SortableContext
+                                            items={collections.map((c) => c.id)}
+                                            strategy={rectSortingStrategy}
+                                        >
+                                            <V2Tiles wide={4}>
+                                                {collections.map((c) => (
+                                                    <JfCollectionTile
+                                                        c={c}
+                                                        key={c.id}
+                                                        onOpen={() => open(c.id)}
+                                                        onRemove={() => setRemoving(c)}
+                                                        onToggle={() =>
+                                                            change(
+                                                                collections.map((x) =>
+                                                                    x.id === c.id
+                                                                        ? {
+                                                                              ...x,
+                                                                              hidden: !x.hidden,
+                                                                          }
+                                                                        : x
+                                                                )
+                                                            )
+                                                        }
+                                                    />
+                                                ))}
+                                            </V2Tiles>
+                                        </SortableContext>
+                                    </DndContext>
+                                )
+                            ) : (
+                                <V2Tiles wide={4}>
+                                    {Array.from({ length: 4 }).map((_, i) => (
+                                        <div
+                                            className="skeleton-fill h-[170px] rounded-2xl"
+                                            key={i}
+                                        />
+                                    ))}
+                                </V2Tiles>
+                            )}
+                        </ArrangeSection>
+                    )}
+                    <div className="mt-4">
+                        <HiddenTray arrange={arrange} labelOf={() => "Collections"} />
+                    </div>
+                </>
+            )}
+            {!v2 && (
+                <>
+                    {view && !view.linked && (
+                        <Card className="mb-4" padding="md">
+                            <p className="text-default text-sm">
+                                These reach AIOStreams through this account&rsquo;s AIOStreams watch
+                                history link. Turn it on (their page &rarr; Watch-tracking
+                                integrations) and add its link to AIOStreams.{" "}
+                                <TVLink
+                                    className="text-primary hover:underline"
+                                    href="/guides/aiostreams-watch-history"
+                                    inline
+                                >
+                                    How
+                                </TVLink>
+                            </p>
+                        </Card>
+                    )}
+
+                    {profile && view?.profile && (
+                        <Card className="mb-4" padding="md">
+                            <p className="text-default text-sm">
+                                {shared ? (
+                                    <>
+                                        {profile.name} sees {account.name}&rsquo;s collections.
+                                        Change anything below and {profile.name} gets their own
+                                        &ndash; SlickSync sets that up for {profile.name} in
+                                        AIOStreams.
+                                    </>
+                                ) : (
+                                    <>
+                                        {profile.name} has their own collections. {account.name} and
+                                        the other profiles don&rsquo;t see these.
+                                    </>
+                                )}
+                                {shared && !account.canSplit && (
+                                    <>
+                                        {" "}
+                                        To do that, SlickSync needs {account.name}&rsquo;s
+                                        AIOStreams configuration password &ndash; sign{" "}
+                                        {account.name} in again with it.
+                                    </>
+                                )}
+                            </p>
+                        </Card>
+                    )}
+
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                        <p className="text-muted text-sm">
+                            {view?.configured
+                                ? "Tap a collection to change it, or drag to reorder. Each one holds the titles of the catalogs in it."
+                                : "Right now every catalog is its own collection. Tap one to change it, or drag to reorder."}
+                        </p>
+                        <div className="flex items-center gap-2">
+                            {profile
+                                ? !shared &&
+                                  view?.profile && (
+                                      <TV onEnter={() => setConfirmReset(true)}>
+                                          <Button
+                                              leftIcon={<ArrowUturnLeftIcon className="h-4 w-4" />}
+                                              onClick={() => setConfirmReset(true)}
+                                              size="sm"
+                                              variant="ghost"
+                                          >
+                                              Use {account.name}&rsquo;s
+                                          </Button>
+                                      </TV>
+                                  )
+                                : view?.configured && (
+                                      <TV onEnter={() => setConfirmReset(true)}>
+                                          <Button
+                                              leftIcon={<ArrowUturnLeftIcon className="h-4 w-4" />}
+                                              onClick={() => setConfirmReset(true)}
+                                              size="sm"
+                                              variant="ghost"
+                                          >
+                                              One per catalog
+                                          </Button>
+                                      </TV>
+                                  )}
+                            <input
+                                accept="application/json"
+                                className="hidden"
+                                onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) {
+                                        importFile(f);
+                                    }
+                                    e.target.value = "";
+                                }}
+                                ref={fileRef}
+                                type="file"
+                            />
+                            <div className="relative" ref={transferRef}>
+                                <TV onEnter={toggleTransfer}>
+                                    <Button
+                                        aria-expanded={transferOpen}
+                                        leftIcon={<ArrowUpTrayIcon className="h-4 w-4" />}
+                                        onClick={toggleTransfer}
+                                        size="sm"
+                                        variant="ghost"
+                                    >
+                                        Transfer
+                                    </Button>
+                                </TV>
+                                {transferOpen && (
+                                    <div
+                                        className="absolute top-full z-20 mt-2 w-60 rounded-xl border border-default bg-surface p-1.5 shadow-xl"
+                                        data-mh-root=""
+                                        style={{ left: transferLeft }}
+                                    >
+                                        <TV
+                                            off={collections.length === 0 || targets.length === 0}
+                                            onEnter={() => {
+                                                setTransferOpen(false);
+                                                setCopyOpen(true);
+                                            }}
+                                        >
+                                            <button
+                                                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-40"
+                                                disabled={
+                                                    collections.length === 0 || targets.length === 0
+                                                }
+                                                onClick={() => {
+                                                    setTransferOpen(false);
+                                                    setCopyOpen(true);
+                                                }}
+                                                type="button"
+                                            >
+                                                <DocumentDuplicateIcon className="h-4 w-4" /> Copy
+                                                to another profile…
+                                            </button>
+                                        </TV>
+                                        <p className="px-3 pt-2 pb-1 font-semibold text-[10px] text-muted uppercase tracking-wider">
+                                            As a file
+                                        </p>
+                                        <TV
+                                            onEnter={() => {
+                                                setTransferOpen(false);
+                                                fileRef.current?.click();
+                                            }}
+                                        >
+                                            <button
+                                                className="w-full rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover"
+                                                onClick={() => {
+                                                    setTransferOpen(false);
+                                                    fileRef.current?.click();
+                                                }}
+                                                type="button"
+                                            >
+                                                Import from a file…
+                                            </button>
+                                        </TV>
+                                        <TV
+                                            off={collections.length === 0}
+                                            onEnter={() => {
+                                                setTransferOpen(false);
+                                                exportFile();
+                                            }}
+                                        >
+                                            <button
+                                                className="w-full rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-40"
+                                                disabled={collections.length === 0}
+                                                onClick={() => {
+                                                    setTransferOpen(false);
+                                                    exportFile();
+                                                }}
+                                                type="button"
+                                            >
+                                                Export to a file
+                                            </button>
+                                        </TV>
+                                        <p className="px-3 pt-2 pb-1 font-semibold text-[10px] text-muted uppercase tracking-wider">
+                                            As a share code
+                                        </p>
+                                        <TV
+                                            onEnter={() => {
+                                                setTransferOpen(false);
+                                                setPasteOpen(true);
+                                            }}
+                                        >
+                                            <button
+                                                className="w-full rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover"
+                                                onClick={() => {
+                                                    setTransferOpen(false);
+                                                    setPasteOpen(true);
+                                                }}
+                                                type="button"
+                                            >
+                                                Paste a code…
+                                            </button>
+                                        </TV>
+                                        <TV
+                                            off={collections.length === 0}
+                                            onEnter={() => {
+                                                setTransferOpen(false);
+                                                setShareOpen(true);
+                                            }}
+                                        >
+                                            <button
+                                                className="w-full rounded-lg px-3 py-2 text-left text-default text-sm hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-40"
+                                                disabled={collections.length === 0}
+                                                onClick={() => {
+                                                    setTransferOpen(false);
+                                                    setShareOpen(true);
+                                                }}
+                                                type="button"
+                                            >
+                                                Create a code…
+                                            </button>
+                                        </TV>
+                                    </div>
+                                )}
                             </div>
-                        </SortableContext>
-                    </DndContext>
-                )
-            ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                    {Array.from({ length: 6 }).map((_, i) => (
-                        <div
-                            className="aspect-[2/3] animate-pulse rounded-2xl bg-surface-hover"
-                            key={i}
-                        />
-                    ))}
-                </div>
+                            <TV onEnter={() => open("new")}>
+                                <Button
+                                    leftIcon={<PlusIcon className="h-4 w-4" />}
+                                    onClick={() => open("new")}
+                                    size="sm"
+                                    variant="secondary"
+                                >
+                                    New collection
+                                </Button>
+                            </TV>
+                        </div>
+                    </div>
+
+                    {view ? (
+                        collections.length === 0 ? (
+                            <Card padding="lg">
+                                <p className="text-center text-muted text-sm">
+                                    {view.configured
+                                        ? "No collections. Add one with New collection, or go back to One per catalog."
+                                        : "No catalogs with titles yet. Make one on the Catalogs page."}
+                                </p>
+                            </Card>
+                        ) : (
+                            <DndContext
+                                collisionDetection={closestCenter}
+                                onDragCancel={() => {
+                                    draggedAt.current = Date.now();
+                                }}
+                                onDragEnd={onDragEnd}
+                                sensors={sensors}
+                            >
+                                <SortableContext
+                                    items={collections.map((c) => c.id)}
+                                    strategy={rectSortingStrategy}
+                                >
+                                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                                        {collections.map((c) => (
+                                            <Tile
+                                                c={c}
+                                                key={c.id}
+                                                onOpen={() => open(c.id)}
+                                                onRemove={() => setRemoving(c)}
+                                                onToggle={() =>
+                                                    change(
+                                                        collections.map((x) =>
+                                                            x.id === c.id
+                                                                ? { ...x, hidden: !x.hidden }
+                                                                : x
+                                                        )
+                                                    )
+                                                }
+                                            />
+                                        ))}
+                                    </div>
+                                </SortableContext>
+                            </DndContext>
+                        )
+                    ) : (
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                            {Array.from({ length: 6 }).map((_, i) => (
+                                <div className="skeleton-fill aspect-[2/3] rounded-2xl" key={i} />
+                            ))}
+                        </div>
+                    )}
+                </>
             )}
 
             <ConfirmModal

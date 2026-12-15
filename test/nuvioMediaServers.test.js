@@ -25,6 +25,13 @@ function loadWith(calls, { quickConnectUserId = "jfuser1" } = {}) {
                     Items: [
                         { CollectionType: "movies", Id: "lib-m", Name: "Movies" },
                         { CollectionType: "tvshows", Id: "lib-s", Name: "Shows" },
+                        { CollectionType: "livetv", Id: "lib-tv", Name: "Live TV" },
+                        {
+                            CollectionType: "playlists",
+                            Id: "lib-p",
+                            Name: "Playlists",
+                            Type: "ManualPlaylistsFolder",
+                        },
                     ],
                 };
             }
@@ -286,4 +293,13 @@ test("library kinds map to the ones Nuvio takes", () => {
     assert.equal(mod.libraryKind("boxsets"), "collection");
     assert.equal(mod.libraryKind("music"), "mixed");
     assert.equal(mod.libraryKind(undefined), "mixed");
+});
+
+test("Live TV and the Playlists folder stay out of Nuvio", () => {
+    const mod = loadWith([]);
+    assert.equal(mod.skipsLibrary({ CollectionType: "livetv" }), true);
+    assert.equal(mod.skipsLibrary({ CollectionType: "playlists" }), true);
+    assert.equal(mod.skipsLibrary({ Type: "ManualPlaylistsFolder" }), true);
+    assert.equal(mod.skipsLibrary({ CollectionType: "movies" }), false);
+    assert.equal(mod.skipsLibrary({ CollectionType: "homevideos" }), false);
 });

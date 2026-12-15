@@ -13,15 +13,10 @@ import {
 } from "recharts";
 import { Card } from "@/components/ui";
 import { api, type DbSizeReport } from "@/lib/api";
+import { CHART_TOOLTIP_LABEL_STYLE, CHART_TOOLTIP_STYLE } from "@/lib/chartTooltip";
 
-const TOOLTIP_STYLE = {
-    backdropFilter: "blur(12px)",
-    backgroundColor: "rgba(20, 20, 35, 0.95)",
-    border: "1px solid rgba(255,255,255,0.1)",
-    borderRadius: "12px",
-} as const;
-
-const TOOLTIP_LABEL_STYLE = { color: "#fff" } as const;
+const TOOLTIP_STYLE = CHART_TOOLTIP_STYLE;
+const TOOLTIP_LABEL_STYLE = CHART_TOOLTIP_LABEL_STYLE;
 
 function formatBytes(bytes: number): string {
     if (bytes < 1024) {

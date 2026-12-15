@@ -130,6 +130,27 @@ async function listTrash(prisma, accountId) {
         select: { deletedAt: true, id: true, kind: true, label: true },
         where: { accountId: accountId || "default" },
     });
+    // A person whose end date has passed (their membership ended, or they were
+    // deleted after it did) comes back only with a new end date.
+    const ended = new Map();
+    const people = items.filter((i) => i.kind === "user");
+    if (people.length > 0) {
+        const rows = await prisma.trashItem
+            .findMany({
+                select: { id: true, payload: true },
+                where: { id: { in: people.map((i) => i.id) } },
+            })
+            .catch(() => []);
+        for (const r of rows) {
+            let at = null;
+            try {
+                at = JSON.parse(r.payload)?.user?.expiresAt || null;
+            } catch {}
+            if (at && new Date(at).getTime() <= Date.now()) {
+                ended.set(r.id, new Date(at).toISOString());
+            }
+        }
+    }
     return items.map((i) => ({
         ...i,
         // Surfaced so the UI can say how long is left rather than making people
@@ -138,7 +159,48 @@ async function listTrash(prisma, accountId) {
             0,
             RETENTION_DAYS - Math.floor((Date.now() - new Date(i.deletedAt).getTime()) / 86_400_000)
         ),
+        ...(ended.has(i.id) ? { endedOn: ended.get(i.id), membershipEnded: true } : {}),
     }));
+}
+
+const DAY_MS = 86_400_000;
+const MAX_RESTORE_DAYS = 3650;
+
+function httpError(status, message) {
+    return Object.assign(new Error(message), { status });
+}
+
+/**
+ * The end date a restore was asked to give: { days } (0 = no end date) or
+ * { expiresAt } (null = no end date). undefined = nothing was asked.
+ */
+function chosenEnd(options) {
+    if (!options || typeof options !== "object") {
+        return;
+    }
+    if (options.days !== undefined && options.days !== null) {
+        const days = Number(options.days);
+        if (!Number.isFinite(days) || days < 0 || days > MAX_RESTORE_DAYS) {
+            throw httpError(
+                400,
+                "Pick a length between 1 day and 10 years, or none for no end date"
+            );
+        }
+        return days === 0 ? null : new Date(Date.now() + Math.round(days) * DAY_MS);
+    }
+    if ("expiresAt" in options) {
+        if (!options.expiresAt) {
+            return null;
+        }
+        const at = new Date(options.expiresAt);
+        if (Number.isNaN(at.getTime())) {
+            throw httpError(400, "That end date is not a date");
+        }
+        if (at.getTime() <= Date.now()) {
+            throw httpError(400, "The new end date has to be in the future");
+        }
+        return at;
+    }
 }
 
 /**
@@ -146,13 +208,13 @@ async function listTrash(prisma, accountId) {
  * free, so anything else referencing it (a group assignment, a share code
  * someone already holds) keeps working after a restore.
  */
-async function restoreTrashItem(prisma, accountId, trashId) {
+async function restoreTrashItem(prisma, accountId, trashId, options = {}) {
     const accountIdValue = accountId || "default";
     const item = await prisma.trashItem.findFirst({
         where: { accountId: accountIdValue, id: trashId },
     });
     if (!item) {
-        throw new Error("Nothing to restore");
+        throw httpError(404, "Already brought back, or no longer in Recently deleted");
     }
 
     const payload = JSON.parse(item.payload);
@@ -192,7 +254,7 @@ async function restoreTrashItem(prisma, accountId, trashId) {
         return { kind: "addon", label: item.label };
     }
 
-    const extended = await restoreExtendedKind(prisma, accountIdValue, item, payload);
+    const extended = await restoreExtendedKind(prisma, accountIdValue, item, payload, options);
     if (extended) {
         await prisma.trashItem.delete({ where: { id: trashId } });
         return extended;
@@ -201,10 +263,34 @@ async function restoreTrashItem(prisma, accountId, trashId) {
     throw new Error(`Unsupported trash kind: ${item.kind}`);
 }
 
-// A person's Trash entry going for good takes the history they left with it.
+// A person's Trash entry going for good takes the history they left with it,
+// and a Vault entry's takes its key History (kept while it could still be
+// restored, since a restore brings the entry back under the same id).
 async function purgePeopleIn(prisma, items) {
     const { purgePersonLeftovers } = require("./accountDeletion");
     for (const item of items) {
+        if (item.kind === "vault") {
+            let entryId = null;
+            try {
+                entryId = JSON.parse(item.payload)?.entry?.id || null;
+            } catch {}
+            const back = entryId
+                ? await prisma.vaultEntry
+                      .findUnique({ select: { id: true }, where: { id: entryId } })
+                      .catch(() => null)
+                : null;
+            if (entryId && !back && prisma.vaultAccessLog) {
+                await prisma.vaultAccessLog
+                    .deleteMany({ where: { entryId } })
+                    .catch((e) =>
+                        console.error(
+                            "[Trash] Could not clear the History of a deleted key:",
+                            e?.message
+                        )
+                    );
+            }
+            continue;
+        }
         if (item.kind !== "user") {
             continue;
         }
@@ -217,13 +303,52 @@ async function purgePeopleIn(prisma, items) {
         await purgePersonLeftovers(prisma, userId).catch((e) =>
             console.error("[Trash] Could not clear a deleted person's history:", e?.message)
         );
+        // Their home-page notes and the "access ends" warning marker go with them.
+        if (userId) {
+            try {
+                const { readSync } = require("./screenTime");
+                const accountId = item.accountId || "default";
+                const gone = await prisma.user
+                    .findUnique({ select: { id: true }, where: { id: userId } })
+                    .catch(() => null);
+                if (!gone) {
+                    await require("./personMessages").forgetPersonMessages(
+                        prisma,
+                        accountId,
+                        userId
+                    );
+                    const { cfg } = await readSync(prisma, accountId);
+                    if (cfg.traxFollowCatalogs?.[userId]) {
+                        await require("./traxCatalogFollow").setFollowing(
+                            prisma,
+                            accountId,
+                            userId,
+                            false
+                        );
+                    }
+                    if (cfg.expiryWarned && userId in cfg.expiryWarned) {
+                        await require("./accountSyncKey").updateAccountSyncKey(
+                            prisma,
+                            accountId,
+                            "expiryWarned",
+                            (cur) => {
+                                const { [userId]: _gone, ...rest } = cur || {};
+                                return rest;
+                            }
+                        );
+                    }
+                }
+            } catch {
+                /* leftovers that stay are harmless */
+            }
+        }
     }
 }
 
 async function purgeTrashItem(prisma, accountId, trashId) {
     const where = { accountId: accountId || "default", id: trashId };
     const items = await prisma.trashItem
-        .findMany({ select: { kind: true, payload: true }, where })
+        .findMany({ select: { accountId: true, kind: true, payload: true }, where })
         .catch(() => []);
     await prisma.trashItem.deleteMany({ where });
     await purgePeopleIn(prisma, items);
@@ -235,7 +360,10 @@ async function purgeExpiredTrash(prisma) {
     try {
         const where = { deletedAt: { lt: cutoff } };
         const people = await prisma.trashItem
-            .findMany({ select: { kind: true, payload: true }, where: { ...where, kind: "user" } })
+            .findMany({
+                select: { accountId: true, kind: true, payload: true },
+                where: { ...where, kind: { in: ["user", "vault"] } },
+            })
             .catch(() => []);
         const res = await prisma.trashItem.deleteMany({ where });
         if (res.count > 0) {
@@ -258,6 +386,43 @@ async function purgeExpiredTrash(prisma) {
  * comes back under the same id), so the payload is small: the row, the
  * merged-provider credential rows, and which groups held the user.
  */
+/** Where an id stands in a group's stored member list; -1 when it isn't there. */
+function spotIn(userIdsJson, userId) {
+    try {
+        return JSON.parse(userIdsJson || "[]").indexOf(userId);
+    } catch {
+        return -1;
+    }
+}
+
+/** Moves a member of a group to the place they held before (call inside the membership lock). */
+async function putBackAt(prisma, groupId, userId, spot) {
+    if (!Number.isInteger(spot) || spot < 0) {
+        return;
+    }
+    const group = await prisma.group
+        .findUnique({ select: { userIds: true }, where: { id: groupId } })
+        .catch(() => null);
+    if (!group) {
+        return;
+    }
+    let ids = [];
+    try {
+        ids = JSON.parse(group.userIds || "[]");
+    } catch {
+        return;
+    }
+    if (!(Array.isArray(ids) && ids.includes(userId))) {
+        return;
+    }
+    const rest = ids.filter((i) => i !== userId);
+    rest.splice(Math.min(spot, rest.length), 0, userId);
+    if (JSON.stringify(rest) === JSON.stringify(ids)) {
+        return;
+    }
+    await prisma.group.update({ data: { userIds: JSON.stringify(rest) }, where: { id: groupId } });
+}
+
 async function archiveUserDelete(prisma, accountId, userId) {
     const accountIdValue = accountId || "default";
     const user = await prisma.user.findFirst({ where: { accountId: accountIdValue, id: userId } });
@@ -269,7 +434,7 @@ async function archiveUserDelete(prisma, accountId, userId) {
         .catch(() => []);
     const groups = await prisma.group
         .findMany({
-            select: { id: true },
+            select: { id: true, userIds: true },
             where: { accountId: accountIdValue, userIds: { contains: userId } },
         })
         .catch(() => []);
@@ -278,7 +443,16 @@ async function archiveUserDelete(prisma, accountId, userId) {
             accountId: accountIdValue,
             kind: "user",
             label: user.username || user.email || "Unnamed user",
-            payload: JSON.stringify({ credentials, groupIds: groups.map((g) => g.id), user }),
+            // groupSpots: where they stood in each group, so a restore puts them
+            // back in the same place rather than at the end.
+            payload: JSON.stringify({
+                credentials,
+                groupIds: groups.map((g) => g.id),
+                groupSpots: Object.fromEntries(
+                    groups.map((g) => [g.id, spotIn(g.userIds, userId)])
+                ),
+                user,
+            }),
         },
     });
 }
@@ -415,10 +589,86 @@ async function archiveHistoryImport(
     });
 }
 
+/**
+ * Invitation delete - the row and the requests hanging off it (the delete
+ * cascades to them). Held exactly as stored, tokens included, which are
+ * already encrypted at rest.
+ */
+async function archiveInvitationDelete(prisma, accountId, invitationId) {
+    const accountIdValue = accountId || "default";
+    const invitation = await prisma.invitation.findFirst({
+        include: { requests: true },
+        where: { accountId: accountIdValue, id: invitationId },
+    });
+    if (!invitation) {
+        throw new Error("Invitation not found");
+    }
+    const { requests, ...row } = invitation;
+    return prisma.trashItem.create({
+        data: {
+            accountId: accountIdValue,
+            kind: "invitation",
+            label: row.name || row.inviteCode || "Invitation",
+            payload: JSON.stringify({ invitation: row, requests: requests || [] }),
+        },
+    });
+}
+
+/**
+ * The bell's Clear. Rows a person could still miss are held: the one-off
+ * stored rows Clear deletes (whole), the ones it only hides (id + read state),
+ * and the bell's state as it stood. Restore puts all of it back.
+ */
+async function archiveBellClear(prisma, accountId) {
+    const accountIdValue = accountId || "default";
+    const rows = await prisma.notification
+        .findMany({ where: { accountId: accountIdValue } })
+        .catch(() => []);
+    const deleted = rows.filter((r) => !r.dedupeKey);
+    const hidden = rows
+        .filter((r) => r.dedupeKey && !r.dismissedAt)
+        .map((r) => ({ id: r.id, read: r.read, readAt: r.readAt }));
+    const before = await prisma.bellState
+        .findUnique({ where: { accountId: accountIdValue } })
+        .catch(() => null);
+    return prisma.trashItem.create({
+        data: {
+            accountId: accountIdValue,
+            kind: "bell",
+            label: "Cleared notifications",
+            payload: JSON.stringify({
+                before: before
+                    ? {
+                          clearedBefore: before.clearedBefore,
+                          dismissed: before.dismissed,
+                          readIds: before.readIds,
+                      }
+                    : null,
+                deleted,
+                hidden,
+            }),
+        },
+    });
+}
+
 /** Restore cases for the extended kinds - called from restoreTrashItem. */
-async function restoreExtendedKind(prisma, accountIdValue, item, payload) {
+async function restoreExtendedKind(prisma, accountIdValue, item, payload, options = {}) {
     if (item.kind === "user") {
-        const { user, credentials, groupIds } = payload;
+        const { credentials, groupIds, groupSpots } = payload;
+        let user = payload.user;
+        // Someone whose end date has passed would be removed again at midnight:
+        // they come back only with a new end date (or none).
+        const ended = !!user.expiresAt && new Date(user.expiresAt).getTime() <= Date.now();
+        const end = chosenEnd(options);
+        if (ended && end === undefined) {
+            throw httpError(
+                400,
+                "Their membership has ended. Pick a new end date to bring them back."
+            );
+        }
+        if (end !== undefined) {
+            user = { ...user, expiresAt: end };
+        }
         const idTaken = await prisma.user.findUnique({ where: { id: user.id } }).catch(() => null);
         if (idTaken) {
             // The id is what reattaches watch history, sessions and reactions - a
@@ -453,6 +703,7 @@ async function restoreExtendedKind(prisma, accountIdValue, item, payload) {
             for (const gid of groupIds || []) {
                 try {
                     if (await members.moveIntoGroup(prisma, accountIdValue, user.id, gid)) {
+                        await putBackAt(prisma, gid, user.id, groupSpots?.[gid]).catch(() => {});
                         break;
                     }
                 } catch {
@@ -460,7 +711,31 @@ async function restoreExtendedKind(prisma, accountIdValue, item, payload) {
                 }
             }
         });
-        return { kind: "user", label: item.label };
+        if (ended || end !== undefined) {
+            // A fresh end date is warned about afresh.
+            try {
+                const { readSync } = require("./screenTime");
+                const { cfg } = await readSync(prisma, accountIdValue);
+                if (cfg.expiryWarned && user.id in cfg.expiryWarned) {
+                    await require("./accountSyncKey").updateAccountSyncKey(
+                        prisma,
+                        accountIdValue,
+                        "expiryWarned",
+                        (cur) => {
+                            const { [user.id]: _gone, ...rest } = cur || {};
+                            return rest;
+                        }
+                    );
+                }
+            } catch {
+                /* optional */
+            }
+        }
+        return {
+            expiresAt: end === undefined ? user.expiresAt || null : end,
+            kind: "user",
+            label: item.label,
+        };
     }
 
     if (item.kind === "userstate") {
@@ -570,8 +845,91 @@ async function restoreExtendedKind(prisma, accountIdValue, item, payload) {
                 data.backupEntryId = null;
             }
         }
+        require("./vaultFields").sanitizeRestoredEntry(data);
         await prisma.vaultEntry.create({ data });
         return { kind: "vault", label: item.label };
+    }
+
+    if (item.kind === "invitation") {
+        const { invitation, requests } = payload;
+        const idTaken = await prisma.invitation
+            .findUnique({ where: { id: invitation.id } })
+            .catch(() => null);
+        // The id is what a shared link and the invitation's server choice hang
+        // on - refuse rather than hand back a look-alike.
+        if (idTaken) {
+            throw new Error("An invitation with this id already exists - cannot restore it");
+        }
+        const codeTaken = await prisma.invitation
+            .findUnique({ where: { inviteCode: invitation.inviteCode } })
+            .catch(() => null);
+        if (codeTaken) {
+            throw new Error("Another invitation now uses this invite code - cannot restore it");
+        }
+        await prisma.invitation.create({
+            data: { ...invitation, accountId: invitation.accountId || item.accountId },
+        });
+        let back = 0;
+        for (const r of requests || []) {
+            try {
+                await prisma.inviteRequest.create({ data: r });
+                back++;
+            } catch {
+                /* one that cannot come back must not block the rest */
+            }
+        }
+        return { kind: "invitation", label: item.label, restoredRequests: back };
+    }
+
+    if (item.kind === "bell") {
+        const { deleted, hidden, before } = payload;
+        let back = 0;
+        for (const r of deleted || []) {
+            const taken = await prisma.notification
+                .findUnique({ where: { id: r.id } })
+                .catch(() => null);
+            if (taken) {
+                continue;
+            }
+            try {
+                await prisma.notification.create({ data: { ...r, accountId: item.accountId } });
+                back++;
+            } catch {
+                /* skip a row that cannot return */
+            }
+        }
+        for (const h of hidden || []) {
+            await prisma.notification
+                .updateMany({
+                    data: {
+                        dismissedAt: null,
+                        read: !!h.read,
+                        readAt: h.readAt ? new Date(h.readAt) : null,
+                    },
+                    where: { accountId: item.accountId, id: h.id },
+                })
+                .catch(() => {});
+        }
+        const data = before
+            ? {
+                  clearedBefore: before.clearedBefore ? new Date(before.clearedBefore) : null,
+                  dismissed: before.dismissed || "[]",
+                  readIds: before.readIds || "[]",
+              }
+            : { clearedBefore: null, dismissed: "[]", readIds: "[]" };
+        await prisma.bellState
+            .upsert({
+                create: { accountId: item.accountId, ...data },
+                update: data,
+                where: { accountId: item.accountId },
+            })
+            .catch(() => {});
+        try {
+            require("./liveEvents").emitLive(item.accountId, "notification");
+        } catch {
+            /* live nudge is optional */
+        }
+        return { kind: "bell", label: item.label, restored: back };
     }
 
     if (item.kind === "wipe") {
@@ -675,11 +1033,14 @@ async function restoreExtendedKind(prisma, accountIdValue, item, payload) {
 }
 
 module.exports = {
+    _test: { putBackAt, spotIn },
     archive,
     archiveAndDelete,
+    archiveBellClear,
     archiveGraveyardWipe,
     archiveGroupDelete,
     archiveHistoryImport,
+    archiveInvitationDelete,
     archiveMembershipRemoval,
     archiveUserDelete,
     archiveVaultDelete,

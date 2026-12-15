@@ -8,11 +8,13 @@ interface InviteLayoutProps {
     children: ReactNode;
     onNewRequest?: () => void;
     showNewRequestButton?: boolean;
+    subtitle?: string;
 }
 
 /** Invitations share the normal login surface and responsive content width. */
 export function InviteLayout({
     children,
+    subtitle,
     showNewRequestButton = false,
     onNewRequest,
 }: InviteLayoutProps) {
@@ -27,6 +29,7 @@ export function InviteLayout({
                         <span className="font-semibold text-base text-default">SlickSync</span>
                     </div>
                 </div>
+                {subtitle && <p className="mb-4 text-center text-muted">{subtitle}</p>}
                 {children}
                 {showNewRequestButton && onNewRequest && (
                     <Button className="mt-5 w-full" onClick={onNewRequest} variant="secondary">

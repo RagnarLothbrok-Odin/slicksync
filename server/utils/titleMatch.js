@@ -90,10 +90,17 @@ const EDITION_ANCHORS = new Set([
     "version",
 ]);
 
-/** Lowercase, year and punctuation dropped. "Obsession (2025)" -> "obsession". */
+// Straight and curly apostrophes, and the modifier letter some names use.
+const APOSTROPHES = /['‘’ʼ]/g;
+
+/**
+ * Lowercase, year and punctuation dropped. "Obsession (2025)" -> "obsession".
+ * An apostrophe joins its word ("Dog's" -> "dogs"): stream names often leave it out.
+ */
 function normalizeTitle(name) {
     return (name || "")
         .toLowerCase()
+        .replace(APOSTROPHES, "")
         .replace(/\(\d{4}\)/g, "")
         .replace(/[^a-z0-9]+/g, " ")
         .trim();
@@ -178,4 +185,4 @@ function pairMatches(proxy, item) {
     return (proxy.titles || []).some((t) => sameTitle(t, item.name, { series }));
 }
 
-module.exports = { isImdbId, normalizeTitle, pairMatches, sameTitle, titleCore };
+module.exports = { APOSTROPHES, isImdbId, normalizeTitle, pairMatches, sameTitle, titleCore };

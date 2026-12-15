@@ -2,6 +2,7 @@
 
 import { ChevronDownIcon } from "@heroicons/react/24/outline";
 import { useId, useState } from "react";
+import { Glide } from "@/components/ui/Glide";
 import type { SmartCatalogRule, SmartCatalogSort } from "@/lib/api";
 
 type Draft = Partial<SmartCatalogRule>;
@@ -203,7 +204,7 @@ export function SmartRuleForm({
                                 <button
                                     className={`rounded-lg px-2.5 py-1 font-medium text-xs transition-colors ${
                                         (draft.castMatch || "all") === m
-                                            ? "bg-primary text-white"
+                                            ? "bg-primary-solid text-white"
                                             : "nav-item-hover-pill bg-surface-hover text-muted"
                                     }`}
                                     key={m}
@@ -248,7 +249,7 @@ export function SmartRuleForm({
                     />
                     More rules
                 </button>
-                {more && (
+                <Glide open={more}>
                     <div className="mt-3 grid grid-cols-2 gap-3">
                         <div>
                             <label
@@ -411,7 +412,7 @@ export function SmartRuleForm({
                             </>
                         )}
                     </div>
-                )}
+                </Glide>
             </div>
         </div>
     );

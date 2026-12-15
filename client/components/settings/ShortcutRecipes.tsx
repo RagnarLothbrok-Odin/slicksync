@@ -5,8 +5,9 @@ import {
     ClipboardDocumentIcon,
     DevicePhoneMobileIcon,
 } from "@heroicons/react/24/outline";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Card } from "@/components/ui";
+import { Glide } from "@/components/ui/Glide";
 import { toast } from "@/components/ui/Toast";
 
 // iOS Shortcuts recipes with this instance's own address and key filled in.
@@ -68,9 +69,11 @@ function buildRecipes(base: string, authHeader: string): Recipe[] {
 export function ShortcutRecipes({
     baseUrl,
     apiKey,
+    bare = false,
 }: {
     baseUrl?: string | null;
     apiKey: string | null;
+    bare?: boolean;
 }) {
     const [copied, setCopied] = useState<string | null>(null);
     const [open, setOpen] = useState<string | null>(null);
@@ -90,24 +93,29 @@ export function ShortcutRecipes({
         }
     };
 
+    // The v2 page design draws its own heading and box around this.
+    const Shell = bare ? Fragment : Card;
+    const shellProps = bare ? {} : { padding: "lg" as const };
+    const intro =
+        "Apple doesn’t let a web app appear in the share sheet, so on an iPhone these three Shortcuts are how you hand SlickSync a link or ask it what you were watching. Your own address and key are already filled in – copy, paste, done.";
+
     return (
-        <Card padding="lg">
-            <div className="mb-4 flex items-start gap-3">
-                <div className="shrink-0 rounded-lg bg-primary-muted p-2">
-                    <DevicePhoneMobileIcon className="h-5 w-5 text-primary" />
+        <Shell {...shellProps}>
+            {bare ? (
+                <p className="mb-3 text-muted text-xs">{intro}</p>
+            ) : (
+                <div className="mb-4 flex items-start gap-3">
+                    <div className="shrink-0 rounded-lg bg-primary-muted p-2">
+                        <DevicePhoneMobileIcon className="h-5 w-5 text-primary" />
+                    </div>
+                    <div className="min-w-0">
+                        <h3 className="font-display font-semibold text-base text-default">
+                            iOS Shortcuts
+                        </h3>
+                        <p className="text-muted text-xs">{intro}</p>
+                    </div>
                 </div>
-                <div className="min-w-0">
-                    <h3 className="font-display font-semibold text-base text-default">
-                        iOS Shortcuts
-                    </h3>
-                    <p className="text-muted text-xs">
-                        Apple doesn’t let a web app appear in the share sheet, so on an iPhone these
-                        three Shortcuts are how you hand SlickSync a link or ask it what you were
-                        watching. Your own address and key are already filled in – copy, paste,
-                        done.
-                    </p>
-                </div>
-            </div>
+            )}
 
             <div className="space-y-2">
                 {recipes.map((r) => {
@@ -131,7 +139,7 @@ export function ShortcutRecipes({
                                     {isOpen ? "Hide" : "Show steps"}
                                 </span>
                             </button>
-                            {isOpen && (
+                            <Glide open={isOpen}>
                                 <div className="space-y-3 px-4 pb-4">
                                     <ol className="list-decimal space-y-1 pl-5 text-default text-xs">
                                         {r.steps.map((s, i) => (
@@ -176,7 +184,7 @@ export function ShortcutRecipes({
                                         </p>
                                     )}
                                 </div>
-                            )}
+                            </Glide>
                         </div>
                     );
                 })}
@@ -189,6 +197,6 @@ export function ShortcutRecipes({
                 </a>
                 .
             </p>
-        </Card>
+        </Shell>
     );
 }

@@ -85,6 +85,13 @@ module.exports = ({
     const { findLatestEpisode, enrichPostersFromCinemeta } = require("../utils/libraryHelpers");
     const router = express.Router();
 
+    // A route that reads someone's addon list, changes it and writes it back takes
+    // its turn in that person's queue, the same one a sync uses (utils/syncLock.js).
+    const { personLock, personKey } = require("../utils/syncLock");
+    const addonListTurn = personLock((req) =>
+        req.params.id ? personKey(getAccountId(req) || req.appAccountId, req.params.id) : null
+    );
+
     // User API key middleware - allows users to access their own data via API key
     const { createUserApiKeyMiddleware } = require("../middleware/userApiKey");
     router.use(createUserApiKeyMiddleware(prisma));
@@ -233,6 +240,24 @@ module.exports = ({
         return count;
     }
 
+    // GET /api/users/needs - what the Dashboard's "Needs you" tiles read, in one
+    // small answer (utils/needsYou.js) instead of the full Users, Invitations and
+    // Vault lists. Scoped to the caller's account like each of those.
+    router.get("/needs", async (req, res) => {
+        try {
+            const accountId = getAccountId(req);
+            if (!accountId) {
+                return res.status(401).json({ error: "Unauthorized" });
+            }
+            res.json(
+                await require("../utils/needsYou").needsYou(prisma, accountId, scopedWhere(req, {}))
+            );
+        } catch (error) {
+            console.error("Error fetching what needs attention:", error);
+            res.status(500).json({ message: "Failed to fetch what needs attention" });
+        }
+    });
+
     router.get("/", async (req, res) => {
         try {
             const users = await prisma.user.findMany({
@@ -288,16 +313,15 @@ module.exports = ({
             // total - see utils/watchDedup.js for the rationale.
             const watchSecondsByUser = new Map();
             try {
+                // The database sums everyone; only people who share an email with
+                // someone else (the only rows the dedup can touch) are read row by
+                // row. Reading every row on every visit was 1.5 s on two years of a
+                // big household's history.
                 const accountIdForScope = getAccountId(req) || "default";
-                const [activities, siblings] = await Promise.all([
-                    prisma.watchActivity.findMany({
-                        select: {
-                            date: true,
-                            itemId: true,
-                            profileLabel: true,
-                            userId: true,
-                            watchTimeSeconds: true,
-                        },
+                const [sums, siblings] = await Promise.all([
+                    prisma.watchActivity.groupBy({
+                        _sum: { watchTimeSeconds: true },
+                        by: ["userId"],
                         where: { accountId: accountIdForScope },
                     }),
                     prisma.user.findMany({
@@ -305,22 +329,47 @@ module.exports = ({
                         where: { accountId: accountIdForScope },
                     }),
                 ]);
+                for (const s of sums) {
+                    watchSecondsByUser.set(s.userId, s._sum?.watchTimeSeconds || 0);
+                }
                 const {
                     findSharedEmailUserIds,
                     dedupWatchActivityBySharedEmail,
                 } = require("../utils/watchDedup");
-                for (const a of dedupWatchActivityBySharedEmail(
-                    activities,
-                    findSharedEmailUserIds(siblings)
-                )) {
-                    watchSecondsByUser.set(
-                        a.userId,
-                        (watchSecondsByUser.get(a.userId) || 0) + (a.watchTimeSeconds || 0)
-                    );
+                const shared = findSharedEmailUserIds(siblings);
+                if (shared.size) {
+                    const activities = await prisma.watchActivity.findMany({
+                        select: {
+                            date: true,
+                            itemId: true,
+                            profileLabel: true,
+                            userId: true,
+                            watchTimeSeconds: true,
+                        },
+                        where: { accountId: accountIdForScope, userId: { in: [...shared] } },
+                    });
+                    for (const id of shared) {
+                        watchSecondsByUser.delete(id);
+                    }
+                    for (const a of dedupWatchActivityBySharedEmail(activities, shared)) {
+                        watchSecondsByUser.set(
+                            a.userId,
+                            (watchSecondsByUser.get(a.userId) || 0) + (a.watchTimeSeconds || 0)
+                        );
+                    }
                 }
             } catch (error) {
                 console.warn("Error fetching watch time:", error.message);
             }
+
+            // How many profiles each Stremio account has, so the Users page knows
+            // which sign-ins get a Stremio profiles card.
+            const stremioProfileCounts = await require("../utils/stremioProfiles")
+                .profileCounts(prisma, getAccountId(req))
+                .catch(() => new Map());
+            // A separated profile's pill says whose profile it is.
+            const { profileMainOf } = require("../utils/nuvioProfiles");
+            const ownerSummary = (main) => (main ? { id: main.id, username: main.username } : null);
 
             // Transform data for frontend compatibility
             const transformedUsers = await Promise.all(
@@ -360,7 +409,13 @@ module.exports = ({
                         email: user.email,
                         id: user.id,
                         nuvioProfileId: user.nuvioProfileId ?? 1,
+                        profileOwner: ownerSummary(profileMainOf(user, users)),
                         providerType: user.providerType || "stremio",
+                        stremioProfileId: user.stremioProfileId || null,
+                        stremioProfiles:
+                            user.stremioAccountId && !user.stremioProfileId
+                                ? stremioProfileCounts.get(user.stremioAccountId) || 0
+                                : 0,
                         username: user.username,
                         ...jellyfinSummary(user),
                         addons: addonCount,
@@ -872,24 +927,7 @@ module.exports = ({
     // history behind - see csvHistoryImport.js's own comment for why this
     // reads by flexible column name (IMDb/Letterboxd/loose-Trakt-export
     // compatible) rather than three hardcoded exact formats.
-    const { createMulterInstance } = require("../utils/helpers/multer");
-    const csvUpload = createMulterInstance({
-        fileFilter: (_req, file, cb) => {
-            const looksLikeCsv =
-                file.mimetype === "text/csv" ||
-                file.mimetype === "application/vnd.ms-excel" ||
-                /\.csv$/i.test(file.originalname || "");
-            // Trakt's own free export (Settings -> Data) is JSON, not CSV - see
-            // traktExportImport.js. Same endpoint handles both.
-            const looksLikeJsonFile =
-                file.mimetype === "application/json" || /\.json$/i.test(file.originalname || "");
-            if (looksLikeCsv || looksLikeJsonFile) {
-                return cb(null, true);
-            }
-            cb(new Error("Only .csv or .json files are allowed"), false);
-        },
-        limits: { fileSize: 20 * 1024 * 1024 },
-    });
+    const { runHistoryImport, historyUpload: csvUpload } = require("../utils/historyImport");
 
     // POST /users/:id/import-history - multipart file upload (field name
     // "file"). Must be before /:id route.
@@ -909,206 +947,16 @@ module.exports = ({
                     .json({ error: 'No file uploaded (expected multipart field "file")' });
             }
 
-            const {
-                parseCsv,
-                mapColumns,
-                resolveRowToImdbItem,
-                parseWatchedDate,
-                normalizeRating,
-                looksLikeSeriesEpisodeTitle,
-            } = require("../utils/csvHistoryImport");
-            const { resolveSinglePoster } = require("../utils/libraryHelpers");
-            const { resolveOmdbKeyForAccount } = require("../utils/listImport");
-
-            const text = req.file.buffer.toString("utf8");
-
-            // A Trakt export JSON is flattened into the same column names the CSV
-            // path already understands, so everything below this point is shared.
-            const { parseTraktExport, looksLikeJson } = require("../utils/traktExportImport");
-            let headers,
-                records,
-                skippedNonMovie = 0,
-                skippedNoTimestamp = 0;
-            if (looksLikeJson(text)) {
-                const parsed = parseTraktExport(text);
-                if (!parsed) {
-                    return res.status(400).json({ error: "That file is not valid JSON." });
-                }
-                ({ headers, records, skippedNonMovie, skippedNoTimestamp } = parsed);
-                if (records.length === 0) {
-                    if (skippedNonMovie > 0) {
-                        return res.status(400).json({
-                            error: `That file contains ${skippedNonMovie} episode or show entr${skippedNonMovie === 1 ? "y" : "ies"} and no movies. Movie history and ratings can be imported; episode history cannot yet.`,
-                        });
-                    }
-                    if (skippedNoTimestamp > 0) {
-                        // Named plainly - this is Trakt's collection or watchlist export
-                        // (or similar), which is correctly not importable: a title
-                        // merely owned or queued was never actually watched.
-                        return res.status(400).json({
-                            error: `That file lists ${skippedNoTimestamp} title(s) with no watch date or rating attached - looks like a collection or watchlist export rather than history. Only history and ratings files can be imported.`,
-                        });
-                    }
-                    // Say what the file actually looked like. A format that doesn't
-                    // match is a one-line fix here, but only if the shape is known -
-                    // "no entries found" on its own is a dead end for whoever hit it.
-                    return res.status(400).json({
-                        error: `No importable entries found. Expected Trakt's export format (entries with a "movie" object containing ids.imdb). This file is ${parsed.shape || "in an unrecognised shape"}.`,
-                        shape: parsed.shape || null,
-                    });
-                }
-            } else {
-                ({ headers, records } = parseCsv(text));
-                if (records.length === 0) {
-                    return res.status(400).json({ error: "No rows found in that CSV" });
-                }
-            }
-            const colMap = mapColumns(headers);
-            const omdbApiKey = await resolveOmdbKeyForAccount(prisma, accountId).catch(() => null);
-            const lumiereBase = await require("../utils/lumiere")
-                .readyLumiere(prisma, accountId)
-                .catch(() => "");
-
-            // Capped so one enormous export (a decade of Letterboxd diary
-            // entries) can't turn a single request into thousands of sequential
-            // OMDb lookups - matches the same protective cap listImport.js's own
-            // MAX_IMPORT_ITEMS already applies to title-based catalog imports.
-            const MAX_ROWS = 2000;
-            const rows = records.slice(0, MAX_ROWS);
-
-            let imported = 0;
-            let skipped = 0;
-            const unresolved = [];
-
-            // Undo bookkeeping: snapshot which items/ratings already exist so the
-            // rows this run CREATES can be told apart from ones it merely skipped
-            // (the upserts below never modify existing rows - update: {}).
-            const preExistingItemIds = new Set(
-                (
-                    await prisma.movieWatchHistory.findMany({
-                        select: { itemId: true },
-                        where: { accountId, userId: user.id },
-                    })
-                ).map((r) => r.itemId)
-            );
-            const preExistingRatingIds = new Set(
-                (
-                    await prisma.titleRating.findMany({
-                        select: { itemId: true },
-                        where: { accountId, season: 0 },
-                    })
-                ).map((r) => r.itemId)
-            );
-            const createdItemIds = [];
-            const createdRatingIds = [];
-
-            for (const row of rows) {
-                // Netflix-style episode rows (Show: Season N: Episode) carry no id
-                // and cannot resolve as movies - counted with the other episode
-                // skips instead of burning a doomed OMDb lookup each and landing in
-                // "couldn't resolve" noise. Only when there's no real id to trust.
-                const rawRowId = colMap.imdbId ? row[colMap.imdbId] : null;
-                const hasRealId = rawRowId && /^tt\d+$/.test(String(rawRowId).trim());
-                if (
-                    !hasRealId &&
-                    looksLikeSeriesEpisodeTitle(colMap.title ? row[colMap.title] : null)
-                ) {
-                    skippedNonMovie++;
-                    continue;
-                }
-                const resolved = await resolveRowToImdbItem(row, colMap, omdbApiKey, lumiereBase);
-                if (!resolved) {
-                    skipped++;
-                    if (colMap.title && row[colMap.title]) {
-                        unresolved.push(row[colMap.title]);
-                    }
-                    continue;
-                }
-                const watchedAt = colMap.watchedDate
-                    ? parseWatchedDate(row[colMap.watchedDate]) || new Date()
-                    : new Date();
-                const rating = colMap.rating ? normalizeRating(row[colMap.rating]) : null;
-
-                try {
-                    const poster = await resolveSinglePoster(resolved.imdbId, "movie", null);
-                    await prisma.movieWatchHistory.upsert({
-                        create: {
-                            accountId,
-                            completed: true,
-                            itemId: resolved.imdbId,
-                            itemName: resolved.title || resolved.imdbId,
-                            poster,
-                            profileLabel: "Imported",
-                            userId: user.id,
-                            watchedAt,
-                        },
-                        update: {}, // never overwrite an existing native record with an imported one
-                        where: {
-                            accountId_userId_itemId: {
-                                accountId,
-                                itemId: resolved.imdbId,
-                                userId: user.id,
-                            },
-                        },
-                    });
-                    if (!preExistingItemIds.has(resolved.imdbId)) {
-                        preExistingItemIds.add(resolved.imdbId); // a file can repeat a title
-                        createdItemIds.push(resolved.imdbId);
-                    }
-                    if (rating) {
-                        await prisma.titleRating
-                            .upsert({
-                                create: {
-                                    accountId,
-                                    itemId: resolved.imdbId,
-                                    itemName: resolved.title || null,
-                                    itemType: "movie",
-                                    rating,
-                                    season: 0,
-                                },
-                                update: {},
-                                where: {
-                                    accountId_itemId_season: {
-                                        accountId,
-                                        itemId: resolved.imdbId,
-                                        season: 0,
-                                    },
-                                },
-                            })
-                            .catch(() => undefined); // best-effort - a rating conflict must never fail the whole import
-                        if (!preExistingRatingIds.has(resolved.imdbId)) {
-                            preExistingRatingIds.add(resolved.imdbId);
-                            createdRatingIds.push(resolved.imdbId);
-                        }
-                    }
-                    imported++;
-                } catch {
-                    skipped++;
-                }
-            }
-
-            // One Trash entry per import run: undoing it deletes exactly the rows
-            // this run created and nothing that predated it.
-            try {
-                await require("../utils/trash").archiveHistoryImport(prisma, accountId, user.id, {
-                    createdItemIds,
-                    createdRatingIds,
-                });
-            } catch (e) {
-                console.warn("Import undo-archive failed (import itself succeeded):", e?.message);
-            }
-
-            res.json({
-                imported,
-                // Entries the export carried but this importer cannot write (episode
-                // and show history) are counted as skipped rather than omitted, so
-                // the totals shown add up to what was actually in the file.
-                skipped: skipped + skippedNonMovie,
-                skippedEpisodes: skippedNonMovie,
-                totalRows: records.length + skippedNonMovie,
-                truncated: records.length > MAX_ROWS,
-                unresolvedTitles: unresolved.slice(0, 20),
+            // Shared with the member's own import (utils/historyImport.js).
+            // ?dryRun=1 reports what would be added without writing anything.
+            const result = await runHistoryImport({
+                accountId,
+                dryRun: req.query.dryRun === "1",
+                prisma,
+                text: req.file.buffer.toString("utf8"),
+                user,
             });
+            res.status(result.status).json(result.body);
         } catch (error) {
             console.error("Error importing history CSV:", error);
             res.status(500).json({ error: publicMessage(error, "Failed to import history") });
@@ -1171,7 +1019,7 @@ module.exports = ({
                 baseSource,
                 enabled,
                 manifestUrl: effectiveBase
-                    ? `${effectiveBase}/trax/${traxToken}/v${require("./traxAddon").traxPathVersion(user)}/manifest.json`
+                    ? `${effectiveBase}/trax/${traxToken}/v${await require("../utils/traxCatalogFollow").addressVersion(prisma, user)}/manifest.json`
                     : null,
             });
         } catch (error) {
@@ -1223,6 +1071,108 @@ module.exports = ({
             })),
         };
     }
+
+    // Sync one person in the background with the account's own sync settings,
+    // the way a save that changes their SlickTrax address does.
+    async function syncPersonQuietly(accountId, userId, source, req = null) {
+        let unsafeMode = false;
+        let useCustomFields = true;
+        const acct = await prisma.appAccount.findFirst({
+            select: { sync: true },
+            where: { id: accountId },
+        });
+        let cfg = acct?.sync;
+        if (typeof cfg === "string") {
+            try {
+                cfg = JSON.parse(cfg);
+            } catch {
+                cfg = null;
+            }
+        }
+        if (cfg && typeof cfg === "object") {
+            if (typeof cfg.safe === "boolean") {
+                unsafeMode = !cfg.safe;
+            }
+            if (typeof cfg.useCustomFields === "boolean") {
+                useCustomFields = cfg.useCustomFields;
+            } else if (typeof cfg.useCustomNames === "boolean") {
+                useCustomFields = cfg.useCustomNames;
+            }
+        }
+        const syncReq = req || { appAccountId: accountId, body: {}, headers: {} };
+        return syncUserAddons(
+            prisma,
+            userId,
+            unsafeMode,
+            syncReq,
+            decrypt,
+            getAccountId,
+            useCustomFields,
+            { source }
+        );
+    }
+
+    // "Update their rows when catalogs change" (utils/traxCatalogFollow.js):
+    // the person's own choice, off by default. The watcher syncs followers
+    // after a catalog change; flipping the switch changes their address, so
+    // they are synced now too.
+    require("../utils/traxCatalogFollow").useSync((accountId, userId) =>
+        syncPersonQuietly(accountId, userId, "trax")
+    );
+    router.get("/:id/trax-follow-catalogs", async (req, res) => {
+        try {
+            const accountId = getAccountId(req);
+            const user = await prisma.user.findFirst({
+                select: { id: true },
+                where: { accountId, id: req.params.id },
+            });
+            if (!user) {
+                return res.status(404).json({ error: "User not found" });
+            }
+            res.json({
+                on: await require("../utils/traxCatalogFollow").isFollowing(
+                    prisma,
+                    accountId,
+                    user.id
+                ),
+            });
+        } catch (error) {
+            console.error("Error reading catalog follow:", error);
+            res.status(500).json({ error: "Could not read that setting" });
+        }
+    });
+    router.put("/:id/trax-follow-catalogs", async (req, res) => {
+        try {
+            const accountId = getAccountId(req);
+            const user = await prisma.user.findFirst({
+                select: { id: true, isActive: true, traxAddonEnabled: true },
+                where: { accountId, id: req.params.id },
+            });
+            if (!user) {
+                return res.status(404).json({ error: "User not found" });
+            }
+            const on = await require("../utils/traxCatalogFollow").setFollowing(
+                prisma,
+                accountId,
+                user.id,
+                req.body?.on === true
+            );
+            if (user.traxAddonEnabled && user.isActive) {
+                setImmediate(() =>
+                    syncPersonQuietly(accountId, user.id, "trax", req).catch((e) =>
+                        console.warn(
+                            "[SlickTrax] sync after catalog follow change failed:",
+                            e?.message
+                        )
+                    )
+                );
+            }
+            res.json({ on });
+        } catch (error) {
+            console.error("Error saving catalog follow:", error);
+            res.status(500).json({ error: "Could not save that setting" });
+        }
+    });
 
     router.get("/:id/trax-rows", async (req, res) => {
         try {
@@ -1292,12 +1242,12 @@ module.exports = ({
                         await syncUserAddons(
                             prisma,
                             updated.id,
-                            [],
                             unsafeMode,
                             req,
                             decrypt,
                             getAccountId,
-                            useCustomFields
+                            useCustomFields,
+                            { source: "trax" }
                         );
                     } catch (e) {
                         console.warn("[SlickTrax] sync after a rows change failed:", e?.message);
@@ -2131,8 +2081,10 @@ module.exports = ({
                 }
                 bySeason.get(e.season).push({
                     episode: e.episode,
+                    overview: e.overview || null,
                     released: e.released,
                     season: e.season,
+                    thumbnail: e.thumbnail || null,
                     title: e.title,
                     watched: seen.has(`${e.season}:${e.episode}`),
                 });
@@ -2144,10 +2096,125 @@ module.exports = ({
                     season,
                     watchedCount: episodes.filter((e) => e.watched).length,
                 }));
-            res.json({ seasons });
+
+            // The show's usual length ("41 min"); each episode's own comes from
+            // /media-episodes/lengths when there is a TMDb key.
+            const rt = String(metadata?.runtime || "").match(/^(\d+)\s*min/i);
+            const runtime = rt ? Number(rt[1]) : null;
+
+            // Where someone here stopped partway through an episode - the same spot
+            // Continue Watching resumes from (latest viewing first, unwatched only).
+            let resume = null;
+            try {
+                const { resumeStateOf, clearedResumes } = require("../utils/continueWatching");
+                const sessions = await prisma.watchSession.findMany({
+                    orderBy: { updatedAt: "desc" },
+                    select: {
+                        episode: true,
+                        itemId: true,
+                        lastPosition: true,
+                        season: true,
+                        startTime: true,
+                        totalDuration: true,
+                        userId: true,
+                        videoId: true,
+                    },
+                    take: 10,
+                    where: { accountId, itemId: String(itemId), videoId: { not: null } },
+                });
+                // Not one someone removed from Continue Watching in an AIOStreams app.
+                const cleared = await clearedResumes(prisma, accountId, sessions);
+                for (const s of sessions) {
+                    if (cleared.has(s)) {
+                        continue;
+                    }
+                    const [, se, ep] = String(s.videoId).split(":").map(Number);
+                    const st = resumeStateOf(s, s.videoId);
+                    if (
+                        st.inProgress &&
+                        Number.isInteger(se) &&
+                        Number.isInteger(ep) &&
+                        !seen.has(`${se}:${ep}`)
+                    ) {
+                        resume = {
+                            episode: ep,
+                            progressPercent: st.progressPercent,
+                            remainingMinutes: st.remainingMinutes,
+                            season: se,
+                        };
+                        break;
+                    }
+                }
+            } catch {
+                /* no resume spot is fine */
+            }
+
+            res.json({ resume, runtime, seasons });
         } catch (error) {
             console.error("Error fetching episodes:", error);
             res.status(500).json({ error: "Failed to fetch episodes" });
+        }
+    });
+
+    // GET /users/media-episodes/lengths?itemId=tt..&season=N - each episode's
+    // own length in minutes, from TMDb, for an account with a TMDb key; {} for
+    // one without (the tiles then show the show's usual length). Lengths are the
+    // same for everyone, so the cache is shared; a failed lookup isn't cached.
+    const episodeLengthCache = new Map();
+    const EPISODE_LENGTH_TTL_MS = 24 * 60 * 60 * 1000;
+    router.get("/media-episodes/lengths", async (req, res) => {
+        const accountId = getAccountId(req);
+        if (!accountId) {
+            return res.status(401).json({ error: "Unauthorized" });
+        }
+        const itemId = String(req.query.itemId || "");
+        const season = Number(req.query.season);
+        if (!(/^tt\d+$/.test(itemId) && Number.isInteger(season)) || season < 0) {
+            return res.status(400).json({ error: "A valid itemId and season are required" });
+        }
+        const cacheKey = `${itemId}:${season}`;
+        const hit = episodeLengthCache.get(cacheKey);
+        if (hit && Date.now() - hit.at < EPISODE_LENGTH_TTL_MS) {
+            return res.json({ lengths: hit.lengths });
+        }
+        const key = await resolveTmdbKeyForBackdrop(req).catch(() => null);
+        if (!key) {
+            return res.json({ lengths: {} });
+        }
+        try {
+            const k = encodeURIComponent(key);
+            const find = await fetch(
+                `https://api.themoviedb.org/3/find/${itemId}?api_key=${k}&external_source=imdb_id`,
+                { signal: AbortSignal.timeout(8000) }
+            );
+            if (!find.ok) {
+                return res.json({ lengths: {} });
+            }
+            const show = ((await find.json()).tv_results || [])[0];
+            const lengths = {};
+            if (show?.id) {
+                const rsp = await fetch(
+                    `https://api.themoviedb.org/3/tv/${show.id}/season/${season}?api_key=${k}`,
+                    { signal: AbortSignal.timeout(8000) }
+                );
+                if (!rsp.ok && rsp.status !== 404) {
+                    return res.json({ lengths: {} });
+                }
+                if (rsp.ok) {
+                    for (const e of (await rsp.json()).episodes || []) {
+                        if (Number.isInteger(e.episode_number) && e.runtime > 0) {
+                            lengths[e.episode_number] = e.runtime;
+                        }
+                    }
+                }
+            }
+            if (episodeLengthCache.size >= 500) {
+                episodeLengthCache.delete(episodeLengthCache.keys().next().value);
+            }
+            episodeLengthCache.set(cacheKey, { at: Date.now(), lengths });
+            res.json({ lengths });
+        } catch {
+            res.json({ lengths: {} });
         }
     });
 
@@ -2468,6 +2535,9 @@ module.exports = ({
             ]);
             const nameOf = (id) => accountUsers.find((u) => u.id === id)?.username || null;
             const byIp = new Map();
+            // An opaque stream id is not a title; leave it out rather than print it.
+            const { isOpaqueStreamName } = require("../utils/proxyTitle");
+            const readableName = (name) => (name && !isOpaqueStreamName(name) ? name : null);
             for (const sess of sessions) {
                 if (!sess.clientIp) {
                     continue;
@@ -2475,14 +2545,14 @@ module.exports = ({
                 const cur = byIp.get(sess.clientIp);
                 if (cur) {
                     cur.streams++;
-                    if (!cur.lastTitle && sess.displayName) {
-                        cur.lastTitle = sess.displayName;
+                    if (!cur.lastTitle) {
+                        cur.lastTitle = readableName(sess.displayName);
                     }
                 } else {
                     byIp.set(sess.clientIp, {
                         clientIp: sess.clientIp,
                         lastSeenAt: sess.lastSeenAt,
-                        lastTitle: sess.displayName || null,
+                        lastTitle: readableName(sess.displayName),
                         streams: 1,
                     });
                 }
@@ -2503,7 +2573,11 @@ module.exports = ({
             const affinityByIp = new Map(affinity.map((a) => [a.clientIp, a.userId]));
             const devices = [...byIp.values()]
                 .map((d) => {
-                    const claim = claimByIp.get(d.clientIp) || null;
+                    // A claim with no person is "known, no one in particular" (the
+                    // Dashboard's "It's fine, don't ask again"); this list still guesses for it.
+                    const claim = claimByIp.get(d.clientIp)?.userId
+                        ? claimByIp.get(d.clientIp)
+                        : null;
                     const guessId = affinityByIp.get(d.clientIp) || null;
                     return {
                         ...d,
@@ -2534,20 +2608,26 @@ module.exports = ({
     router.post("/device-claims", async (req, res) => {
         try {
             const accountId = getAccountId(req) || "default";
-            const { clientIp, userId, label } = req.body || {};
+            const { clientIp, userId, label, known } = req.body || {};
             if (!clientIp || typeof clientIp !== "string") {
                 return res.status(400).json({ error: "clientIp is required" });
             }
-            if (!userId || typeof userId !== "string") {
+            // known: true with no person - the address is the household's, no one
+            // in particular (stored as an empty userId; see unknownDevices.js).
+            const noOne = known === true && !userId;
+            if (!noOne && (!userId || typeof userId !== "string")) {
                 return res.status(400).json({ error: "userId is required" });
             }
-            const user = await prisma.user.findFirst({
-                select: { id: true },
-                where: { accountId, id: userId },
-            });
-            if (!user) {
-                return res.status(404).json({ error: "User not found" });
+            if (!noOne) {
+                const user = await prisma.user.findFirst({
+                    select: { id: true },
+                    where: { accountId, id: userId },
+                });
+                if (!user) {
+                    return res.status(404).json({ error: "User not found" });
+                }
             }
+            require("../utils/unknownDevices").forgetAddress(accountId, clientIp);
             await prisma.proxyDeviceClaim.upsert({
                 create: {
                     accountId,
@@ -2556,17 +2636,24 @@ module.exports = ({
                         typeof label === "string" && label.trim()
                             ? label.trim().slice(0, 60)
                             : null,
-                    userId,
+                    userId: noOne ? "" : userId,
                 },
                 update: {
                     label:
                         typeof label === "string" && label.trim()
                             ? label.trim().slice(0, 60)
                             : null,
-                    userId,
+                    userId: noOne ? "" : userId,
                 },
                 where: { accountId_clientIp: { accountId, clientIp } },
             });
+            // The open Now Playing cards pick it up at once.
+            try {
+                require("../utils/metricsBuilder").invalidateLiveNowPlaying(accountId);
+            } catch {}
+            try {
+                require("../utils/liveEvents").emitLive(accountId, "nowplaying");
+            } catch {}
             res.json({ success: true });
         } catch (e) {
             res.status(500).json({ error: publicMessage(e, "Failed to save claim") });
@@ -2579,6 +2666,7 @@ module.exports = ({
             await prisma.proxyDeviceClaim.deleteMany({
                 where: { accountId, clientIp: req.params.clientIp },
             });
+            require("../utils/unknownDevices").forgetAddress(accountId, req.params.clientIp);
             res.json({ success: true });
         } catch (e) {
             res.status(500).json({ error: publicMessage(e, "Failed to remove claim") });
@@ -2841,10 +2929,11 @@ module.exports = ({
             }
             const days = Math.min(90, Math.max(1, Number.parseInt(req.query.days, 10) || 14));
             const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+            // Cleared rows a timed check still owns stay out (utils/bellState.js).
             const notifications = await prisma.notification.findMany({
                 orderBy: { createdAt: "desc" },
                 take: 100,
-                where: { accountId, createdAt: { gte: since } },
+                where: { accountId, createdAt: { gte: since }, dismissedAt: null },
             });
             res.json(notifications);
         } catch (error) {
@@ -2873,24 +2962,72 @@ module.exports = ({
         }
     });
 
-    // POST /users/notifications/dismiss - delete specific ids, or all when no
-    // ids are given (the bell's "Clear"). Deletion (not a hidden flag) matches
-    // the bell's existing Clear semantics and keeps the table from growing
-    // unbounded on a long-lived instance.
+    // POST /users/notifications/dismiss - specific ids, or all when no ids are
+    // given (the bell's "Clear"). One-off events are deleted; a row a timed
+    // check owns is hidden instead, so the check doesn't raise it again a
+    // minute later (utils/bellState.js). The read-row prune in dbMaintenance
+    // still removes hidden rows once they're old.
     router.post("/notifications/dismiss", async (req, res) => {
         try {
             const accountId = getAccountId(req);
             if (!accountId) {
                 return res.status(401).json({ error: "Unauthorized" });
             }
-            const ids = Array.isArray(req.body?.ids) ? req.body.ids : null;
-            await prisma.notification.deleteMany({
-                where: { accountId, ...(ids ? { id: { in: ids } } : {}) },
-            });
+            const ids = Array.isArray(req.body?.ids)
+                ? req.body.ids.filter((id) => typeof id === "string")
+                : null;
+            await require("../utils/bellState").dismissStored(prisma, accountId, ids);
             res.json({ success: true });
         } catch (error) {
             console.error("Error dismissing notifications:", error);
             res.status(500).json({ error: "Failed to dismiss notifications" });
+        }
+    });
+
+    // GET / POST /users/notifications/state - the bell's cleared, dismissed and
+    // read state, the same on every device (utils/bellState.js). POST takes
+    // { clearAll?: true, dismiss?: [ids], read?: [ids] } and answers with the
+    // whole state.
+    router.get("/notifications/state", async (req, res) => {
+        try {
+            const accountId = getAccountId(req);
+            if (!accountId) {
+                return res.status(401).json({ error: "Unauthorized" });
+            }
+            res.json(await require("../utils/bellState").getBellState(prisma, accountId));
+        } catch (error) {
+            console.error("Error reading the bell state:", error);
+            res.status(500).json({ error: "Failed to read the notifications state" });
+        }
+    });
+
+    router.post("/notifications/state", async (req, res) => {
+        try {
+            const accountId = getAccountId(req);
+            if (!accountId) {
+                return res.status(401).json({ error: "Unauthorized" });
+            }
+            const body = req.body || {};
+            const list = (v) => (Array.isArray(v) ? v.slice(0, 1000) : undefined);
+            const bell = require("../utils/bellState");
+            // Clear empties the stored rows too, in the same request.
+            if (body.clearAll === true) {
+                await bell.dismissStored(prisma, accountId);
+            }
+            const state = await bell.updateBellState(prisma, accountId, {
+                clearAll: body.clearAll === true,
+                dismiss: list(body.dismiss),
+                read: list(body.read),
+            });
+            if (body.clearAll === true) {
+                try {
+                    require("../utils/liveEvents").emitLive(accountId, "notification");
+                } catch {}
+            }
+            res.json(state);
+        } catch (error) {
+            console.error("Error saving the bell state:", error);
+            res.status(500).json({ error: "Failed to save the notifications state" });
         }
     });
 
@@ -2929,12 +3066,17 @@ module.exports = ({
             // capped feed. It is a deliberately heavier build, so it neither reads
             // from nor writes to the shared cache - the dashboard has to keep being
             // handed the small, fast payload it was built for.
-            const deepActivity = req.query.deep === "1" || req.query.deep === "true";
+            // deep=1, 2, 3... reaches further back each step (metricsBuilder.js
+            // deepActivityTake); deep=true is step 1.
+            const deepStep = req.query.deep === "true" ? 1 : Math.floor(Number(req.query.deep));
+            const deepActivity =
+                Number.isFinite(deepStep) && deepStep >= 1 ? Math.min(deepStep, 100) : false;
 
             const {
                 getCachedMetrics,
                 setCachedMetrics,
                 buildOnce,
+                getMetricsStamp,
             } = require("../utils/metricsCache");
             const { buildMetricsForAccount } = require("../utils/metricsBuilder");
 
@@ -2945,10 +3087,18 @@ module.exports = ({
                 console.log(`[API] Returning cached metrics for ${period}`);
                 // Everything in the cached object can be a few minutes old except
                 // who is watching right now - that is read live on every request.
-                let answer = cached;
+                // recentEpisodes is left out of what the app is sent: it repeats the
+                // series half of recentActivity (2.7 MB of a 12.6 MB all-time answer)
+                // and nothing in the app reads it. The external metrics.json keeps it.
+                let answer = { ...cached, recentEpisodes: undefined };
                 try {
                     const { liveNowPlaying } = require("../utils/metricsBuilder");
-                    answer = { ...cached, nowPlaying: await liveNowPlaying(prisma, accountId) };
+                    answer = {
+                        ...cached,
+                        buildStamp: getMetricsStamp(accountId, period),
+                        nowPlaying: await liveNowPlaying(prisma, accountId),
+                        recentEpisodes: undefined,
+                    };
                 } catch (e) {
                     console.warn(
                         "[API] Live Now Playing failed, sending the cached list:",
@@ -2968,9 +3118,13 @@ module.exports = ({
             // Build on demand (also used on first boot or if scheduler hasn't run yet)
             const build = () =>
                 buildMetricsForAccount({ accountId, decrypt, deepActivity, period, prisma });
-            const metrics = deepActivity
-                ? await build()
-                : await buildOnce(accountId, period, build);
+            // A deep build is shared by everyone asking for the same step at once
+            // (a second tab, a double scroll) rather than run again beside it.
+            const metrics = await buildOnce(
+                accountId,
+                deepActivity ? `${period}:deep${deepActivity}` : period,
+                build
+            );
 
             console.log(
                 `[API] Metrics built. Sessions: ${metrics.watchSessions?.length}, Episodes: ${metrics.recentEpisodes?.length}`
@@ -2979,11 +3133,41 @@ module.exports = ({
             if (!deepActivity) {
                 setCachedMetrics(accountId, period, metrics);
             }
-            res.json(metrics);
+            res.json(
+                deepActivity
+                    ? { ...metrics, recentEpisodes: undefined }
+                    : {
+                          ...metrics,
+                          buildStamp: getMetricsStamp(accountId, period),
+                          recentEpisodes: undefined,
+                      }
+            );
             warmActivityPosters(metrics);
         } catch (error) {
             console.error("Error fetching metrics:", error);
             res.status(500).json({ error: "Failed to fetch metrics" });
+        }
+    });
+
+    // GET /users/metrics/now-playing - only who is watching right now, plus the
+    // stamp of the cached feed build it goes with, so a page that already holds
+    // the feed can tell whether the feed itself has changed without fetching it.
+    router.get("/metrics/now-playing", async (req, res) => {
+        try {
+            const accountId = getAccountId(req);
+            if (!accountId) {
+                return res.status(401).json({ error: "Unauthorized" });
+            }
+            const period = req.query.period || "30d";
+            const { getMetricsStamp } = require("../utils/metricsCache");
+            const { liveNowPlaying } = require("../utils/metricsBuilder");
+            res.json({
+                buildStamp: getMetricsStamp(accountId, period),
+                nowPlaying: await liveNowPlaying(prisma, accountId),
+            });
+        } catch (error) {
+            console.error("Error fetching now playing:", error);
+            res.status(500).json({ error: "Failed to fetch now playing" });
         }
     });
 
@@ -3122,38 +3306,42 @@ module.exports = ({
                 prisma.watchActivity.count({ where: { accountId: accountIdValue } }),
             ]);
 
-            // Get watch activity grouped by user
-            const activities = await prisma.watchActivity.findMany({
-                orderBy: { date: "asc" },
-                select: {
-                    date: true,
-                    itemId: true,
-                    itemType: true,
-                    userId: true,
-                    watchTimeSeconds: true,
-                },
+            // Watch activity grouped by user (and type) in the database - reading
+            // every row to count them took ~2 s on two years of a big household.
+            const grouped = await prisma.watchActivity.groupBy({
+                _count: { _all: true },
+                _max: { date: true },
+                _min: { date: true },
+                _sum: { watchTimeSeconds: true },
+                by: ["userId", "itemType"],
                 where: { accountId: accountIdValue },
             });
 
             // Group by user
             const userActivityMap = {};
-            for (const activity of activities) {
-                if (!userActivityMap[activity.userId]) {
-                    userActivityMap[activity.userId] = {
+            for (const g of grouped) {
+                if (!userActivityMap[g.userId]) {
+                    userActivityMap[g.userId] = {
                         dates: [],
                         movies: 0,
                         shows: 0,
-                        userId: activity.userId,
+                        userId: g.userId,
                         watchTime: 0,
                     };
                 }
-                if (activity.itemType === "movie") {
-                    userActivityMap[activity.userId].movies++;
-                } else if (activity.itemType === "series") {
-                    userActivityMap[activity.userId].shows++;
+                const rows = g._count?._all || 0;
+                if (g.itemType === "movie") {
+                    userActivityMap[g.userId].movies += rows;
+                } else if (g.itemType === "series") {
+                    userActivityMap[g.userId].shows += rows;
                 }
-                userActivityMap[activity.userId].watchTime += activity.watchTimeSeconds || 0;
-                userActivityMap[activity.userId].dates.push(activity.date);
+                userActivityMap[g.userId].watchTime += g._sum?.watchTimeSeconds || 0;
+                if (g._min?.date) {
+                    userActivityMap[g.userId].dates.push(g._min.date);
+                }
+                if (g._max?.date) {
+                    userActivityMap[g.userId].dates.push(g._max.date);
+                }
             }
 
             // Get user info
@@ -4055,6 +4243,21 @@ module.exports = ({
                 console.warn(`[users] last seen failed for ${id}:`, error.message);
             }
 
+            // A separated profile's pill says whose profile it is.
+            let profileOwner = null;
+            try {
+                const main = await require("../utils/nuvioProfiles").loadProfileMain(
+                    prisma,
+                    getAccountId(req),
+                    user
+                );
+                if (main) {
+                    profileOwner = { id: main.id, username: main.username };
+                }
+            } catch (error) {
+                console.warn(`[users] profile owner lookup failed for ${id}:`, error.message);
+            }
+
             // Transform for frontend
             // The address sync itself uses (utils/ownAddress.js).
             const traxBase = await require("../utils/ownAddress")
@@ -4065,7 +4268,9 @@ module.exports = ({
                 email: user.email,
                 id: user.id,
                 nuvioProfileId: user.nuvioProfileId ?? 1,
+                profileOwner,
                 providerType: user.providerType || "stremio",
+                stremioProfileId: user.stremioProfileId || null,
                 username: user.username,
                 ...jellyfinSummary(user),
                 addons: orderedAddons,
@@ -4108,7 +4313,10 @@ module.exports = ({
                           "/trax/" +
                           user.traxToken +
                           "/v" +
-                          require("./traxAddon").traxPathVersion(user) +
+                          (await require("../utils/traxCatalogFollow").addressVersion(
+                              prisma,
+                              user
+                          )) +
                           "/manifest.json"
                         : null,
                 traxToken: user.traxToken || null,
@@ -4132,7 +4340,12 @@ module.exports = ({
                 return res.status(400).json({ error: "donorId is required" });
             }
             const { getMergePreview } = require("../utils/userMerge");
-            const preview = await getMergePreview(prisma, req.params.id, donorId);
+            const preview = await getMergePreview(
+                prisma,
+                req.params.id,
+                donorId,
+                getAccountId(req)
+            );
             res.json(preview);
         } catch (error) {
             console.error("Error building merge preview:", error);
@@ -4147,7 +4360,7 @@ module.exports = ({
                 return res.status(400).json({ error: "donorId is required" });
             }
             const { mergeUsers } = require("../utils/userMerge");
-            const result = await mergeUsers(prisma, req.params.id, donorId);
+            const result = await mergeUsers(prisma, req.params.id, donorId, getAccountId(req));
             res.json({ success: true, ...result });
         } catch (error) {
             console.error("Error merging users:", error);
@@ -4158,7 +4371,7 @@ module.exports = ({
     router.get("/:id/merge-info", async (req, res) => {
         try {
             const { getUndoInfo } = require("../utils/userMerge");
-            const info = await getUndoInfo(prisma, req.params.id);
+            const info = await getUndoInfo(prisma, req.params.id, getAccountId(req));
             res.json({ info });
         } catch (error) {
             console.error("Error checking merge info:", error);
@@ -4169,7 +4382,7 @@ module.exports = ({
     router.post("/:id/undo-merge", async (req, res) => {
         try {
             const { undoMerge } = require("../utils/userMerge");
-            const result = await undoMerge(prisma, req.params.id);
+            const result = await undoMerge(prisma, req.params.id, getAccountId(req));
             res.json({ success: true, ...result });
         } catch (error) {
             console.error("Error undoing merge:", error);
@@ -4481,6 +4694,8 @@ module.exports = ({
                 id,
                 getAccountId(req)
             );
+            // Their household's own rows come off their AIOStreams while it can still be reached.
+            await require("../utils/aioProfileVariants").forgetOwnRows(prisma, decrypt, id);
 
             // Delete related records first to avoid FK constraint errors
             await prisma.$transaction([
@@ -4493,6 +4708,11 @@ module.exports = ({
                 }),
             ]);
             await require("../utils/jellyfinProfiles").forgetPersonHousehold(prisma, id);
+            await require("../utils/watchTogether").removeUserFromPacts(
+                prisma,
+                getAccountId(req),
+                id
+            );
 
             res.json({ message: "User deleted successfully" });
         } catch (error) {
@@ -4549,6 +4769,28 @@ module.exports = ({
         } catch (error) {
             console.error("Error getting sync status:", error);
             res.status(500).json({ message: "Failed to get sync status" });
+        }
+    });
+
+    // Sync history: what each sync changed on this person's accounts, and the
+    // ones that failed, newest first (utils/syncLog.js).
+    router.get("/:id/sync-history", async (req, res) => {
+        try {
+            const accountId = getAccountId(req);
+            const user = await prisma.user.findFirst({
+                select: { id: true },
+                where: { accountId, id: req.params.id },
+            });
+            if (!user) {
+                return res.status(404).json({ message: "User not found" });
+            }
+            const { listSyncHistory } = require("../utils/syncLog");
+            res.json({ entries: await listSyncHistory(prisma, { accountId, userId: user.id }) });
+        } catch (error) {
+            console.error("[sync-history] Error:", error?.message);
+            res.status(500).json({
+                message: publicMessage(error, "Failed to read the sync history"),
+            });
         }
     });
 
@@ -5184,16 +5426,84 @@ module.exports = ({
         }
     });
 
-    // --- Profiles: whose viewing each of a Nuvio account's profiles is ------
-    // The rules live in utils/nuvioProfiles.js; these routes are the Profiles
-    // card on a Nuvio person's page.
+    // --- Profiles: whose viewing each of an account's profiles is ----------
+    // A Nuvio account's profiles and a Stremio account's follow the same
+    // rules (utils/nuvioProfiles.js); these routes are the Profiles card on
+    // the Users page for both. What differs is how the profiles are read:
+    // Nuvio's share one login, Stremio's each sign in with a key of their own
+    // (utils/stremioProfiles.js).
 
-    // Everything about one Nuvio account the card needs, read once.
+    // A Stremio account's profiles, in the shape the Nuvio ones come in.
+    async function stremioProfileContext(req, accountId, user) {
+        const sp = require("../utils/stremioProfiles");
+        const np = require("../utils/nuvioProfiles");
+        // Any person on the account will do; the account's own sign-in reads it.
+        const main = user.stremioProfileId
+            ? await sp.mainPersonOf(prisma, accountId, user.stremioAccountId)
+            : user;
+        if (!main?.stremioAuthKey) {
+            return { message: "User is not connected to Stremio", status: 400 };
+        }
+        let synced;
+        try {
+            synced = await sp.syncProfiles(prisma, {
+                accountId,
+                authKey: decrypt(main.stremioAuthKey, req),
+                mainUser: main,
+            });
+        } catch (e) {
+            if (
+                /session does not exist|unauthori[sz]ed|invalid auth| 401/i.test(e?.message || "")
+            ) {
+                return {
+                    message: `${main.username || "This person"}'s Stremio sign-in has expired - reconnect them to see their profiles`,
+                    status: 502,
+                };
+            }
+            return {
+                message: "Could not read this account's profiles from Stremio just now",
+                status: 502,
+            };
+        }
+        if (!synced) {
+            return { message: "User is not connected to Stremio", status: 400 };
+        }
+        const groupKey = sp.groupKey(synced.account.id);
+        const profiles = synced.rows.map((r) => ({
+            color: sp.colorForSlot(r.slot),
+            index: r.slot,
+            // No key yet: it has a PIN nobody has given here.
+            locked: r.slot !== 1 && !r.authKey,
+            name: r.name || (r.slot === 1 ? main.username : null),
+            stremio: r,
+            usesPrimaryAddons: false,
+        }));
+        const [siblings, routes] = await Promise.all([
+            np.loadSiblings(prisma, accountId, groupKey),
+            np.loadRoutes(prisma, accountId, groupKey),
+        ]);
+        return {
+            accountId,
+            groupKey,
+            np,
+            profiles,
+            provider: "stremio",
+            providerName: "Stremio",
+            routes,
+            siblings,
+            user: main,
+        };
+    }
+
+    // Everything about one account the card needs, read once.
     async function profileContext(req, id) {
         const accountId = getAccountId(req);
         const user = await prisma.user.findFirst({ where: { accountId, id } });
         if (!user) {
             return { message: "User not found", status: 404 };
+        }
+        if ((user.providerType || "stremio") === "stremio") {
+            return stremioProfileContext(req, accountId, user);
         }
         if (user.providerType !== "nuvio" || !user.nuvioUserId) {
             return { message: "User is not connected to Nuvio", status: 400 };
@@ -5239,14 +5549,25 @@ module.exports = ({
             np.loadSiblings(prisma, accountId, user.nuvioUserId),
             np.loadRoutes(prisma, accountId, user.nuvioUserId),
         ]);
-        return { accountId, np, profiles, routes, siblings, user };
+        return {
+            accountId,
+            groupKey: user.nuvioUserId,
+            np,
+            profiles,
+            provider: "nuvio",
+            providerName: "Nuvio",
+            routes,
+            siblings,
+            user,
+        };
     }
 
     async function profilesView(ctx) {
         const { accountId, user, profiles, siblings, routes, np } = ctx;
+        const isStremio = ctx.provider === "stremio";
         const merges = await prisma.profileMerge.findMany({
             orderBy: { createdAt: "desc" },
-            where: { accountId, nuvioUserId: user.nuvioUserId, undoneAt: null },
+            where: { accountId, nuvioUserId: ctx.groupKey, undoneAt: null },
         });
         const historyCount = async (where) => {
             const [movies, episodes] = await Promise.all([
@@ -5269,20 +5590,33 @@ module.exports = ({
             }))
         );
         const rows = await Promise.all(
-            profiles.map(async (p) => {
-                const ownerId = np.ownerOf(p.index, siblings, routes);
+            profiles.map(async (profile) => {
+                const { stremio: _row, ...p } = profile;
                 const own = siblings.find((s) => np.profileOf(s) === p.index) || null;
+                // A Stremio profile nobody has opened cannot be read, so it counts for no one.
+                const ownerId = p.locked && !own ? null : np.ownerOf(p.index, siblings, routes);
                 const merge = own ? null : merges.find((m) => m.profileIndex === p.index) || null;
+                // A Stremio profile's own person records under their own sign-in, with
+                // no profile name on it; a merged one's titles carry its name.
+                let titles = { episodes: 0, movies: 0 };
+                if (isStremio && own) {
+                    titles = await historyCount({ userId: own.id });
+                } else if (ownerId && p.name) {
+                    titles = await historyCount({ profileLabel: p.name, userId: ownerId });
+                }
                 return {
                     ...p,
                     // Whose limits its Limits pill opens: its own person's, or its own as a
-                    // profile merged into someone (utils/screenSubjects.js).
+                    // profile merged into someone (utils/screenSubjects.js). A merged
+                    // Stremio profile has none: nothing here can pause one profile's streams.
                     limitId: own
                         ? own.id
-                        : require("../utils/screenSubjects").nuvioProfileSubject(
-                              user.nuvioUserId,
-                              p.index
-                          ),
+                        : isStremio
+                          ? null
+                          : require("../utils/screenSubjects").nuvioProfileSubject(
+                                user.nuvioUserId,
+                                p.index
+                            ),
                     merged: merge
                         ? {
                               createdAt: merge.createdAt,
@@ -5293,26 +5627,68 @@ module.exports = ({
                     ownerId,
                     ownPersonId: own?.id || null,
                     skipped: !own && !!routes.get(p.index)?.skip,
-                    titles:
-                        ownerId && p.name
-                            ? await historyCount({ profileLabel: p.name, userId: ownerId })
-                            : { episodes: 0, movies: 0 },
+                    titles,
                 };
             })
         );
-        const misplaced = await np.findMisplaced(
-            prisma,
-            accountId,
-            siblings,
-            routes,
-            profiles.map((p) => ({ name: p.name, profile_index: p.index }))
-        );
+        // Only Nuvio ever recorded every profile on everyone.
+        const misplaced = isStremio
+            ? []
+            : await np.findMisplaced(
+                  prisma,
+                  accountId,
+                  siblings,
+                  routes,
+                  profiles.map((p) => ({ name: p.name, profile_index: p.index }))
+              );
         const misplacedTitles = misplaced.reduce((n, m) => n + m.movies + m.episodes, 0);
         return {
             misplaced: misplacedTitles ? { titles: misplacedTitles } : null,
             persons,
             profiles: rows,
+            provider: ctx.provider,
         };
+    }
+
+    // A person for one profile of a Stremio account. The profile's own key
+    // becomes their sign-in, so their addons and library are that profile's.
+    async function createStremioProfilePerson(req, ctx, profile) {
+        const row = profile.stremio;
+        if (!row?.authKey) {
+            throw Object.assign(new Error("Enter this profile's PIN first"), { status: 400 });
+        }
+        const plainKey = decrypt(row.authKey, req);
+        if (!plainKey) {
+            throw Object.assign(new Error("Could not read the stored Stremio credential"), {
+                status: 400,
+            });
+        }
+        let username = (profile.name || `Profile ${profile.index}`).trim().slice(0, 40);
+        const base = username;
+        let attempt = 0;
+        while (await prisma.user.findFirst({ where: { accountId: ctx.accountId, username } })) {
+            attempt++;
+            if (attempt > 100) {
+                throw Object.assign(new Error("Could not pick a free username for that profile"), {
+                    status: 409,
+                });
+            }
+            username = `${base} ${attempt + 1}`;
+        }
+        return prisma.user.create({
+            data: {
+                accountId: ctx.accountId,
+                colorIndex: (ctx.user.colorIndex || 0) + row.slot,
+                email: ctx.user.email,
+                isActive: true,
+                nuvioProfileId: row.slot,
+                providerType: "stremio",
+                stremioAccountId: row.stremioAccountId,
+                stremioAuthKey: encrypt(plainKey, req),
+                stremioProfileId: row.profileId,
+                username,
+            },
+        });
     }
 
     function afterProfileChange(accountId) {
@@ -5405,15 +5781,17 @@ module.exports = ({
             if (!profile) {
                 return res
                     .status(404)
-                    .json({ message: "That profile is not on this Nuvio account" });
+                    .json({ message: `That profile is not on this ${ctx.providerName} account` });
             }
             const target = req.body?.target;
             const own = siblings.find((s) => np.profileOf(s) === index) || null;
-            const currentOwner = np.ownerOf(index, siblings, routes);
+            const currentOwner =
+                profile.locked && !own ? null : np.ownerOf(index, siblings, routes);
+            const groupKey = ctx.groupKey;
             const routeKey = {
                 accountId_nuvioUserId_profileIndex: {
                     accountId,
-                    nuvioUserId: user.nuvioUserId,
+                    nuvioUserId: groupKey,
                     profileIndex: index,
                 },
             };
@@ -5424,7 +5802,7 @@ module.exports = ({
                 // main profile's person. Nothing was recorded while it was not
                 // tracked, so there is nothing to move.
                 await prisma.nuvioProfileRoute.deleteMany({
-                    where: { accountId, nuvioUserId: user.nuvioUserId, profileIndex: index },
+                    where: { accountId, nuvioUserId: groupKey, profileIndex: index },
                 });
             } else if (target === "skip") {
                 if (own) {
@@ -5435,7 +5813,7 @@ module.exports = ({
                 await prisma.nuvioProfileRoute.upsert({
                     create: {
                         accountId,
-                        nuvioUserId: user.nuvioUserId,
+                        nuvioUserId: groupKey,
                         profileIndex: index,
                         skip: true,
                         targetUserId: null,
@@ -5448,7 +5826,10 @@ module.exports = ({
                 if (!person) {
                     return res
                         .status(400)
-                        .json({ message: "Choose someone on this Nuvio account" });
+                        .json({ message: `Choose someone on this ${ctx.providerName} account` });
+                }
+                if (profile.locked && !own) {
+                    return res.status(400).json({ message: "Enter this profile's PIN first" });
                 }
                 if (person.id !== currentOwner) {
                     if (own) {
@@ -5472,7 +5853,7 @@ module.exports = ({
                                 await tx.nuvioProfileRoute.upsert({
                                     create: {
                                         accountId,
-                                        nuvioUserId: user.nuvioUserId,
+                                        nuvioUserId: groupKey,
                                         profileIndex: index,
                                         skip: false,
                                         targetUserId: person.id,
@@ -5525,18 +5906,25 @@ module.exports = ({
             if (!profile) {
                 return res
                     .status(404)
-                    .json({ message: "That profile is not on this Nuvio account" });
+                    .json({ message: `That profile is not on this ${ctx.providerName} account` });
             }
             const own = siblings.find((s) => np.profileOf(s) === index);
             if (own) {
                 return res.status(409).json({ message: `That profile already is ${own.username}` });
+            }
+            const isStremio = ctx.provider === "stremio";
+            if (isStremio && index === 1) {
+                return res.status(400).json({ message: "The main profile already is this person" });
+            }
+            if (isStremio && profile.locked) {
+                return res.status(400).json({ message: "Enter this profile's PIN first" });
             }
 
             const merge = await prisma.profileMerge.findFirst({
                 orderBy: { createdAt: "desc" },
                 where: {
                     accountId,
-                    nuvioUserId: user.nuvioUserId,
+                    nuvioUserId: ctx.groupKey,
                     profileIndex: index,
                     undoneAt: null,
                 },
@@ -5548,12 +5936,21 @@ module.exports = ({
                     mergeId: merge.id,
                 });
                 person = { id: result.donorId, username: result.donorUsername };
+                // They come back with the key they left with; the profile's current one is newer.
+                if (isStremio && profile.stremio?.authKey) {
+                    await prisma.user.update({
+                        data: { stremioAuthKey: profile.stremio.authKey },
+                        where: { id: result.donorId },
+                    });
+                }
             } else {
                 const currentOwner = np.ownerOf(index, siblings, routes);
-                const created = await createProfilePerson(req, user, index, profile.name);
+                const created = isStremio
+                    ? await createStremioProfilePerson(req, ctx, profile)
+                    : await createProfilePerson(req, user, index, profile.name);
                 await require("../utils/userMerge").runLongTransaction(prisma, async (tx) => {
                     await tx.nuvioProfileRoute.deleteMany({
-                        where: { accountId, nuvioUserId: user.nuvioUserId, profileIndex: index },
+                        where: { accountId, nuvioUserId: ctx.groupKey, profileIndex: index },
                     });
                     if (currentOwner) {
                         await np.moveProfileHistory(tx, {
@@ -5577,6 +5974,48 @@ module.exports = ({
             console.error("Error giving a profile its own person:", error);
             res.status(error.status || 500).json({
                 message: publicMessage(error, "Failed to give that profile its own person"),
+            });
+        }
+    });
+
+    // Open a Stremio profile that has a PIN. Stremio checks the PIN and hands
+    // back the profile's own key; from then on it is read like the others.
+    router.post("/:id/profiles/:index/unlock", async (req, res) => {
+        try {
+            const ctx = await profileContext(req, req.params.id);
+            if (ctx.status) {
+                return res.status(ctx.status).json({ message: ctx.message });
+            }
+            if (ctx.provider !== "stremio") {
+                return res.status(400).json({ message: "Only a Stremio profile can have a PIN" });
+            }
+            const profile = ctx.profiles.find((p) => p.index === Number(req.params.index));
+            if (!profile) {
+                return res
+                    .status(404)
+                    .json({ message: "That profile is not on this Stremio account" });
+            }
+            const pin = String(req.body?.pin ?? "").trim();
+            if (!/^\d{4,8}$/.test(pin)) {
+                return res.status(400).json({ message: "Enter the profile's PIN" });
+            }
+            const sp = require("../utils/stremioProfiles");
+            await sp.unlockProfile(prisma, {
+                accountId: ctx.accountId,
+                authKey: decrypt(ctx.user.stremioAuthKey, req),
+                pin,
+                row: profile.stremio,
+            });
+            afterProfileChange(ctx.accountId);
+            const next = await profileContext(req, ctx.user.id);
+            if (next.status) {
+                return res.status(next.status).json({ message: next.message });
+            }
+            res.json(await profilesView(next));
+        } catch (error) {
+            console.error("Error opening a Stremio profile:", error);
+            res.status(error.status || 500).json({
+                message: publicMessage(error, "Failed to open that profile"),
             });
         }
     });
@@ -5759,7 +6198,7 @@ module.exports = ({
     });
 
     // POST /users/:id/cinemeta - apply (or update) the patch.
-    router.post("/:id/cinemeta", async (req, res) => {
+    router.post("/:id/cinemeta", addonListTurn, async (req, res) => {
         try {
             const user = await prisma.user.findFirst({
                 where: { accountId: getAccountId(req), id: req.params.id },
@@ -5833,7 +6272,7 @@ module.exports = ({
     });
 
     // DELETE /users/:id/cinemeta - put the original manifest back.
-    router.delete("/:id/cinemeta", async (req, res) => {
+    router.delete("/:id/cinemeta", addonListTurn, async (req, res) => {
         try {
             const user = await prisma.user.findFirst({
                 where: { accountId: getAccountId(req), id: req.params.id },
@@ -6474,12 +6913,12 @@ module.exports = ({
             const result = await syncUserAddons(
                 prisma,
                 id,
-                [],
                 unsafeMode,
                 req,
                 decrypt,
                 getAccountId,
-                useCustomFields
+                useCustomFields,
+                { source: "manual" }
             );
 
             if (!result.success) {
@@ -6546,9 +6985,9 @@ module.exports = ({
                 // Malformed optional data leaves the existing fallback in place.
             }
 
-            // Get all enabled users
+            // Get all enabled users of this account
             const users = await prisma.user.findMany({
-                where: { isActive: true },
+                where: scopedWhere(req, { isActive: true }),
             });
 
             if (users.length === 0) {
@@ -6586,12 +7025,12 @@ module.exports = ({
                         const syncResult = await syncUserAddons(
                             prisma,
                             user.id,
-                            [],
                             unsafeMode,
                             req,
                             decrypt,
                             getAccountId,
-                            useCustomFields
+                            useCustomFields,
+                            { source: "sync_all" }
                         );
 
                         if (syncResult.success) {
@@ -6937,7 +7376,7 @@ module.exports = ({
     });
 
     // Add specific addons to user's Stremio account
-    router.post("/:id/stremio-addons/add", async (req, res) => {
+    router.post("/:id/stremio-addons/add", addonListTurn, async (req, res) => {
         try {
             const { id } = req.params;
             const { addonUrls } = req.body;
@@ -7008,6 +7447,17 @@ module.exports = ({
                             url: addonUrl,
                         });
                     }
+                }
+
+                // A deliberate write, so the account guard takes the new list as ours.
+                if (addedCount > 0) {
+                    const { addons: now } = await provider.getAddons();
+                    await require("../utils/accountGuard").recordAssertedState(
+                        prisma,
+                        user.id,
+                        user.providerType,
+                        now
+                    );
                 }
 
                 res.json({
@@ -7418,69 +7868,140 @@ module.exports = ({
                 whereClause.userId = userId;
             }
 
-            // Get watch sessions
-            const watchSessions = await prisma.watchSession.findMany({
-                orderBy: { startTime: "desc" },
-                where: whereClause,
-            });
-
-            // Get episode watch history
-            const episodeHistory = await prisma.episodeWatchHistory.findMany({
-                orderBy: { watchedAt: "desc" },
-                where: whereClause,
-            });
-
-            // Get watch activity
-            const watchActivity = await prisma.watchActivity.findMany({
-                orderBy: { date: "desc" },
-                where: whereClause,
-            });
-
-            // Get watch snapshots
-            const watchSnapshots = await prisma.watchSnapshot.findMany({
-                orderBy: { date: "desc" },
-                where: whereClause,
-            });
-
-            // Build export data
-            const exportData = {
-                counts: {
-                    episodeWatchHistory: episodeHistory.length,
-                    watchActivity: watchActivity.length,
-                    watchSessions: watchSessions.length,
-                    watchSnapshots: watchSnapshots.length,
+            // Written out a page at a time rather than built whole: on two years of
+            // a big household the file is ~200 MB, and holding every row plus the
+            // finished string at once took the server most of a gigabyte and 18 s
+            // of mostly-blocked time. The file is byte-for-byte what res.json wrote
+            // before: same keys, same order, counts last.
+            const PAGE = 10_000;
+            const tables = [
+                {
+                    key: "watchSessions",
+                    map: (s) => ({ ...s, accountId: undefined }),
+                    model: prisma.watchSession,
+                    order: "startTime",
                 },
-                episodeWatchHistory: episodeHistory.map((h) => ({
-                    ...h,
-                    accountId: undefined,
-                })),
+                {
+                    key: "episodeWatchHistory",
+                    map: (h) => ({ ...h, accountId: undefined }),
+                    model: prisma.episodeWatchHistory,
+                    order: "watchedAt",
+                },
+                {
+                    key: "watchActivity",
+                    map: (a) => ({ ...a, accountId: undefined }),
+                    model: prisma.watchActivity,
+                    order: "date",
+                },
+                {
+                    key: "watchSnapshots",
+                    map: (s) => ({
+                        ...s,
+                        accountId: undefined,
+                        overallTimeWatched:
+                            s.overallTimeWatched !== null && s.overallTimeWatched !== undefined
+                                ? String(s.overallTimeWatched)
+                                : undefined,
+                        timeOffset:
+                            s.timeOffset !== null && s.timeOffset !== undefined
+                                ? String(s.timeOffset)
+                                : undefined,
+                        timeWatched:
+                            s.timeWatched !== null && s.timeWatched !== undefined
+                                ? String(s.timeWatched)
+                                : undefined,
+                    }),
+                    model: prisma.watchSnapshot,
+                    order: "date",
+                },
+            ];
+
+            const write = (chunk) =>
+                new Promise((resolve, reject) => {
+                    if (res.destroyed) {
+                        return reject(new Error("client went away"));
+                    }
+                    if (res.write(chunk)) {
+                        return resolve();
+                    }
+                    const onClose = () => {
+                        res.off("drain", onDrain);
+                        reject(new Error("client went away"));
+                    };
+                    const onDrain = () => {
+                        res.off("close", onClose);
+                        resolve();
+                    };
+                    res.once("drain", onDrain);
+                    res.once("close", onClose);
+                });
+
+            res.status(200);
+            res.set("Content-Type", "application/json; charset=utf-8");
+            const head = JSON.stringify({
                 exportedAt: new Date().toISOString(),
                 userId: userId || "all",
-                watchActivity: watchActivity.map((a) => ({
-                    ...a,
-                    accountId: undefined,
-                })),
-                watchSessions: watchSessions.map((s) => ({
-                    ...s,
-                    accountId: undefined, // Don't export accountId
-                })),
-                watchSnapshots: watchSnapshots.map((s) => ({
-                    ...s,
-                    accountId: undefined,
-                    overallTimeWatched:
-                        s.overallTimeWatched !== null && s.overallTimeWatched !== undefined
-                            ? String(s.overallTimeWatched)
-                            : undefined,
-                    timeOffset:
-                        s.timeOffset !== null && s.timeOffset !== undefined
-                            ? String(s.timeOffset)
-                            : undefined,
-                })),
-            };
-
-            res.json(exportData);
+            });
+            await write(head.slice(0, -1));
+            const counts = {};
+            for (const table of tables) {
+                await write(`,${JSON.stringify(table.key)}:[`);
+                let count = 0;
+                const field = table.order;
+                const at = (row) => new Date(row[field]).getTime();
+                // Newest first as before. Each page continues below the oldest time
+                // the last one ended on, read in the order the time index already
+                // gives (a cursor with an id tie-break made the database sort the
+                // whole remainder for every page). Rows sharing the page's last time
+                // are read as one group, so a page edge never splits, skips or
+                // repeats them; within a page, ties go by id.
+                let before = null;
+                for (;;) {
+                    const where = before
+                        ? { ...whereClause, [field]: { lt: before } }
+                        : whereClause;
+                    let rows = await table.model.findMany({
+                        orderBy: { [field]: "desc" },
+                        take: PAGE,
+                        where,
+                    });
+                    if (rows.length === 0) {
+                        break;
+                    }
+                    const full = rows.length === PAGE;
+                    if (full) {
+                        const edge = rows.at(-1)[field];
+                        rows = rows.filter((r) => at(r) !== new Date(edge).getTime());
+                        rows.push(
+                            ...(await table.model.findMany({
+                                where: { ...whereClause, [field]: edge },
+                            }))
+                        );
+                        before = edge;
+                    }
+                    rows.sort((x, y) => at(y) - at(x) || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+                    let out = "";
+                    for (const row of rows) {
+                        out += (count === 0 ? "" : ",") + JSON.stringify(table.map(row));
+                        count++;
+                    }
+                    await write(out);
+                    if (!full) {
+                        break;
+                    }
+                }
+                await write("]");
+                counts[table.key] = count;
+            }
+            await write(`,"counts":${JSON.stringify(counts)}}`);
+            res.end();
         } catch (error) {
             console.error("Error exporting history:", error);
+            // Once the file has started there is no status left to send; cutting it
+            // off leaves the download visibly broken rather than quietly short.
+            if (res.headersSent) {
+                return res.destroy(error);
+            }
             res.status(500).json({
                 error: publicMessage(error, "Failed to export history"),
                 message: "Failed to export history",
@@ -8288,9 +8809,44 @@ module.exports = ({
             res.setHeader("Content-Type", "application/json");
             res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
 
-            // Send JSON response
-            res.json(library);
+            // Written a slice at a time: the provider hands the library over whole,
+            // but turning it into one string as well doubled the memory a big
+            // library took. Same bytes as res.json wrote.
+            res.status(200);
+            const SLICE = 500;
+            for (let i = 0; i < library.length || i === 0; i += SLICE) {
+                if (res.destroyed) {
+                    return;
+                }
+                const part = library
+                    .slice(i, i + SLICE)
+                    .map((item) => JSON.stringify(item))
+                    .join(",");
+                const chunk =
+                    (i === 0 ? "[" : ",") + part + (i + SLICE >= library.length ? "]" : "");
+                if (!res.write(chunk)) {
+                    await new Promise((resolve) => {
+                        const done = () => {
+                            res.off("drain", done);
+                            res.off("close", done);
+                            resolve();
+                        };
+                        res.on("drain", done);
+                        res.on("close", done);
+                    });
+                }
+            }
+            res.end();
         } catch (error) {
+            if (res.headersSent) {
+                console.error("Error backing up library:", error);
+                try {
+                    res.destroy(error);
+                } catch {
+                    /* already closed */
+                }
+                return;
+            }
             console.error("Error backing up library:", error);
             res.status(500).json({
                 error: "Failed to backup library",
@@ -8457,7 +9013,7 @@ module.exports = ({
     });
 
     // Clear all Stremio addons from user's account
-    router.post("/:id/stremio-addons/clear", async (req, res) => {
+    router.post("/:id/stremio-addons/clear", addonListTurn, async (req, res) => {
         try {
             const { id } = req.params;
 
@@ -8521,7 +9077,7 @@ module.exports = ({
     });
 
     // Delete Stremio addon from user's account
-    router.delete("/:id/stremio-addons/:addonName", async (req, res) => {
+    router.delete("/:id/stremio-addons/:addonName", addonListTurn, async (req, res) => {
         try {
             const { id, addonName } = req.params;
             const { unsafe } = req.query;
@@ -8701,6 +9257,41 @@ module.exports = ({
     });
 
     // Connect user with auth key
+    // A person made for a Stremio profile signs in with that profile's own key,
+    // which only the account's sign-in can ask Stremio for. A sign-in typed in
+    // for them would be the account's - the main profile's. Their key is
+    // renewed through the account instead; true when this answered the request.
+    async function renewProfilePersonSignIn(req, res, user) {
+        if (!user?.stremioProfileId) {
+            return false;
+        }
+        const accountId = getAccountId(req);
+        const sp = require("../utils/stremioProfiles");
+        if (await sp.refreshPersonKey(prisma, accountId, user)) {
+            const renewed = await prisma.user.update({
+                data: {
+                    isActive: true,
+                    providerConnectionError: null,
+                    providerConnectionErrorAt: null,
+                },
+                where: { id: user.id },
+            });
+            res.json({
+                addonsCount: 0,
+                message: "Sign-in renewed",
+                user: { email: renewed.email, id: renewed.id, username: renewed.username },
+            });
+            return true;
+        }
+        const main = await sp.mainPersonOf(prisma, accountId, user.stremioAccountId);
+        res.status(409).json({
+            message: main
+                ? `${user.username} is a profile on ${main.username}'s Stremio account. Reconnect ${main.username}, then try again. If the profile has a PIN, enter it under Stremio profiles on the Users page.`
+                : `${user.username} is a profile on a Stremio account that is no longer connected here. Connect the account's main profile first.`,
+        });
+        return true;
+    }
+
     router.post("/:id/connect-stremio-authkey", async (req, res) => {
         try {
             const { id } = req.params;
@@ -8719,6 +9310,9 @@ module.exports = ({
 
             if (!user) {
                 return responseUtils.notFound(res, "User");
+            }
+            if (await renewProfilePersonSignIn(req, res, user)) {
+                return;
             }
 
             // Encrypt and store the auth key
@@ -8908,6 +9502,9 @@ module.exports = ({
 
             if (!user) {
                 return responseUtils.notFound(res, "User");
+            }
+            if (await renewProfilePersonSignIn(req, res, user)) {
+                return;
             }
 
             // Encrypt and store the auth key
@@ -9160,7 +9757,7 @@ module.exports = ({
     });
 
     // Reorder Stremio addons for a user (by manifest.name ONLY)
-    router.post("/:id/stremio-addons/reorder", async (req, res) => {
+    router.post("/:id/stremio-addons/reorder", addonListTurn, async (req, res) => {
         try {
             const { id: userId } = req.params;
             const { orderedNames } = req.body || {};
@@ -9488,6 +10085,10 @@ module.exports = ({
 
             if (!existingUser) {
                 return res.status(404).json({ message: "User not found" });
+            }
+
+            if (await renewProfilePersonSignIn(req, res, existingUser)) {
+                return;
             }
 
             // Check if user already has Stremio credentials
@@ -10257,6 +10858,32 @@ module.exports = ({
         }
     });
 
+    // Decode Stremio watched bitfield
+    router.post("/decode-watched", async (req, res) => {
+        try {
+            const { watched } = req.body;
+
+            if (!watched || typeof watched !== "string") {
+                return res.status(400).json({ error: "watched field is required" });
+            }
+
+            const { decodeWatchedBitfield } = require("../utils/stremioWatchedDecoder");
+            const decoded = decodeWatchedBitfield(watched);
+
+            if (!decoded) {
+                return res.status(400).json({ error: "Failed to decode watched field" });
+            }
+
+            res.json(decoded);
+        } catch (error) {
+            console.error("Error decoding watched bitfield:", error);
+            res.status(500).json({
+                error: "Failed to decode watched field",
+                message: publicMessage(error, "Failed to decode watched field"),
+            });
+        }
+    });
+
     // ==================== SHARES ENDPOINTS ====================
     const {
         getShares,
@@ -10661,32 +11288,6 @@ module.exports = ({
         }
     });
 
-    // Decode Stremio watched bitfield
-    router.post("/decode-watched", async (req, res) => {
-        try {
-            const { watched } = req.body;
-
-            if (!watched || typeof watched !== "string") {
-                return res.status(400).json({ error: "watched field is required" });
-            }
-
-            const { decodeWatchedBitfield } = require("../utils/stremioWatchedDecoder");
-            const decoded = decodeWatchedBitfield(watched);
-
-            if (!decoded) {
-                return res.status(400).json({ error: "Failed to decode watched field" });
-            }
-
-            res.json(decoded);
-        } catch (error) {
-            console.error("Error decoding watched bitfield:", error);
-            res.status(500).json({
-                error: "Failed to decode watched field",
-                message: publicMessage(error, "Failed to decode watched field"),
-            });
-        }
-    });
-
     return router;
 };
 
@@ -10883,7 +11484,6 @@ async function reloadGroupAddons(prisma, getAccountId, groupId, req, decrypt) {
 async function syncCredentialsAddons(
     prismaClient,
     credentials,
-    _excludedManifestUrls,
     unsafeMode,
     req,
     _decrypt,
@@ -11047,6 +11647,35 @@ async function syncCredentialsAddons(
             return { alreadySynced: true, success: true, total: (plan.desired || []).length };
         }
 
+        // The account read back with nothing on it, though SlickSync last left
+        // addons there: read once more before pushing over it (utils/accountGuard.js).
+        if ((plan.current || []).length === 0 && (plan.desired || []).length > 0) {
+            const verdict = await require("../utils/accountGuard").confirmEmptyRead(
+                prismaClient,
+                credentials.id,
+                credentials.providerType,
+                async () => {
+                    const res = await provider.getAddons();
+                    return Array.isArray(res?.addons) ? res.addons : Array.isArray(res) ? res : [];
+                }
+            );
+            if (verdict !== "ok") {
+                console.warn("⚠️ Account read back empty, then not: nothing pushed this time");
+                return {
+                    error: "Their account answered with an empty addon list, then a different one. Nothing was changed; sync again in a moment.",
+                    success: false,
+                };
+            }
+        }
+
+        // What this sync changes, for the person's Sync history (utils/syncLog.js),
+        // by the same fingerprint the plan compared with.
+        const { createManifestFingerprint } = require("../utils/sync");
+        const { describeSyncChange } = require("../utils/syncLog");
+        const changeFingerprint = createManifestFingerprint(canonicalizeFn, {
+            urlOnly: (credentials.providerType || "stremio") !== "stremio",
+        });
+
         // If desired addons is empty (empty group), clear all addons
         const finalDesired = plan.desired || [];
         if (finalDesired.length === 0) {
@@ -11058,7 +11687,11 @@ async function syncCredentialsAddons(
                 credentials.providerType,
                 []
             );
-            return { success: true, total: 0 };
+            return {
+                change: describeSyncChange(plan.current, [], changeFingerprint),
+                success: true,
+                total: 0,
+            };
         }
 
         await provider.setAddons(finalDesired);
@@ -11083,7 +11716,16 @@ async function syncCredentialsAddons(
                 `vip.slicksync.trax.${credentials.id}:series:slicktrax-continue`
             ).catch((e) => console.warn("[NuvioHomePlacement] failed:", e?.message));
         }
-        return { success: true, total: (plan.desired || []).length };
+        return {
+            change: describeSyncChange(
+                plan.current,
+                finalDesired,
+                changeFingerprint,
+                plan.staleManifests
+            ),
+            success: true,
+            total: (plan.desired || []).length,
+        };
     } catch (e) {
         console.error("❌ Failed to apply sync plan:", e?.message);
         return { error: publicMessage(e, "Failed to sync addons"), success: false };
@@ -11096,11 +11738,20 @@ async function syncCredentialsAddons(
 // for the account is dropped (utils/liveEvents.js -> utils/sync.js).
 async function syncUserAddons(...args) {
     try {
-        return await syncUserAddonsCore(...args);
+        // One sync at a time per person (utils/syncLock.js); a second one waits
+        // and then works from what the first left.
+        const [, userId, , req, , getAcct] = args;
+        const accountId =
+            (typeof getAcct === "function" && req ? getAcct(req) : null) ||
+            req?.appAccountId ||
+            "default";
+        return await require("../utils/syncLock").withPersonSync(`${accountId}:${userId}`, () =>
+            syncUserAddonsCore(...args)
+        );
     } finally {
         try {
-            const req = args[4];
-            const getAcct = args[6];
+            const req = args[3];
+            const getAcct = args[5];
             const accountId =
                 (typeof getAcct === "function" && req ? getAcct(req) : null) ||
                 req?.appAccountId ||
@@ -11115,7 +11766,6 @@ async function syncUserAddons(...args) {
 async function syncUserAddonsCore(
     prismaClient,
     userId,
-    excludedManifestUrls = [],
     unsafeMode = false,
     req,
     decrypt,
@@ -11128,11 +11778,18 @@ async function syncUserAddonsCore(
         if (!req.appAccountId) {
             req.appAccountId = getAccountIdParam(req);
         }
+        // Only ever a person of the caller's own account (a shared instance holds many).
+        const boundAccountId =
+            (typeof getAccountIdParam === "function" ? getAccountIdParam(req) : null) ||
+            req.appAccountId;
+        if (!boundAccountId) {
+            return { error: "User not found", success: false };
+        }
 
         // Load user to get name for logging
         const userForLog = await prismaClient.user.findFirst({
             select: { username: true },
-            where: { id: userId },
+            where: { accountId: boundAccountId, id: userId },
         });
         const userName = userForLog?.username || userId;
         console.log(`🚀 Syncing user addons: ${userName}`);
@@ -11153,7 +11810,7 @@ async function syncUserAddonsCore(
                 traxAddonEnabled: true,
                 traxToken: true,
             },
-            where: { id: userId },
+            where: { accountId: boundAccountId, id: userId },
         });
 
         if (!user) {
@@ -11172,7 +11829,6 @@ async function syncUserAddonsCore(
                 : await syncCredentialsAddons(
                       prismaClient,
                       user,
-                      excludedManifestUrls,
                       unsafeMode,
                       req,
                       decrypt,
@@ -11180,6 +11836,21 @@ async function syncUserAddonsCore(
                       useCustomFields,
                       options
                   );
+
+        // Sync history (utils/syncLog.js): what started this sync comes from the
+        // caller, either as options.source or on the request it passed along.
+        const { recordSyncOutcome } = require("../utils/syncLog");
+        const logContext = {
+            accountId: boundAccountId,
+            groupName: options?.groupName || req?.syncGroupName || null,
+            source: options?.source || req?.syncSource || "other",
+            userId: user.id,
+        };
+        await recordSyncOutcome(prismaClient, {
+            ...logContext,
+            provider: user.providerType,
+            result,
+        });
 
         // Merged users (see server/utils/userMerge.js) absorb a second provider's
         // credentials into a UserProviderCredential row rather than a second
@@ -11240,7 +11911,6 @@ async function syncUserAddonsCore(
                         traxAddonEnabled: user.traxAddonEnabled,
                         traxToken: user.traxToken,
                     },
-                    excludedManifestUrls,
                     unsafeMode,
                     req,
                     decrypt,
@@ -11248,6 +11918,11 @@ async function syncUserAddonsCore(
                     useCustomFields,
                     options
                 );
+                await recordSyncOutcome(prismaClient, {
+                    ...logContext,
+                    provider: secondaryCredential.providerType,
+                    result: secondaryResult,
+                });
                 if (secondaryResult.success) {
                     console.log(
                         `✅ Secondary provider (${secondaryCredential.providerType}) also synced for ${userName}`

@@ -1,12 +1,24 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import "./ideas-lists.css";
+import "./ideas-touches.css";
+import "./vault.css";
+import "./menu-highlight.css";
+import { ScrollToTopOnNavigate } from "@/components/layout/ScrollToTopOnNavigate";
 import "./interface.css";
 import { MotionProvider } from "@/components/providers/MotionProvider";
 import { UserCacheProvider } from "@/components/providers/UserCacheProvider";
 import { BuildWatcher } from "@/components/pwa/BuildWatcher";
 import { ServiceWorkerRegistrar } from "@/components/pwa/ServiceWorkerRegistrar";
+import { LoadingLine } from "@/components/ui/LoadingLine";
+import { BackToTop, EdgeSwipeBack, PullRefresh } from "@/components/ui/PageGestures";
+import { AllSetMoment, LongNames, OfflineStrip } from "@/components/ui/QuickTouches";
+import { SplashScreen } from "@/components/ui/SplashScreen";
 import { ToastProvider } from "@/components/ui/Toast";
+import { Tooltips } from "@/components/ui/Tooltips";
 import { LayoutModeProvider } from "@/lib/layout-mode";
+import { MenuHighlightRoot } from "@/lib/menuHighlight";
+import { SPLASH_SCRIPT } from "@/lib/splash";
 import { ThemeProvider } from "@/lib/theme";
 
 export const metadata: Metadata = {
@@ -41,7 +53,9 @@ export const metadata: Metadata = {
 // install with a translucent status bar drew the top bar behind the clock.
 export const viewport: Viewport = {
     initialScale: 1,
-    themeColor: "#050308",
+    // The default (Nebula) background; lib/theme.tsx moves it to the active
+    // theme's background once the page starts.
+    themeColor: "#0d1117",
     viewportFit: "cover",
     width: "device-width",
 };
@@ -128,7 +142,13 @@ export default function RootLayout({
             dark first). A built-in theme is its class; a custom one starts
             from its base theme here, and its own colours follow at start-up
             (lib/theme.tsx). The id list mirrors themeIds there. */}
-                <script>{`try{var t=localStorage.getItem('slicksync-theme'),b=['nebula','slick','velvet','midnight','ember','nord','verdant','slate','rose','daylight'];if(t&&b.indexOf(t)<0){var c=JSON.parse(localStorage.getItem('slicksync-custom-themes')||'[]').filter(function(x){return x&&x.id===t})[0];t=c&&c.base}if(t&&b.indexOf(t)>=0)document.documentElement.className=t}catch(e){}`}</script>
+                <script
+                    dangerouslySetInnerHTML={{
+                        __html: `try{var t=localStorage.getItem('slicksync-theme'),b=['nebula','slick','velvet','midnight','ember','nord','verdant','slate','rose','daylight'];if(t&&b.indexOf(t)<0){var c=JSON.parse(localStorage.getItem('slicksync-custom-themes')||'[]').filter(function(x){return x&&x.id===t})[0];t=c&&c.base}if(t&&b.indexOf(t)>=0)document.documentElement.className=t}catch(e){}`,
+                    }}
+                />
+                {/* The opening splash, decided before first paint (lib/splash.ts). */}
+                <script dangerouslySetInnerHTML={{ __html: SPLASH_SCRIPT }} />
             </head>
             <body
                 className="aurora-scrollbar overflow-x-hidden bg-page antialiased"
@@ -136,7 +156,9 @@ export default function RootLayout({
                     color: "var(--color-text)",
                 }}
             >
-                <div className="relative z-10">
+                {/* The page's own layer. Windows and pop-ups are drawn above it (on body), so anything
+            floating that belongs to the page is drawn inside it and dims with it. */}
+                <div className="relative z-10" data-app-layer="">
                     <MotionProvider>
                         <ThemeProvider>
                             <LayoutModeProvider>
@@ -144,6 +166,17 @@ export default function RootLayout({
                                     <ToastProvider>
                                         <ServiceWorkerRegistrar />
                                         <BuildWatcher />
+                                        <ScrollToTopOnNavigate />
+                                        <MenuHighlightRoot />
+                                        <LoadingLine />
+                                        <PullRefresh />
+                                        <EdgeSwipeBack />
+                                        <BackToTop />
+                                        <OfflineStrip />
+                                        <LongNames />
+                                        <Tooltips />
+                                        <AllSetMoment />
+                                        <SplashScreen />
                                         {children}
                                     </ToastProvider>
                                 </UserCacheProvider>

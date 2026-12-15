@@ -1,6 +1,7 @@
 "use client";
 
-import { toast } from "react-hot-toast";
+import { ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
+import { toast } from "@/components/ui/Toast";
 import { api } from "@/lib/api";
 
 // "Deleted X — Undo" toast.
@@ -23,41 +24,125 @@ export function showDeletedWithUndo(
         return;
     }
 
-    toast.custom(
-        (t) => (
-            <div
-                className="flex items-center gap-3 rounded-xl px-4 py-3 shadow-lg"
-                style={{
-                    background: "var(--color-surface)",
-                    border: "1px solid var(--color-surface-border)",
-                }}
-            >
-                <span className="text-sm" style={{ color: "var(--color-text)" }}>
-                    Deleted <strong>{label}</strong>
-                </span>
-                <button
-                    className="font-medium text-sm underline"
-                    onClick={async () => {
-                        toast.dismiss(t.id);
-                        try {
-                            await api.restoreFromTrash(trashId);
-                            toast.success(`Restored ${label}`);
-                            onRestored?.();
-                        } catch (e) {
-                            toast.error(
-                                e instanceof Error ? e.message : `Could not restore ${label}`
-                            );
-                        }
-                    }}
-                    style={{ color: "var(--color-primary)" }}
-                    type="button"
-                >
-                    Undo
-                </button>
-            </div>
-        ),
+    toast.success(`Deleted ${label}`, {
+        actions: [
+            {
+                label: "Undo",
+                onClick: async () => {
+                    try {
+                        await api.restoreFromTrash(trashId);
+                        toast.success(`Restored ${label}`);
+                        onRestored?.();
+                    } catch (e) {
+                        toast.error(e instanceof Error ? e.message : `Could not restore ${label}`);
+                    }
+                },
+            },
+        ],
         // Longer than a normal toast: an undo you did not have time to read is
         // not an undo. It stays recoverable from Trash for 30 days regardless.
-        { duration: 8000 }
-    );
+        duration: 8000,
+        line: "It’s in the Trash for 30 days.",
+    });
+}
+
+// A deleted person. The delete route archives them to the Trash but doesn't
+// hand back the Trash item's id, so it is looked up here: the newest person
+// in the Trash with this name. No match (or the Trash can't be read) falls
+// back to the plain success toast, which has no Undo to offer.
+export async function showPersonDeletedWithUndo(name: string, onRestored?: () => void) {
+    let trashId: string | null = null;
+    try {
+        const items = await api.getTrash();
+        // Newest first. The label is their username (or email); when it reads
+        // differently from the name on screen, the person deleted in the last
+        // half minute is the one just removed.
+        const people = items.filter((i) => i.kind === "user");
+        const hit =
+            people.find((i) => i.label === name) ??
+            people.find((i) => Date.now() - new Date(i.deletedAt).getTime() < 30_000);
+        trashId = hit?.id ?? null;
+    } catch {
+        /* the Trash couldn't be read: no Undo to offer */
+    }
+    if (!trashId) {
+        toast.success(`${name} deleted successfully`);
+        return;
+    }
+    const id = trashId;
+    toast.success(`${name} is in the Trash`, {
+        actions: [
+            {
+                label: "Undo",
+                onClick: async () => {
+                    try {
+                        await api.restoreFromTrash(id);
+                        toast.success(`${name} is back`);
+                        onRestored?.();
+                    } catch (e) {
+                        toast.error(
+                            e instanceof Error ? e.message : `Could not bring ${name} back`
+                        );
+                    }
+                },
+            },
+        ],
+        duration: 8000,
+        line: "Back for 30 days from Tasks → Trash",
+    });
+}
+
+// "Family deleted - Undo" and "Sam taken out of Kids - Undo": a delete the page
+// already made, with the Undo that restores it from the Trash. The toast keeps
+// its line running out while Undo is on offer. The server hands back the Trash
+// item's id (groups: DELETE /groups/:id and DELETE /groups/:id/users/:userId);
+// without one there is nothing to restore, and the toast just says what
+// happened.
+export function showUndoable(
+    text: string,
+    trashId: string | null | undefined,
+    restoredText: string,
+    onRestored?: () => void
+) {
+    if (!trashId) {
+        toast.success(text);
+        return;
+    }
+    toast.success(text, {
+        actions: [
+            {
+                label: "Undo",
+                onClick: async () => {
+                    try {
+                        await api.restoreFromTrash(trashId);
+                        toast.success(restoredText);
+                        onRestored?.();
+                    } catch (e) {
+                        toast.error(e instanceof Error ? e.message : "Could not put it back");
+                    }
+                },
+            },
+        ],
+        duration: 8000,
+    });
+}
+
+// "Effects reset - Undo": a Reset in Settings that has just put a group of
+// choices back to how they came, with an Undo that puts the previous values
+// back. Nothing is kept on a server: `restore` is the page's own way of
+// setting them again, so the message only has to say what was reset.
+export function showResetWithUndo(title: string, line: string, restore: () => void) {
+    toast(title, {
+        actions: [{ label: "Undo", onClick: restore }],
+        // Long enough to read the line and still reach for Undo.
+        duration: 6000,
+        icon: (
+            <ArrowUturnLeftIcon
+                aria-hidden="true"
+                className="h-5 w-5"
+                style={{ color: "var(--color-primary)" }}
+            />
+        ),
+        line,
+    });
 }

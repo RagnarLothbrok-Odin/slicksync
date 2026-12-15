@@ -1,66 +1,10 @@
 "use client";
 
-import {
-    ArrowPathIcon,
-    ArrowUpCircleIcon,
-    BellIcon,
-    CheckCircleIcon,
-    ClockIcon,
-    DevicePhoneMobileIcon,
-    EnvelopeIcon,
-    ExclamationTriangleIcon,
-    LockClosedIcon,
-    MegaphoneIcon,
-    PuzzlePieceIcon,
-    SparklesIcon,
-    UserPlusIcon,
-    UsersIcon,
-    XMarkIcon,
-} from "@heroicons/react/24/outline";
-import { AnimatePresence, motion } from "framer-motion";
-import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Avatar, Button } from "@/components/ui";
-import { SwipeToDismiss } from "@/components/ui/SwipeToDismiss";
-import { toast } from "@/components/ui/Toast";
-import { startAdaptivePoll } from "@/lib/adaptivePoll";
-import { api, type InviteRequest } from "@/lib/api";
 import { readErrorMessage } from "@/lib/errors";
-import { useCoarsePointer } from "@/lib/hooks/useCoarsePointer";
-import { useIsTV } from "@/lib/hooks/useIsTV";
 import {
     notificationClearStorageKey,
     notificationSurvivesClear,
-    storedNotificationCutoff,
 } from "@/lib/notificationVisibility";
-
-interface NotificationBase {
-    id: string;
-    message: string;
-    poster?: string;
-    read: boolean;
-    timestamp: Date;
-    title: string;
-}
-type NotificationKind =
-    | "activity"
-    | "invite"
-    | "task"
-    | "user"
-    | "request"
-    | "episode"
-    | "addon"
-    | "sync"
-    | "vault"
-    | "mismatch"
-    | "update"
-    | "announcement"
-    | "device";
-type NotificationItem = NotificationBase &
-    (
-        | { type: "request"; data: InviteRequest }
-        | { type: Exclude<NotificationKind, "request">; data?: { url?: string | null } }
-    );
 
 interface ActivityNotification {
     contentName: string;
@@ -84,6 +28,78 @@ interface TaskNotification {
     type: string;
 }
 
+import {
+    ArrowPathIcon,
+    ArrowUpCircleIcon,
+    BellIcon,
+    CheckCircleIcon,
+    ChevronDownIcon,
+    ClockIcon,
+    DevicePhoneMobileIcon,
+    EnvelopeIcon,
+    ExclamationTriangleIcon,
+    LockClosedIcon,
+    MegaphoneIcon,
+    PhotoIcon,
+    PuzzlePieceIcon,
+    SparklesIcon,
+    UserPlusIcon,
+    UsersIcon,
+    XMarkIcon,
+} from "@heroicons/react/24/outline";
+import { AnimatePresence, motion } from "framer-motion";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { useTVModal } from "@/components/tv/useTVModal";
+import { Avatar, Button } from "@/components/ui";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Glide } from "@/components/ui/Glide";
+import { MembershipBellActions, parseMembership } from "@/components/ui/MembershipBellActions";
+import { SwipeToDismiss } from "@/components/ui/SwipeToDismiss";
+import { toast } from "@/components/ui/Toast";
+import { NotificationsPanelV2 } from "@/components/v2/NotificationsV2";
+import { startAdaptivePoll } from "@/lib/adaptivePoll";
+import { api, type BellState } from "@/lib/api";
+import { useBellFold, usePageDesign } from "@/lib/arrange";
+import { type FoldEntry, foldBellRows } from "@/lib/bellFold";
+import { fxOn } from "@/lib/effects";
+import { useCoarsePointer } from "@/lib/hooks/useCoarsePointer";
+import { useIsTV } from "@/lib/hooks/useIsTV";
+import { storedNotificationCutoff } from "@/lib/notificationVisibility";
+
+type BellFoldEntry = Extract<FoldEntry<NotificationItem>, { kind: "fold" }>;
+
+import { TwoStepButton } from "@/components/ui/TwoStepButton";
+import { useNotifySound } from "@/lib/arrange";
+import { useUnreadTitle } from "@/lib/hooks/useUnreadTitle";
+import { armSound, playSound } from "@/lib/notifySound";
+
+interface NotificationItem {
+    data?: any;
+    id: string;
+    message: string;
+    poster?: string;
+    read: boolean;
+    timestamp: Date;
+    title: string;
+    type:
+        | "activity"
+        | "invite"
+        | "task"
+        | "user"
+        | "request"
+        | "episode"
+        | "addon"
+        | "sync"
+        | "vault"
+        | "mismatch"
+        | "update"
+        | "announcement"
+        | "device"
+        | "recap";
+}
+
 export interface NotificationsDropdownProps {
     // Optional - self-fetched real activity/invite data (see the effects
     // below) covers everything today. These stay accepted and merged in
@@ -98,13 +114,13 @@ export interface NotificationsDropdownProps {
     taskHistory?: TaskNotification[];
 }
 
-/** Each floating topbar icon's own round backdrop - shared with TopbarActions. */
+/** Each floating topbar icon's own round backdrop - shared with TopbarActions.
+ *  Solid: an opaque surface reads over any poster, and there is nothing
+ *  worth blurring behind a 40px circle. */
 export const FLOATING_ICON_STYLE: React.CSSProperties = {
-    backdropFilter: "blur(18px)",
-    background: "color-mix(in srgb, var(--color-surface) 80%, transparent)",
+    background: "var(--color-surface)",
     border: "1px solid var(--color-surface-border)",
     boxShadow: "0 8px 24px -8px rgba(0,0,0,0.5)",
-    WebkitBackdropFilter: "blur(18px)",
 };
 
 // The bell remounts with the page header on every navigation, and each of
@@ -149,8 +165,7 @@ function useRememberedList<K extends keyof NotificationFeeds>(
 const fetchedAt: Record<string, number> = {};
 const fetchedRecently = (key: string, ms = 30_000) => Date.now() - (fetchedAt[key] || 0) < ms;
 
-const DISMISSED_STORAGE_KEY = "notifications-dismissed-ids";
-const READ_STORAGE_KEY = "notifications-read-ids";
+// The account's last Clear (server time) this device has already applied.
 
 export function NotificationsDropdown({
     activities = [],
@@ -158,34 +173,66 @@ export function NotificationsDropdown({
     taskHistory = [],
     floating = false,
 }: NotificationsDropdownProps) {
+    // Keep local state per account while the shared bell catches up after sign-in.
+    const clearStorageKey = notificationClearStorageKey(api.getToken());
+    const DISMISSED_STORAGE_KEY = `${clearStorageKey}:dismissed`;
+    const READ_STORAGE_KEY = `${clearStorageKey}:read`;
+    const SERVER_CLEAR_KEY = `${clearStorageKey}:server`;
+    const lastCheckedKey = `${clearStorageKey}:checked`;
+
     const router = useRouter();
     const [isOpen, setIsOpen] = useState(false);
+    // Classic's list hangs from the bell's right edge. Wherever the bell sits
+    // too far left for that (a phone page heading, Discover's search row), the
+    // list slides right just enough to stay 12px inside the screen, and its
+    // pointer moves back by the same amount so it still touches the bell.
+    const [shift, setShift] = useState(0);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const buttonRef = useRef<HTMLButtonElement | null>(null);
-    // A clear on one admin account must not hide another account's bell.
-    const clearStorageKey = notificationClearStorageKey(api.getToken());
-    // Unlike the default activity window, this is only set by an actual Clear.
-    const [clearedBefore, setClearedBefore] = useState<Date | null>(() => {
-        if (typeof window === "undefined") {
-            return null;
-        }
-        return storedNotificationCutoff(localStorage.getItem(clearStorageKey));
-    });
+    // TV: the open panel keeps the remote inside it; Back closes it.
+    const tvPanelRef = useRef<HTMLDivElement | null>(null);
     const [lastChecked, setLastChecked] = useState<Date>(() => {
         if (typeof window !== "undefined") {
-            const stored = localStorage.getItem("notifications-last-checked");
+            const stored = localStorage.getItem(lastCheckedKey);
             return (
                 storedNotificationCutoff(stored) || new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
             ); // Default to 7 days ago
         }
         return new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     });
+    // Set only by Clear all. Stored bell notifications made before it stay
+    // hidden even if a poll that started before the clear lands after it.
+    const [clearedBefore, setClearedBefore] = useState<Date | null>(() => {
+        if (typeof window === "undefined") {
+            return null;
+        }
+        const at = new Date(localStorage.getItem(clearStorageKey) || "");
+        return Number.isNaN(at.getTime()) ? null : at;
+    });
 
     // Phones swipe a row left to dismiss it instead of the X. Not TVs: a remote
     // can't swipe, so they keep the button.
     const coarse = useCoarsePointer();
     const isTV = useIsTV();
+    useTVModal(isTV && isOpen, tvPanelRef, () => setIsOpen(false));
     const swipeToDismiss = coarse && !isTV;
+    // Settings → Notifications → One notification for several episodes, and which folds are open.
+    const { on: foldOn } = useBellFold();
+    const [openFolds, setOpenFolds] = useState<Set<string>>(() => new Set());
+    const toggleFold = (id: string) =>
+        setOpenFolds((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) {
+                next.delete(id);
+            } else {
+                next.add(id);
+            }
+            return next;
+        });
+    // v2 (Themes → Page design): Today and Earlier, an icon per kind, links in
+    // the foot; a bottom sheet on a phone. TV keeps Classic.
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
 
     // IDs individually dismissed via the per-row X button (or a swipe) - kept separate
     // from lastChecked (which hides everything at once) so dismissing one
@@ -225,15 +272,36 @@ export function NotificationsDropdown({
             }
             return next;
         });
-        // Persisted bell notifications (id prefixed "stored-") are deleted
-        // server-side too, so they don't just reappear on the next poll.
+        // Persisted bell notifications (id prefixed "stored-") are dismissed
+        // server-side, so they don't just reappear on the next poll; the ones the
+        // bell builds itself go to the account's list, so every device drops them.
         if (id.startsWith("stored-")) {
             const realId = id.slice("stored-".length);
-            api.dismissNotifications([realId]).catch(() => {
-                toast.error(
-                    "Hidden on this browser, but could not save the dismissal. Please try again."
-                );
-            });
+            api.dismissNotifications([realId]).catch(() => {});
+        } else {
+            saveBellState({ dismiss: [id] });
+        }
+    };
+
+    // A folded row's X or swipe: every row in it at once.
+    const dismissMany = (ids: string[]) => {
+        setDismissedIds((prev) => {
+            const next = new Set(prev);
+            ids.forEach((id) => next.add(id));
+            if (typeof window !== "undefined") {
+                localStorage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(Array.from(next)));
+            }
+            return next;
+        });
+        const stored = ids
+            .filter((id) => id.startsWith("stored-"))
+            .map((id) => id.slice("stored-".length));
+        const built = ids.filter((id) => !id.startsWith("stored-"));
+        if (stored.length) {
+            api.dismissNotifications(stored).catch(() => {});
+        }
+        if (built.length) {
+            saveBellState({ dismiss: built });
         }
     };
 
@@ -259,6 +327,60 @@ export function NotificationsDropdown({
         if (typeof window !== "undefined") {
             localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(Array.from(next)));
         }
+    };
+
+    // The same bell on every device: Clear, dismissals and reads are saved to
+    // the account (server/utils/bellState.js) and read back with the bell. A
+    // Clear made anywhere since the last one this device saw replaces what is
+    // here; otherwise the two are joined. localStorage stays as the cache that
+    // shows the right thing before the first answer comes back.
+    const applyBellState = useCallback((s: BellState | null | undefined) => {
+        if (!s || typeof window === "undefined") {
+            return;
+        }
+        const save = (key: string, value: string) => {
+            try {
+                localStorage.setItem(key, value);
+            } catch {
+                /* storage blocked */
+            }
+        };
+        const at = s.clearedBefore ? new Date(s.clearedBefore) : null;
+        let seen = Number.NaN;
+        try {
+            seen = new Date(localStorage.getItem(SERVER_CLEAR_KEY) || "").getTime();
+        } catch {
+            /* storage blocked */
+        }
+        if (at && !Number.isNaN(at.getTime()) && (Number.isNaN(seen) || at.getTime() > seen)) {
+            const iso = at.toISOString();
+            save(SERVER_CLEAR_KEY, iso);
+            save(lastCheckedKey, iso);
+            save(clearStorageKey, iso);
+            save(DISMISSED_STORAGE_KEY, JSON.stringify(s.dismissed));
+            save(READ_STORAGE_KEY, JSON.stringify(s.read));
+            setLastChecked(at);
+            setClearedBefore(at);
+            setDismissedIds(new Set(s.dismissed));
+            setReadIds(new Set(s.read));
+            return;
+        }
+        const join = (key: string) => (prev: Set<string>) => {
+            const add = (key === DISMISSED_STORAGE_KEY ? s.dismissed : s.read).filter(
+                (id) => !prev.has(id)
+            );
+            if (add.length === 0) {
+                return prev;
+            }
+            const next = new Set([...prev, ...add]);
+            save(key, JSON.stringify(Array.from(next)));
+            return next;
+        };
+        setDismissedIds(join(DISMISSED_STORAGE_KEY));
+        setReadIds(join(READ_STORAGE_KEY));
+    }, []);
+    const saveBellState = (change: { dismiss?: string[]; read?: string[] }) => {
+        api.updateBellState(change).catch(() => {});
     };
 
     // Where tapping a notification should land. Stored bell notifications
@@ -299,6 +421,7 @@ export function NotificationsDropdown({
             return;
         }
         persistReadIds(new Set(readIds).add(notification.id));
+        saveBellState({ read: [notification.id] });
         setIsOpen(false);
         router.push(url);
     };
@@ -326,6 +449,9 @@ export function NotificationsDropdown({
             if (typeof document !== "undefined" && document.visibilityState !== "visible") {
                 return;
             }
+            api.getBellState()
+                .then(applyBellState)
+                .catch(() => {});
             try {
                 fetchedAt.stored = Date.now();
                 setStoredNotifications(await api.getNotifications());
@@ -333,6 +459,13 @@ export function NotificationsDropdown({
                 // Endpoint may not exist yet on an older backend - stay silent.
             }
         };
+        // Straight away, not after the delay below: a Clear made on another
+        // device should be in place before the badge shows a count.
+        if (!fetchedRecently("stored")) {
+            api.getBellState()
+                .then(applyBellState)
+                .catch(() => {});
+        }
         const initialDelay = fetchedRecently("stored")
             ? undefined
             : setTimeout(fetchStored, 200 + Math.random() * 600);
@@ -348,7 +481,7 @@ export function NotificationsDropdown({
             stopPoll();
             window.removeEventListener("slicksync:live-notification", onLive);
         };
-    }, []);
+    }, [applyBellState]);
 
     // Fetch pending + accepted invite requests
     useEffect(() => {
@@ -495,14 +628,16 @@ export function NotificationsDropdown({
         // Persistent bell notifications (watch/sync/vault/invite/mismatch). These
         // carry server-side read state; readIds is layered on top only as an
         // optimistic client override so "Mark all read" reflects instantly before
-        // the next poll. The clear boundary also applies while an older request
-        // is in flight, or if the server-side deletion could not be saved.
+        // the next poll. The lastChecked window doesn't apply - these are already
+        // time-bounded by the server query and cleared via server-side delete;
+        // only what came before the last Clear all is held back.
         storedNotifications
             .filter((n) => notificationSurvivesClear(n.createdAt, clearedBefore))
             .forEach((n) => {
                 const id = `stored-${n.id}`;
                 items.push({
-                    data: { url: n.url },
+                    // `membership`: a membership row's buttons (Add 30 days, Bring back).
+                    data: { membership: parseMembership(n.data), url: n.url },
                     id,
                     message: n.body,
                     poster: n.poster || undefined,
@@ -636,6 +771,17 @@ export function NotificationsDropdown({
     ]);
 
     const unreadCount = notifications.filter((n) => !n.read).length;
+    const bellEntries = useMemo(
+        () =>
+            foldOn
+                ? foldBellRows(notifications)
+                : notifications.map((item) => ({ item, kind: "one" as const })),
+        [notifications, foldOn]
+    );
+
+    // The same count in the browser tab: "(3) SlickSync". This is the one place
+    // that does it; the v2 panel only draws the list.
+    useUnreadTitle(unreadCount);
 
     // Mirror the unread count onto the installed app's icon (OS Badging API,
     // Chromium + iOS 16.4+ installed PWAs). Browsers without it just skip -
@@ -670,20 +816,130 @@ export function NotificationsDropdown({
         });
         persistReadIds(next);
         // Persist read state server-side for the stored subset so it stays read
-        // across devices / reloads, not just in this browser's localStorage.
-        api.markNotificationsRead().catch(() => {
-            toast.error(
-                "Marked read on this browser, but could not save the change. Please try again."
-            );
+        // across devices / reloads, not just in this browser's localStorage; the
+        // rest go to the account's read list.
+        api.markNotificationsRead().catch(() => {});
+        const built = notifications.map((n) => n.id).filter((id) => !id.startsWith("stored-"));
+        if (built.length > 0) {
+            saveBellState({ read: built });
+        }
+    };
+
+    // Classic's Clear (Effects → Clearing lists): the rows sweep away, then
+    // "All clear" stands in the open bell. v2's panel does its own.
+    const [sweeping, setSweeping] = useState(false);
+    const [justCleared, setJustCleared] = useState(false);
+    const sweepTimer = useRef<number | null>(null);
+    useEffect(
+        () => () => {
+            if (sweepTimer.current) {
+                window.clearTimeout(sweepTimer.current);
+            }
+        },
+        []
+    );
+    const clearWithSweep = () => {
+        if (isTV || !fxOn("clear")) {
+            handleClearAll();
+            return;
+        }
+        if (sweeping) {
+            return;
+        }
+        setSweeping(true);
+        sweepTimer.current = window.setTimeout(
+            () => {
+                setSweeping(false);
+                setJustCleared(true);
+                handleClearAll(true);
+            },
+            Math.min(notifications.length, 8) * 45 + 200
+        );
+    };
+
+    // "Cleared - Undo": the server puts back the stored rows and the bell's
+    // state; this puts back what this device kept (the window, dismissed and
+    // read lists) and reads the stored rows again.
+    const offerUndoClear = (
+        trashId: string,
+        before: {
+            lastChecked: Date;
+            clearedBefore: Date | null;
+            dismissed: Set<string>;
+            read: Set<string>;
+            seen: string | null;
+        }
+    ) => {
+        toast.success("Notifications cleared", {
+            actions: [
+                {
+                    label: "Undo",
+                    onClick: async () => {
+                        try {
+                            await api.restoreFromTrash(trashId);
+                            const save = (key: string, value: string | null) => {
+                                try {
+                                    if (value === null) {
+                                        localStorage.removeItem(key);
+                                    } else {
+                                        localStorage.setItem(key, value);
+                                    }
+                                } catch {
+                                    /* storage blocked */
+                                }
+                            };
+                            save(lastCheckedKey, before.lastChecked.toISOString());
+                            save(
+                                clearStorageKey,
+                                before.clearedBefore ? before.clearedBefore.toISOString() : null
+                            );
+                            save(SERVER_CLEAR_KEY, before.seen);
+                            setLastChecked(before.lastChecked);
+                            setClearedBefore(before.clearedBefore);
+                            persistDismissedIds(before.dismissed);
+                            persistReadIds(before.read);
+                            setJustCleared(false);
+                            try {
+                                setStoredNotifications(await api.getNotifications());
+                            } catch {
+                                /* the next poll brings them back */
+                            }
+                            toast.success("Notifications are back");
+                        } catch (e) {
+                            toast.error(
+                                e instanceof Error
+                                    ? e.message
+                                    : "Could not bring the notifications back"
+                            );
+                        }
+                    },
+                },
+            ],
+            duration: 8000,
+            line: "Back for 30 days from Tasks → Trash",
         });
     };
 
-    const handleClearAll = () => {
+    const handleClearAll = (stay?: boolean) => {
+        // What Undo puts back on this device (the server holds the rows).
+        const before = {
+            clearedBefore,
+            dismissed: new Set(dismissedIds),
+            lastChecked,
+            read: new Set(readIds),
+            seen: (() => {
+                try {
+                    return localStorage.getItem(SERVER_CLEAR_KEY);
+                } catch {
+                    return null;
+                }
+            })(),
+        };
         const now = new Date();
         setLastChecked(now);
         setClearedBefore(now);
         if (typeof window !== "undefined") {
-            localStorage.setItem("notifications-last-checked", now.toISOString());
+            localStorage.setItem(lastCheckedKey, now.toISOString());
             localStorage.setItem(clearStorageKey, now.toISOString());
         }
         // Nothing before `now` will ever be shown again anyway (see the
@@ -692,15 +948,29 @@ export function NotificationsDropdown({
         // indefinitely.
         persistDismissedIds(new Set());
         persistReadIds(new Set());
-        // Clear the remembered list too. The cutoff prevents an older
-        // in-flight response from putting dismissed rows back on screen.
+        // The lastChecked window hides the derived sources (episode/addon/etc.);
+        // stored bell notifications aren't windowed, so Clear empties them
+        // server-side (and locally) too. The account keeps the time of the
+        // Clear, so every other device clears with it; the answer carries the
+        // server's own time, which replaces this device's clock.
         setStoredNotifications([]);
-        api.dismissNotifications().catch(() => {
-            toast.error(
-                "Cleared on this browser, but could not save the change. Please try again."
-            );
-        });
-        setIsOpen(false);
+        api.clearBell()
+            .then((res) => {
+                applyBellState(res.state);
+                if (res.trashId) {
+                    offerUndoClear(res.trashId, before);
+                }
+            })
+            .catch(() => {
+                // Could not be held for Undo: Clear still goes through, without one.
+                api.updateBellState({ clearAll: true })
+                    .then(applyBellState)
+                    .catch(() => {});
+            });
+        // The v2 bell shows "All clear" and stays open; anything else closes.
+        if (stay !== true) {
+            setIsOpen(false);
+        }
     };
 
     const getNotificationIcon = (type: NotificationItem["type"]) => {
@@ -731,6 +1001,8 @@ export function NotificationsDropdown({
                 return <MegaphoneIcon className="h-4 w-4" />;
             case "device":
                 return <DevicePhoneMobileIcon className="h-4 w-4" />;
+            case "recap":
+                return <PhotoIcon className="h-4 w-4" />;
         }
     };
 
@@ -769,15 +1041,24 @@ export function NotificationsDropdown({
             }
             const withinDropdown = containerRef.current?.contains(target);
             const withinButton = buttonRef.current?.contains(target);
-            if (!(withinDropdown || withinButton)) {
+            // A row's lengths popup (Other length…, Bring back) sits outside the panel.
+            const withinPopup =
+                target instanceof Element && !!target.closest("[data-anchored-popup]");
+            if (!(withinDropdown || withinButton || withinPopup)) {
                 setIsOpen(false);
             }
         };
 
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                setIsOpen(false);
+            if (e.key !== "Escape") {
+                return;
             }
+            // A row's lengths (popup, or in place on a TV) close first; the bell stays.
+            const target = e.target instanceof Element ? e.target : null;
+            if (target?.closest("[data-anchored-popup], [data-membership-pick]")) {
+                return;
+            }
+            setIsOpen(false);
         };
 
         document.addEventListener("mousedown", onPointerDown, true);
@@ -790,207 +1071,140 @@ export function NotificationsDropdown({
         };
     }, [isOpen]);
 
-    return (
-        <div className="relative" ref={containerRef}>
-            <motion.button
-                aria-label="Notifications"
-                className={`relative p-2 transition-colors ${floating ? "rounded-full" : "hov-surface rounded-lg"}`}
-                onClick={() => setIsOpen(!isOpen)}
-                ref={buttonRef}
-                style={{
-                    color: "var(--color-text-muted)",
-                    ...(floating ? FLOATING_ICON_STYLE : {}),
-                }}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
+    // Effects → Bell nudge: the bell rocks once and the count pops in when a
+    // notification arrives while this page is open. The count the page opened
+    // with, and counts going down, do nothing. `nudge` alternates between two
+    // names for the same motion, so each arrival plays it again.
+    const [countSeen, setCountSeen] = useState<number | null>(null);
+    // Not in the first seconds: the bell's sources arrive one by one as the page
+    // opens, and each one raises the count.
+    const [settled, setSettled] = useState(false);
+    useEffect(() => {
+        const t = setTimeout(() => setSettled(true), 5000);
+        return () => clearTimeout(t);
+    }, []);
+    const [nudge, setNudge] = useState<"" | "a" | "b">("");
+    // The same moment plays the notification sound (Settings → Notifications).
+    const { sound } = useNotifySound();
+    const heard = useRef<number | null>(null);
+    const soundOn = sound.on;
+    useEffect(() => (soundOn ? armSound() : undefined), [soundOn]);
+    useEffect(() => {
+        const was = heard.current;
+        heard.current = unreadCount;
+        if (settled && was !== null && unreadCount > was && sound.on) {
+            playSound(sound.kind, sound.volume);
+        }
+    }, [unreadCount, settled, sound]);
+    if (countSeen !== unreadCount) {
+        setCountSeen(unreadCount);
+        if (settled && countSeen !== null && unreadCount > countSeen && !isOpen && fxOn("bell")) {
+            setNudge(nudge === "a" ? "b" : "a");
+        }
+    }
+    const toggle = () => {
+        if (!(isOpen || v2)) {
+            const box = containerRef.current?.getBoundingClientRect();
+            const vw = document.documentElement.clientWidth || window.innerWidth;
+            const width = Math.min(320, vw - 32);
+            setShift(box ? Math.max(0, Math.round(12 - (box.right - width))) : 0);
+        }
+        setIsOpen(!isOpen);
+    };
+    // One row of Classic's list (a fold's rows too, set in under it).
+    const classicRow = (notification: NotificationItem, rowIndex: number) => (
+        <div
+            className={sweeping ? "fx-sweep" : undefined}
+            key={notification.id}
+            style={sweeping ? { animationDelay: `${Math.min(rowIndex, 8) * 45}ms` } : undefined}
+        >
+            <SwipeToDismiss
+                className="rounded-[14px]"
+                enabled={swipeToDismiss && notification.type !== "request"}
+                onDismiss={() => dismissOne(notification.id)}
             >
-                <BellIcon className="h-5 w-5" />
-                {unreadCount > 0 && (
-                    // Count badge, not just a presence dot - "something's waiting" and
-                    // "eleven things are waiting" are different amounts of urgency.
-                    <span
-                        className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-bold text-[9px] leading-none"
-                        style={{ background: "var(--color-primary)", color: "#fff" }}
-                    >
-                        {unreadCount > 99 ? "99+" : unreadCount}
-                    </span>
-                )}
-            </motion.button>
-
-            <AnimatePresence>
-                {isOpen && (
-                    <>
-                        {/* Backdrop */}
-                        <button
-                            aria-label="Close popup"
-                            className="fixed inset-0 z-40 border-0 bg-transparent p-0"
-                            onClick={() => setIsOpen(false)}
-                            tabIndex={-1}
-                            type="button"
-                        />
-
-                        {/* Dropdown */}
-                        <motion.div
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            className="absolute top-full right-0 z-50 mt-2 w-80"
-                            exit={{ opacity: 0, scale: 0.95, y: -10 }}
-                            initial={{ opacity: 0, scale: 0.95, y: -10 }}
-                            style={{ maxWidth: "calc(100vw - 2rem)" }}
-                            transition={{ duration: 0.15 }}
-                        >
-                            {/* Small caret pointing up at the bell that opened this, so
-                  the panel reads unambiguously as "a popup from that
-                  button" rather than something else on the page having
-                  changed. It can't avoid overlapping nearby page content on
-                  some pages (e.g. Activity's centered Watch/Tasks/Invites/
-                  Proxy tab row sits right where this needs to drop, and a
-                  320px-wide panel has nowhere to go that dodges it) - same
-                  transient-overlay behavior most notification bells have
-                  (closes on outside click, nothing underneath is altered),
-                  but making the connection to its trigger obvious matters
-                  more here than it would if there were room to avoid the
-                  overlap entirely. Rendered before the panel div (not
-                  after) so the panel's own background naturally covers its
-                  bottom half, same trick as any CSS speech-bubble tail. */}
-                            <div
-                                className="absolute -top-1 right-4 h-3 w-3 rotate-45 border-default border-t border-l"
-                                style={{ background: "var(--color-surface)" }}
+                <motion.div
+                    animate={{ opacity: 1, x: 0 }}
+                    className={`rounded-[14px] p-4 transition-colors duration-500 hover:bg-surface-hover ${getNotificationUrl(notification) ? "cursor-pointer" : ""} ${notification.read ? "notif-read" : "notif-lit"}`}
+                    data-mh-item=""
+                    initial={{ opacity: 0, x: -10 }}
+                    onClick={() => handleNotificationClick(notification)}
+                    onKeyDown={
+                        isTV
+                            ? (e) => {
+                                  if (e.target !== e.currentTarget) {
+                                      return;
+                                  }
+                                  if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      handleNotificationClick(notification);
+                                      return;
+                                  }
+                                  // Down from a row with its own buttons (Add 30 days, Bring back) goes to them first.
+                                  if (e.key === "ArrowDown") {
+                                      const first = e.currentTarget.querySelector<HTMLElement>(
+                                          "[data-row-actions] button:not([disabled])"
+                                      );
+                                      if (first) {
+                                          e.preventDefault();
+                                          first.focus({ preventScroll: true });
+                                          first.scrollIntoView({ block: "nearest" });
+                                      }
+                                  }
+                              }
+                            : undefined
+                    }
+                    // A TV remote stops on each row; OK opens it. The
+                    // press stops here: the panel closes before it is
+                    // over, and the page's remote would take it next.
+                    tabIndex={isTV ? 0 : undefined}
+                    // Lit/read look is a class pair (see globals.css) so it
+                    // fades via transition-colors and survives recolouring extensions.
+                >
+                    <div className="flex flex-col gap-3">
+                        <div className="flex items-start gap-3">
+                            <span
+                                aria-hidden="true"
+                                className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-500 ${notification.read ? "notif-dot-read" : "notif-dot-lit"}`}
                             />
-                            {/* Plain div, not <Card> - Card's Nebula mode auto-applies a
-                  55%-opacity translucent background meant for content
-                  sitting on the page's own background. That reads fine
-                  embedded in page content, but this panel is a floating
-                  overlay that can sit on top of anything (poster grids,
-                  colorful content) - 55% opacity there was hard to read,
-                  worst on mobile where it's now fixed over live page
-                  content. Solid, high-opacity background regardless of
-                  layout mode - a floating overlay always needs strong
-                  contrast, that's not a Nebula-vs-Current distinction. */}
-                            <div
-                                className="flex max-h-[500px] flex-col overflow-hidden rounded-2xl border border-default shadow-xl"
-                                style={{
-                                    backdropFilter: "blur(8px)",
-                                    background: "var(--color-surface)",
-                                    WebkitBackdropFilter: "blur(8px)",
-                                }}
-                            >
-                                {/* Header */}
-                                <div className="flex items-center justify-between border-default border-b p-4">
-                                    <h3 className="font-semibold text-default text-sm">
-                                        Notifications
-                                    </h3>
-                                    {notifications.length > 0 && (
-                                        <div className="flex items-center gap-2">
-                                            <Button
-                                                className="text-xs"
-                                                onClick={handleMarkAllRead}
-                                                size="sm"
-                                                variant="ghost"
-                                            >
-                                                Mark all read
-                                            </Button>
-                                            <Button
-                                                className="text-xs"
-                                                onClick={handleClearAll}
-                                                size="sm"
-                                                variant="ghost"
-                                            >
-                                                Clear
-                                            </Button>
-                                        </div>
-                                    )}
+                            {notification.poster ? (
+                                <div className="h-14 w-10 shrink-0 overflow-hidden rounded-lg border border-default bg-surface">
+                                    <img
+                                        alt={notification.message}
+                                        className="h-full w-full object-cover"
+                                        onError={(e) => {
+                                            // If image fails, just hide it (we'll fall back to icon)
+                                            (
+                                                e.currentTarget.parentElement as HTMLElement | null
+                                            )?.remove();
+                                        }}
+                                        src={notification.poster}
+                                    />
                                 </div>
-
-                                {/* Notifications list */}
-                                <div className="max-h-[400px] overflow-y-auto">
-                                    {notifications.length === 0 ? (
-                                        <div className="p-8 text-center">
-                                            <BellIcon className="mx-auto mb-2 h-8 w-8 text-subtle" />
-                                            <p className="text-muted text-sm">
-                                                No new notifications
-                                            </p>
-                                        </div>
-                                    ) : (
-                                        <div className="divide-y divide-default">
-                                            {notifications.map((notification) => (
-                                                <SwipeToDismiss
-                                                    enabled={
-                                                        swipeToDismiss &&
-                                                        notification.type !== "request"
-                                                    }
-                                                    key={notification.id}
-                                                    onDismiss={() => dismissOne(notification.id)}
-                                                >
-                                                    <motion.div
-                                                        animate={{ opacity: 1, x: 0 }}
-                                                        className={`p-4 transition-colors duration-500 hover:bg-surface-hover ${getNotificationUrl(notification) ? "cursor-pointer" : ""} ${notification.read ? "notif-read" : "notif-lit"}`}
-                                                        initial={{ opacity: 0, x: -10 }}
-                                                        onClick={() =>
-                                                            handleNotificationClick(notification)
-                                                        }
-                                                        // Lit/read look is a class pair (see globals.css) so it
-                                                        // fades via transition-colors and survives recolouring extensions.
-                                                    >
-                                                        <div className="flex flex-col gap-3">
-                                                            <div className="flex items-start gap-3">
-                                                                <span
-                                                                    aria-hidden="true"
-                                                                    className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-500 ${notification.read ? "notif-dot-read" : "notif-dot-lit"}`}
-                                                                />
-                                                                {notification.poster ? (
-                                                                    <div className="h-14 w-10 shrink-0 overflow-hidden rounded-lg border border-default bg-surface">
-                                                                        {/* biome-ignore lint/a11y/noNoninteractiveElementInteractions: Image load failures choose fallback artwork; this is not a user action. */}
-                                                                        <img
-                                                                            alt={
-                                                                                notification.message
-                                                                            }
-                                                                            className="h-full w-full object-cover"
-                                                                            height={56}
-                                                                            onError={(e) => {
-                                                                                // If image fails, just hide it (we'll fall back to icon)
-                                                                                (
-                                                                                    e.currentTarget
-                                                                                        .parentElement as HTMLElement | null
-                                                                                )?.remove();
-                                                                            }}
-                                                                            src={
-                                                                                notification.poster
-                                                                            }
-                                                                            width={40}
-                                                                        />
-                                                                    </div>
-                                                                ) : notification.type ===
-                                                                      "request" &&
-                                                                  notification.data ? (
-                                                                    <Avatar
-                                                                        email={
-                                                                            notification.data.email
-                                                                        }
-                                                                        name={
-                                                                            notification.data
-                                                                                .username ||
-                                                                            notification.data
-                                                                                .email ||
-                                                                            "User"
-                                                                        }
-                                                                        size="sm"
-                                                                    />
-                                                                ) : (
-                                                                    <div
-                                                                        className={`flex-shrink-0 rounded-lg p-1.5 ${
-                                                                            notification.type ===
-                                                                            "request"
-                                                                                ? "bg-primary/10 text-primary"
-                                                                                : "bg-primary-muted text-primary"
-                                                                        }`}
-                                                                    >
-                                                                        {getNotificationIcon(
-                                                                            notification.type
-                                                                        )}
-                                                                    </div>
-                                                                )}
-                                                                <div className="min-w-0 flex-1">
-                                                                    {/* line-clamp, not truncate. This panel is
+                            ) : notification.type === "request" && notification.data ? (
+                                <Avatar
+                                    email={notification.data.email}
+                                    name={
+                                        notification.data.username ||
+                                        notification.data.email ||
+                                        "User"
+                                    }
+                                    size="sm"
+                                />
+                            ) : (
+                                <div
+                                    className={`flex-shrink-0 rounded-lg p-1.5 ${
+                                        notification.type === "request"
+                                            ? "bg-primary/10 text-primary"
+                                            : "bg-primary-muted text-primary"
+                                    }`}
+                                >
+                                    {getNotificationIcon(notification.type)}
+                                </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                                {/* line-clamp, not truncate. This panel is
                                     w-80, and after the unread dot, the icon
                                     and the dismiss button, a single-line
                                     ellipsis cut most titles mid-word - an
@@ -1007,84 +1221,393 @@ export function NotificationsDropdown({
                                     which loses the one word that matters.
                                     Short titles are unaffected; the clamp
                                     only caps, it doesn't reserve height. */}
-                                                                    <p className="line-clamp-3 break-words font-medium text-default text-sm">
-                                                                        {notification.title}
-                                                                    </p>
-                                                                    <p className="mt-0.5 line-clamp-2 break-words text-muted text-xs">
-                                                                        {notification.message}
-                                                                    </p>
-                                                                    <p className="mt-1 text-subtle text-xs">
-                                                                        {formatNotificationTime(
-                                                                            notification.timestamp
-                                                                        )}
-                                                                    </p>
-                                                                </div>
-                                                                {/* Pending requests already clear themselves
+                                <p className="line-clamp-3 break-words font-medium text-default text-sm">
+                                    {notification.title}
+                                </p>
+                                <p className="mt-0.5 line-clamp-2 break-words text-muted text-xs">
+                                    {notification.message}
+                                </p>
+                                {notification.data?.membership && (
+                                    <MembershipBellActions
+                                        data={notification.data.membership}
+                                        inline={isTV}
+                                        rowId={notification.id}
+                                        v2={false}
+                                    />
+                                )}
+                                <p className="mt-1 text-subtle text-xs">
+                                    {formatNotificationTime(notification.timestamp)}
+                                </p>
+                            </div>
+                            {/* Pending requests already clear themselves
                                   from the list via Accept/Reject below - an
                                   extra dismiss button there would let one
                                   get hidden without ever being acted on.
                                   On a phone the row is swiped away instead. */}
-                                                                {notification.type !== "request" &&
-                                                                    !swipeToDismiss && (
-                                                                        <button
-                                                                            aria-label="Dismiss notification"
-                                                                            className="shrink-0 rounded-md p-1 text-subtle transition-colors hover:bg-surface hover:text-default"
-                                                                            onClick={(e) =>
-                                                                                handleDismiss(
-                                                                                    e,
-                                                                                    notification.id
-                                                                                )
-                                                                            }
-                                                                            title="Dismiss"
-                                                                            type="button"
-                                                                        >
-                                                                            <XMarkIcon className="h-4 w-4" />
-                                                                        </button>
-                                                                    )}
-                                                            </div>
+                            {notification.type !== "request" && !swipeToDismiss && (
+                                <button
+                                    aria-label="Dismiss notification"
+                                    className="shrink-0 rounded-md p-1 text-subtle transition-colors hover:bg-surface hover:text-default"
+                                    onClick={(e) => handleDismiss(e, notification.id)}
+                                    title="Dismiss"
+                                    type="button"
+                                >
+                                    <XMarkIcon className="h-4 w-4" />
+                                </button>
+                            )}
+                        </div>
 
-                                                            {/* Actions for requests */}
-                                                            {notification.type === "request" &&
-                                                                notification.data && (
-                                                                    <div className="flex items-center gap-2 pl-10">
-                                                                        <Button
-                                                                            className="h-7 px-3 text-xs"
-                                                                            onClick={(e) =>
-                                                                                handleAcceptRequest(
-                                                                                    e,
-                                                                                    notification
-                                                                                        .data.id
-                                                                                )
-                                                                            }
-                                                                            size="sm"
-                                                                            variant="primary"
-                                                                        >
-                                                                            Accept
-                                                                        </Button>
-                                                                        <Button
-                                                                            className="h-7 px-3 text-xs"
-                                                                            onClick={(e) =>
-                                                                                handleRejectRequest(
-                                                                                    e,
-                                                                                    notification
-                                                                                        .data.id
-                                                                                )
-                                                                            }
-                                                                            size="sm"
-                                                                            variant="secondary"
-                                                                        >
-                                                                            Reject
-                                                                        </Button>
-                                                                    </div>
-                                                                )}
-                                                        </div>
-                                                    </motion.div>
-                                                </SwipeToDismiss>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
+                        {/* Actions for requests */}
+                        {notification.type === "request" && notification.data && (
+                            <div className="flex items-center gap-2 pl-10">
+                                <Button
+                                    className="h-7 px-3 text-xs"
+                                    onClick={(e) => handleAcceptRequest(e, notification.data.id)}
+                                    size="sm"
+                                    variant="primary"
+                                >
+                                    Accept
+                                </Button>
+                                <Button
+                                    className="h-7 px-3 text-xs"
+                                    onClick={(e) => handleRejectRequest(e, notification.data.id)}
+                                    size="sm"
+                                    variant="secondary"
+                                >
+                                    Reject
+                                </Button>
                             </div>
+                        )}
+                    </div>
+                </motion.div>
+            </SwipeToDismiss>
+        </div>
+    );
+
+    // Settings → Notifications → One notification for several episodes: a person's rows for one show
+    // as one row; pressing it shows each one under it.
+    const classicFold = (fold: BellFoldEntry, rowIndex: number) => {
+        const open = openFolds.has(fold.id);
+        const ids = fold.items.map((n) => n.id);
+        return (
+            <div
+                className={sweeping ? "fx-sweep" : undefined}
+                key={fold.id}
+                style={sweeping ? { animationDelay: `${Math.min(rowIndex, 8) * 45}ms` } : undefined}
+            >
+                <SwipeToDismiss
+                    className="rounded-[14px]"
+                    enabled={swipeToDismiss}
+                    onDismiss={() => dismissMany(ids)}
+                >
+                    <div
+                        aria-expanded={open}
+                        className={`cursor-pointer rounded-[14px] p-4 transition-colors duration-500 hover:bg-surface-hover ${fold.read ? "notif-read" : "notif-lit"}${open ? "bell-fold-open" : ""}`}
+                        data-mh-item=""
+                        onClick={() => toggleFold(fold.id)}
+                        onKeyDown={(e) => {
+                            if (
+                                (e.key === "Enter" || e.key === " ") &&
+                                e.target === e.currentTarget
+                            ) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                toggleFold(fold.id);
+                            }
+                        }}
+                        role="button"
+                        tabIndex={0}
+                    >
+                        <div className="flex items-start gap-3">
+                            <span
+                                aria-hidden="true"
+                                className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-500 ${fold.read ? "notif-dot-read" : "notif-dot-lit"}`}
+                            />
+                            {fold.poster ? (
+                                <div className="h-14 w-10 shrink-0 overflow-hidden rounded-lg border border-default bg-surface">
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                        alt=""
+                                        className="h-full w-full object-cover"
+                                        onError={(e) => {
+                                            (
+                                                e.currentTarget.parentElement as HTMLElement | null
+                                            )?.remove();
+                                        }}
+                                        src={fold.poster}
+                                    />
+                                </div>
+                            ) : (
+                                <div className="flex-shrink-0 rounded-lg bg-primary-muted p-1.5 text-primary">
+                                    {getNotificationIcon("activity")}
+                                </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                                <p className="line-clamp-3 break-words font-medium text-default text-sm">
+                                    {fold.title}
+                                </p>
+                                <p className="mt-0.5 break-words text-muted text-xs">
+                                    {fold.message}
+                                    <span
+                                        aria-label={`${fold.items.length} notifications`}
+                                        className="bell-count"
+                                    >
+                                        {fold.items.length}
+                                    </span>
+                                    <ChevronDownIcon
+                                        aria-hidden="true"
+                                        className="bell-chev h-3.5 w-3.5"
+                                    />
+                                </p>
+                                <p className="mt-1 text-subtle text-xs">
+                                    {formatNotificationTime(fold.timestamp)}
+                                </p>
+                            </div>
+                            {!swipeToDismiss && (
+                                <button
+                                    aria-label={`Dismiss these ${fold.items.length} notifications`}
+                                    className="shrink-0 rounded-md p-1 text-subtle transition-colors hover:bg-surface hover:text-default"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        dismissMany(ids);
+                                    }}
+                                    title="Dismiss all of them"
+                                    type="button"
+                                >
+                                    <XMarkIcon className="h-4 w-4" />
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                </SwipeToDismiss>
+                <Glide open={open}>
+                    <div className="bell-sub flex flex-col gap-1.5 pt-1.5">
+                        {fold.items.map((n, i) => classicRow(n, i))}
+                    </div>
+                </Glide>
+            </div>
+        );
+    };
+
+    const bell = (
+        <motion.button
+            aria-label="Notifications"
+            className={`relative p-2 transition-colors ${floating ? "rounded-full" : "hov-surface rounded-lg"}${nudge ? `fx-bell-${nudge}` : ""}`}
+            onClick={toggle}
+            ref={buttonRef}
+            style={{ color: "var(--color-text-muted)", ...(floating ? FLOATING_ICON_STYLE : {}) }}
+            tabIndex={isTV ? -1 : undefined}
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+        >
+            <BellIcon className="h-5 w-5" />
+            {unreadCount > 0 && (
+                // Count badge, not just a presence dot - "something's waiting" and
+                // "eleven things are waiting" are different amounts of urgency.
+                <span
+                    className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-bold text-[9px] leading-none"
+                    style={{ background: "var(--color-primary-solid)", color: "#fff" }}
+                >
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                </span>
+            )}
+        </motion.button>
+    );
+
+    return (
+        // On a TV the bell sits in an inline-flex remote stop; a block box around
+        // that grows to the line's height and put the bell ~4px above Search.
+        <div className={isTV ? "relative flex" : "relative"} ref={containerRef}>
+            {isTV ? (
+                <TVFocusable className="inline-flex rounded-lg" onEnterPress={toggle}>
+                    {bell}
+                </TVFocusable>
+            ) : (
+                bell
+            )}
+
+            <AnimatePresence>
+                {isOpen && (
+                    <>
+                        {/* Backdrop */}
+                        <div
+                            className={
+                                v2
+                                    ? "fixed inset-0 z-[55] max-sm:bg-black/50"
+                                    : "fixed inset-0 z-40"
+                            }
+                            onClick={() => setIsOpen(false)}
+                        />
+
+                        {/* Dropdown */}
+                        <motion.div
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            className={
+                                v2
+                                    ? "fixed inset-x-0 bottom-0 z-[60] sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:bottom-auto sm:mt-2 sm:w-[440px]"
+                                    : "absolute top-full right-0 z-50 mt-2 w-80"
+                            }
+                            exit={{ opacity: 0, scale: 0.95, y: -10 }}
+                            initial={{ opacity: 0, scale: 0.95, y: -10 }}
+                            ref={tvPanelRef}
+                            style={
+                                v2
+                                    ? { maxWidth: "100vw" }
+                                    : {
+                                          maxWidth: "calc(100vw - 2rem)",
+                                          ...(shift ? { right: -shift } : {}),
+                                      }
+                            }
+                            transition={{ duration: 0.15 }}
+                        >
+                            {/* Small caret pointing up at the bell that opened this, so
+                  the panel reads unambiguously as "a popup from that
+                  button" rather than something else on the page having
+                  changed. It can't avoid overlapping nearby page content on
+                  some pages (e.g. Activity's centered Watch/Tasks/Invites/
+                  Proxy tab row sits right where this needs to drop, and a
+                  320px-wide panel has nowhere to go that dodges it) - same
+                  transient-overlay behavior most notification bells have
+                  (closes on outside click, nothing underneath is altered),
+                  but making the connection to its trigger obvious matters
+                  more here than it would if there were room to avoid the
+                  overlap entirely. Rendered before the panel div (not
+                  after) so the panel's own background naturally covers its
+                  bottom half, same trick as any CSS speech-bubble tail. */}
+                            {!v2 && (
+                                <div
+                                    className="popup-caret absolute -top-1 right-4 h-3 w-3 rotate-45 border-t border-l"
+                                    style={{
+                                        background: "var(--color-surface)",
+                                        ...(shift ? { right: 16 + shift } : {}),
+                                    }}
+                                />
+                            )}
+                            {/* Plain div, not <Card> - Card's Nebula mode auto-applies a
+                  55%-opacity translucent background meant for content
+                  sitting on the page's own background. That reads fine
+                  embedded in page content, but this panel is a floating
+                  overlay that can sit on top of anything (poster grids,
+                  colorful content) - 55% opacity there was hard to read,
+                  worst on mobile where it's now fixed over live page
+                  content. Solid, high-opacity background regardless of
+                  layout mode - a floating overlay always needs strong
+                  contrast, that's not a Nebula-vs-Current distinction. */}
+                            {v2 ? (
+                                <NotificationsPanelV2
+                                    canOpen={(n) => !!getNotificationUrl(n as NotificationItem)}
+                                    entries={bellEntries}
+                                    icon={(t) => getNotificationIcon(t as NotificationItem["type"])}
+                                    items={notifications}
+                                    onAccept={handleAcceptRequest}
+                                    onActivity={() => {
+                                        setIsOpen(false);
+                                        router.push("/activity");
+                                    }}
+                                    onClear={handleClearAll}
+                                    onDismiss={dismissOne}
+                                    onDismissMany={dismissMany}
+                                    onMarkAll={handleMarkAllRead}
+                                    onOpen={(n) => handleNotificationClick(n as NotificationItem)}
+                                    onReject={handleRejectRequest}
+                                    onSettings={() => {
+                                        setIsOpen(false);
+                                        router.push("/settings?highlight=Activity%20notifications");
+                                        window.dispatchEvent(
+                                            new CustomEvent("slicksync:settings-highlight", {
+                                                detail: "Activity notifications",
+                                            })
+                                        );
+                                    }}
+                                    onToggleFold={toggleFold}
+                                    openFolds={openFolds}
+                                    swipe={swipeToDismiss}
+                                    tv={isTV}
+                                    when={formatNotificationTime}
+                                />
+                            ) : (
+                                <div className="popup-panel flex max-h-[500px] flex-col overflow-hidden rounded-2xl">
+                                    {/* Header */}
+                                    <div className="flex items-center justify-between border-default border-b p-4">
+                                        <h3 className="font-semibold text-default text-sm">
+                                            Notifications
+                                        </h3>
+                                        {notifications.length > 0 && (
+                                            <div className="flex items-center gap-2">
+                                                <Button
+                                                    className="text-xs"
+                                                    onClick={handleMarkAllRead}
+                                                    size="sm"
+                                                    variant="ghost"
+                                                >
+                                                    Mark all read
+                                                </Button>
+                                                <TwoStepButton
+                                                    armedLabel="Clear?"
+                                                    className="rounded-lg px-3 py-1.5 font-medium text-muted text-xs transition-colors hover:bg-surface-hover hover:text-default"
+                                                    label="Clear"
+                                                    onConfirm={clearWithSweep}
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Notifications list */}
+                                    <div className="max-h-[400px] overflow-y-auto">
+                                        {notifications.length === 0 && justCleared ? (
+                                            <div
+                                                className="fx-allclear p-8 text-center"
+                                                role="status"
+                                            >
+                                                <div
+                                                    className="fx-tick mx-auto mb-2.5 grid place-items-center rounded-full"
+                                                    style={{
+                                                        background:
+                                                            "color-mix(in srgb, var(--color-success, #22c55e) 18%, transparent)",
+                                                        height: 46,
+                                                        width: 46,
+                                                    }}
+                                                >
+                                                    <svg
+                                                        aria-hidden
+                                                        fill="none"
+                                                        height="22"
+                                                        stroke="var(--color-success, #22c55e)"
+                                                        strokeLinecap="round"
+                                                        strokeLinejoin="round"
+                                                        strokeWidth="2.6"
+                                                        viewBox="0 0 24 24"
+                                                        width="22"
+                                                    >
+                                                        <path d="M5 12.5l4.5 4.5L19 7.5" />
+                                                    </svg>
+                                                </div>
+                                                <p className="font-semibold text-default text-sm">
+                                                    All clear
+                                                </p>
+                                            </div>
+                                        ) : notifications.length === 0 ? (
+                                            <EmptyState
+                                                art="bell"
+                                                line="New episodes, sync results and alerts land here."
+                                                tight
+                                                title="No new notifications"
+                                            />
+                                        ) : (
+                                            // Rows set in from the panel's edge and rounded, like
+                                            // the options in other menus; the one you are on lights
+                                            // with the menu highlight (data-mh-item).
+                                            <div className="flex flex-col gap-1.5 p-1.5">
+                                                {bellEntries.map((entry, rowIndex) =>
+                                                    entry.kind === "one"
+                                                        ? classicRow(entry.item, rowIndex)
+                                                        : classicFold(entry, rowIndex)
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
                         </motion.div>
                     </>
                 )}

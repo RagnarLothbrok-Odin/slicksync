@@ -22,12 +22,14 @@ import {
 import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import Head from "next/head";
 import Link from "next/link";
-import { Fragment, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Header } from "@/components/layout/Header";
 import {
+    NEBULA_GLASS_CLASS,
     NebulaCompactStatCard,
     NebulaGlassStripe,
     NebulaPageHeading,
+    nebulaGlassStyle,
 } from "@/components/layout/NebulaTopbar";
 import { StaggerContainer, StaggerItem } from "@/components/layout/PageContainer";
 import { useVaultDrag } from "@/components/providers/VaultDragContext";
@@ -42,20 +44,40 @@ import {
     ConfirmModal,
     ContextMenu,
     PageToolbar,
-    SelectAllCheckbox,
     SelectionCheckbox,
     SyncBadge,
     ToggleSwitch,
     useContextMenu,
 } from "@/components/ui";
+import { ArmedFloat, findLinkTo, findMenuButton } from "@/components/ui/ArmedButton";
+import { ArrangeBar, ArrangeButton, HiddenTray } from "@/components/ui/Arrange";
+import { DraftBar } from "@/components/ui/DraftBar";
 import { useSortableDragState } from "@/components/ui/DragSortable";
+import { FieldNeed, useFieldNeed } from "@/components/ui/FieldNeed";
+import { EmptyState, LoadError } from "@/components/ui/LoadState";
+import { CardsSkeleton } from "@/components/ui/Skeleton";
+import { type SyncAllPerson, SyncAllPreview } from "@/components/ui/SyncAllPreview";
 import { toast } from "@/components/ui/Toast";
-import { api, type Group, type User } from "@/lib/api";
+import { showUndoable } from "@/components/ui/undoToast";
+import { WorkLine } from "@/components/ui/WorkLine";
+import { LimitsButton } from "@/components/user/LimitsButton";
+import { GroupsV2, type V2GroupCard } from "@/components/v2/GroupsV2";
+import { api, type Group, type LimitsSummary, type User } from "@/lib/api";
+import { useHelperOn, usePageArrangement, usePageDesign, useSyncAllPreview } from "@/lib/arrange";
+import { dropDraft, readDraft, useDraftSaver } from "@/lib/drafts";
+import { helperOn } from "@/lib/effects";
 import { readErrorMessage } from "@/lib/errors";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 import { useIsTV } from "@/lib/hooks/useIsTV";
+import { useKeyboardLift } from "@/lib/hooks/useKeyboardLift";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
+import { useArriveOnce } from "@/lib/hooks/useListTouches";
 import { useLongPress } from "@/lib/hooks/useLongPress";
+import { usePickToggle } from "@/lib/hooks/usePickToggle";
 import { useLayoutMode } from "@/lib/layout-mode";
+import { useListRefresh } from "@/lib/listRefresh";
+import { hasAddonList } from "@/lib/providers";
+import { useSyncTitle } from "@/lib/tabTitle";
 import { useDefaultViewMode } from "@/lib/viewMode";
 
 // Group display type
@@ -104,6 +126,13 @@ export default function GroupsPage() {
     });
     useLastKnown<User[]>("/users", (cached) => setUsers(cached));
     const [error, setError] = useState<Error | null>(null);
+    // Which groups set a limit, for each group's Limits pill: asked once for the
+    // whole list, not once per group.
+    const [limits, setLimits] = useState<Record<string, LimitsSummary>>({});
+
+    // Cards arrive in order the first time the list shows.
+    const listBoxRef = useRef<HTMLDivElement>(null);
+    useArriveOnce(listBoxRef, !(isLoading || error));
 
     // Multi-select state - NO isSelectMode, just selectedIds
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -131,7 +160,6 @@ export default function GroupsPage() {
                 setUsers(usersData);
             } catch (err) {
                 setError(err as Error);
-                toast.error("Failed to load groups");
             } finally {
                 setIsLoading(false);
             }
@@ -139,6 +167,19 @@ export default function GroupsPage() {
 
         fetchData();
     }, []);
+
+    // Pages and cards → Lists refresh when you come back: the groups and people again, quietly.
+    useListRefresh(
+        async () => {
+            const [groupsData, usersData] = await Promise.all([api.getGroups(), api.getUsers()]);
+            setGroups(groupsData);
+            setUsers(usersData);
+            api.getGroupLimitsOverview()
+                .then(setLimits)
+                .catch(() => {});
+        },
+        { busy: isLoading || selectedIds.size > 0 || isSyncing || isDeleting }
+    );
 
     // Transform groups for display
     const groupsDisplay = useMemo<GroupDisplay[]>(() => {
@@ -203,6 +244,15 @@ export default function GroupsPage() {
             group.description?.toLowerCase().includes(searchQuery.toLowerCase())
     );
 
+    // v2: a card per group with its people and addons; Arrange moves and hides
+    // groups on this page (lib/arrange.tsx).
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
+    const groupArrange = usePageArrangement(
+        "groups",
+        useMemo(() => filteredGroups.map((g) => g.id), [filteredGroups])
+    );
+
     // Register this page's drag-end logic with the layout-level DndContext,
     // same shared mechanism Addons/Users/Vault already use.
     const { registerDragEndHandler } = useVaultDrag();
@@ -231,25 +281,86 @@ export default function GroupsPage() {
             api.reorderGroups(reorderedIds).catch((err: unknown) => {
                 toast.error(readErrorMessage(err, "Failed to save new order"));
             });
+            // v2 draws groups in the page's arranged order once one is saved, so a
+            // drop keeps that in step with the server's order.
+            if (v2 && !groupArrange.isDefault) {
+                groupArrange.moveTo(String(active.id), String(over.id));
+            }
         };
         return registerDragEndHandler(handleDragEnd);
-    }, [filteredGroups, registerDragEndHandler]);
+    }, [filteredGroups, registerDragEndHandler, v2, groupArrange]);
 
     // Nebula's stat row - real totals from the same groupsDisplay data already rendered.
     const totalMembers = groupsDisplay.reduce((sum, g) => sum + (g.userCount || 0), 0);
+
+    const [groupAddonNames, setGroupAddonNames] = useState<Record<string, string[]>>({});
+    const [syncingGroupIds, setSyncingGroupIds] = useState<Set<string>>(new Set());
+    const groupIdsKey = groups.map((g) => g.id).join(",");
+    useEffect(() => {
+        if (groupIdsKey) {
+            api.getGroupLimitsOverview()
+                .then(setLimits)
+                .catch(() => {});
+        }
+    }, [groupIdsKey]);
+    useEffect(() => {
+        if (!(v2 && groupIdsKey)) {
+            return;
+        }
+        let cancelled = false;
+        Promise.all(
+            groupIdsKey.split(",").map((id) =>
+                api
+                    .getGroupAddons(id)
+                    .then((list) => [id, list.map((a) => a.name)] as const)
+                    .catch(() => [id, null] as const)
+            )
+        ).then((pairs) => {
+            if (cancelled) {
+                return;
+            }
+            const next: Record<string, string[]> = {};
+            for (const [id, names] of pairs) {
+                if (names) {
+                    next[id] = names;
+                }
+            }
+            setGroupAddonNames(next);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [v2, groupIdsKey]);
+    const v2Groups = useMemo<V2GroupCard[]>(() => {
+        const userById = new Map(users.map((u) => [u.id, u]));
+        const rawById = new Map(groups.map((g) => [g.id, g]));
+        return filteredGroups.map((g) => ({
+            addonCount: g.addonCount,
+            addonNames: groupAddonNames[g.id],
+            avatarUrl: g.avatarUrl,
+            colorIndex: g.colorIndex,
+            id: g.id,
+            isActive: g.isActive !== false,
+            lastSyncedAt: rawById.get(g.id)?.lastSyncedAt ?? null,
+            name: g.name,
+            people: g.users.map((p) => {
+                const u = userById.get(p.id);
+                return {
+                    avatarUrl: (u as { avatarUrl?: string | null } | undefined)?.avatarUrl,
+                    colorIndex: u?.colorIndex,
+                    email: u?.email,
+                    id: p.id,
+                    name: u?.username || p.name,
+                    useGravatar: u?.useGravatar,
+                };
+            }),
+        }));
+    }, [filteredGroups, users, groups, groupAddonNames]);
+    const v2Subtitle = `${groups.length} group${groups.length === 1 ? "" : "s"} · ${totalMembers} ${totalMembers === 1 ? "person" : "people"}`;
     const totalGroupAddons = groupsDisplay.reduce((sum, g) => sum + (g.addonCount || 0), 0);
 
-    const toggleSelect = useCallback((id: string) => {
-        setSelectedIds((prev) => {
-            const next = new Set(prev);
-            if (next.has(id)) {
-                next.delete(id);
-            } else {
-                next.add(id);
-            }
-            return next;
-        });
-    }, []);
+    // One card, or with Shift a run of them (Pages and cards → Shift-click picks a range).
+    const toggleSelect = usePickToggle(setSelectedIds);
 
     const selectAll = useCallback(() => {
         setSelectedIds(new Set(filteredGroups.map((g) => g.id)));
@@ -316,15 +427,18 @@ export default function GroupsPage() {
         setSelectedIds(new Set());
     }, [selectedIds]);
 
-    // Delete single group (from quick action menu)
-    const handleDeleteSingle = useCallback(async () => {
-        if (!deleteTarget) {
-            return;
-        }
+    // Delete one group, with an Undo that restores it (and its people and
+    // addons) from the Trash.
+    const deleteGroupNow = useCallback(async (id: string, name: string) => {
         setIsDeleting(true);
         try {
-            await api.deleteGroup(deleteTarget.id);
-            toast.success(`${deleteTarget.name} deleted successfully`);
+            const res = (await api.deleteGroup(id)) as { trashId?: string | null } | undefined;
+            const refresh = () => {
+                api.getGroups()
+                    .then(setGroups)
+                    .catch(() => {});
+            };
+            showUndoable(`${name} deleted`, res?.trashId, `${name} is back`, refresh);
             // Refresh groups
             try {
                 const groupsData = await api.getGroups();
@@ -333,28 +447,75 @@ export default function GroupsPage() {
                 console.error("Failed to refresh groups:", err);
             }
         } catch (err) {
-            toast.error(`Failed to delete ${deleteTarget.name}`);
+            toast.error(`Failed to delete ${name}`);
             console.error("Failed to delete group:", err);
         } finally {
             setIsDeleting(false);
-            setDeleteTarget(null);
         }
-    }, [deleteTarget]);
+    }, []);
+
+    // The window (TV, or when there is nothing to point at).
+    const handleDeleteSingle = useCallback(async () => {
+        if (!deleteTarget) {
+            return;
+        }
+        const target = deleteTarget;
+        await deleteGroupNow(target.id, target.name);
+        setDeleteTarget(null);
+    }, [deleteTarget, deleteGroupNow]);
+
+    // Two steps: the first press turns a red "Delete?" on at the group's ⋯ (or
+    // its name), the second deletes. The TV keeps the window.
+    const [armed, setArmed] = useState<{ id: string; name: string; anchor: HTMLElement } | null>(
+        null
+    );
+    const askDelete = useCallback(
+        (g: { id: string; name: string }, anchor: HTMLElement | null) => {
+            if (isTV || !anchor) {
+                const d = groupsDisplay.find((x) => x.id === g.id);
+                if (d) {
+                    setDeleteTarget(d);
+                }
+                return;
+            }
+            setArmed({ anchor, id: g.id, name: g.name });
+        },
+        [isTV, groupsDisplay]
+    );
 
     const hasSelection = selectedIds.size > 0;
 
-    const handleSyncAllGroups = async () => {
+    // Sync All counts as it goes.
+    const [syncAllAt, setSyncAllAt] = useState<{
+        done: number;
+        total: number;
+        worked: number;
+    } | null>(null);
+    // Helpers → Sync progress in the tab name.
+    useSyncTitle(syncAllAt);
+    const syncAllPreview = useSyncAllPreview();
+    const syncAllRef = useRef<HTMLButtonElement>(null);
+    const [syncAllPreviewOpen, setSyncAllPreviewOpen] = useState(false);
+    const runSyncAllGroups = async (groupIds: string[]) => {
         setIsSyncing(true);
         try {
-            const groupIds = groups.map((g) => g.id);
             let success = 0;
+            let done = 0;
             for (const id of groupIds) {
+                setSyncAllAt({ done, total: groupIds.length, worked: success });
+                // Whose turn it is: that card shows the working line.
+                setSyncingGroupIds(new Set([id]));
                 try {
                     await api.syncGroup(id);
                     success++;
                 } catch (err) {
                     console.error("Failed to sync group:", err);
                 }
+                done++;
+            }
+            // The final count, so the tab can say how it went.
+            if (groupIds.length) {
+                setSyncAllAt({ done, total: groupIds.length, worked: success });
             }
             if (success > 0) {
                 toast.success(`Synced ${success} group${success === 1 ? "" : "s"} successfully`);
@@ -365,24 +526,81 @@ export default function GroupsPage() {
             toast.error(readErrorMessage(err, "Failed to sync all groups"));
         } finally {
             setIsSyncing(false);
+            setSyncAllAt(null);
+            setSyncingGroupIds(new Set());
         }
+    };
+
+    // The people a Sync All of groups would touch: everyone in a group that is switched on.
+    const syncAllPeople = (): SyncAllPerson[] => {
+        const byId = new Map(users.map((u) => [u.id, u]));
+        const seen = new Set<string>();
+        const out: SyncAllPerson[] = [];
+        for (const g of groupsDisplay) {
+            if (g.isActive === false) {
+                continue;
+            }
+            for (const p of g.users) {
+                const u = byId.get(p.id);
+                if (!u || seen.has(u.id)) {
+                    continue;
+                }
+                seen.add(u.id);
+                out.push({
+                    hasAddons: hasAddonList(u),
+                    id: u.id,
+                    name: u.username || u.name || p.name,
+                });
+            }
+        }
+        return out;
+    };
+    const handleSyncAllGroups = () => {
+        if (!isTV && syncAllPreview.on && groups.length > 0 && syncAllPeople().length > 0) {
+            setSyncAllPreviewOpen((open) => !open);
+            return;
+        }
+        void runSyncAllGroups(groups.map((g) => g.id));
     };
 
     const syncAllGroupsButtonInner = (
         <Button
+            className={syncAllAt ? "sync-all-run" : undefined}
             disabled={isSyncing}
             leftIcon={<ArrowPathIcon className={`h-5 w-5 ${isSyncing ? "animate-spin" : ""}`} />}
             onClick={handleSyncAllGroups}
+            ref={syncAllRef}
+            style={
+                syncAllAt
+                    ? ({
+                          "--done": `${(syncAllAt.done / Math.max(1, syncAllAt.total)) * 100}%`,
+                      } as React.CSSProperties)
+                    : undefined
+            }
             variant="secondary"
         >
-            {isSyncing ? "Syncing..." : "Sync All"}
+            {syncAllAt
+                ? `Syncing ${Math.min(syncAllAt.done + 1, syncAllAt.total)} of ${syncAllAt.total}`
+                : isSyncing
+                  ? "Syncing..."
+                  : "Sync All"}
         </Button>
     );
     const syncAllGroupsButton = isTV ? (
         <TVFocusable onEnterPress={handleSyncAllGroups}>{syncAllGroupsButtonInner}</TVFocusable>
+    ) : v2 ? (
+        <div className="flex items-center gap-2">
+            <ArrangeButton arrange={groupArrange} />
+            {syncAllGroupsButtonInner}
+        </div>
     ) : (
         syncAllGroupsButtonInner
     );
+    const subtitle = isLoading
+        ? "Loading..."
+        : v2
+          ? v2Subtitle
+          : `${groups.length} group${groups.length === 1 ? "" : "s"}`;
 
     return (
         <Wrapper>
@@ -390,15 +608,7 @@ export default function GroupsPage() {
                 <title>SlickSync - Groups</title>
             </Head>
             {layoutMode !== "nebula" && (
-                <Header
-                    actions={syncAllGroupsButton}
-                    subtitle={
-                        isLoading
-                            ? "Loading..."
-                            : `${groups.length} group${groups.length === 1 ? "" : "s"}`
-                    }
-                    title="Groups"
-                />
+                <Header actions={syncAllGroupsButton} subtitle={subtitle} title="Groups" />
             )}
 
             <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-8"}>
@@ -413,15 +623,11 @@ export default function GroupsPage() {
                     {layoutMode === "nebula" && (
                         <NebulaPageHeading
                             actions={syncAllGroupsButton}
-                            subtitle={
-                                isLoading
-                                    ? "Loading..."
-                                    : `${groups.length} group${groups.length === 1 ? "" : "s"}`
-                            }
+                            subtitle={subtitle}
                             title="Groups"
                         />
                     )}
-                    {layoutMode === "nebula" && (
+                    {layoutMode === "nebula" && !v2 && (
                         <div className="mb-5 grid grid-cols-3 gap-2 sm:gap-4">
                             <NebulaCompactStatCard
                                 colorIndex={0}
@@ -443,8 +649,14 @@ export default function GroupsPage() {
                             />
                         </div>
                     )}
-                    <div className="interface-management-content">
-                        {layoutMode === "nebula" && <NebulaGlassStripe />}
+                    {v2 && <ArrangeBar arrange={groupArrange} />}
+                    <div
+                        className={
+                            layoutMode === "nebula" && !v2 ? `${NEBULA_GLASS_CLASS} p-5` : ""
+                        }
+                        style={layoutMode === "nebula" && !v2 ? nebulaGlassStyle : undefined}
+                    >
+                        {layoutMode === "nebula" && !v2 && <NebulaGlassStripe />}
                         {/* Filters */}
                         <PageToolbar
                             primaryAction={(() => {
@@ -468,6 +680,7 @@ export default function GroupsPage() {
                             searchConfig={{
                                 onChange: (value) => setSearchQuery(value),
                                 placeholder: "Search groups...",
+                                recentKey: "groups",
                                 value: searchQuery,
                             }}
                             selectionConfig={{
@@ -478,316 +691,456 @@ export default function GroupsPage() {
                             }}
                         />
 
-                        {/* Loading state */}
-                        {isLoading ? (
-                            <div className="py-16 text-center">
-                                <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-                                </div>
-                                <p className="text-muted">Loading groups...</p>
-                            </div>
-                        ) : error ? (
-                            <div className="py-16 text-center">
-                                <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                    <XMarkIcon className="h-8 w-8 text-error" />
-                                </div>
-                                <h3 className="mb-2 font-medium text-default text-lg">
-                                    Error Loading Groups
-                                </h3>
-                                <p className="mb-4 text-muted">{error.message}</p>
-                                <Button onClick={() => window.location.reload()} variant="primary">
-                                    Retry
-                                </Button>
-                            </div>
-                        ) : (
-                            <>
-                                {/* Groups Grid/List */}
-                                <LayoutGroup>
-                                    <AnimatePresence mode="popLayout">
-                                        {viewMode === "grid" ? (
-                                            <StaggerContainer
-                                                className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3"
-                                                key="grid"
-                                            >
-                                                <AnimatePresence mode="popLayout">
-                                                    <SortableContext
-                                                        items={filteredGroups.map((g) => g.id)}
-                                                        strategy={rectSortingStrategy}
+                        <div ref={listBoxRef}>
+                            {/* Loading state: grey outlines shaped like the cards that are coming. */}
+                            {isLoading ? (
+                                <CardsSkeleton
+                                    kind="groups"
+                                    label="Loading groups"
+                                    v2={v2}
+                                    view={viewMode === "list" ? "list" : "grid"}
+                                />
+                            ) : error ? (
+                                <LoadError error={error} what="your groups" />
+                            ) : (
+                                <>
+                                    {/* Groups Grid/List - v2 draws its own cards. */}
+                                    {v2 ? (
+                                        <div className="mt-4">
+                                            <GroupsV2
+                                                arrange={groupArrange}
+                                                groups={v2Groups}
+                                                limits={limits}
+                                                onClone={(g) => {
+                                                    const d = groupsDisplay.find(
+                                                        (x) => x.id === g.id
+                                                    );
+                                                    if (d) {
+                                                        setCloneTarget(d);
+                                                    }
+                                                }}
+                                                onDelete={(g) =>
+                                                    askDelete(
+                                                        g,
+                                                        findMenuButton(`${g.name} options`)
+                                                    )
+                                                }
+                                                onSync={async (g) => {
+                                                    setSyncingGroupIds((prev) =>
+                                                        new Set(prev).add(g.id)
+                                                    );
+                                                    try {
+                                                        await api.syncGroup(g.id);
+                                                        toast.success(`Synced ${g.name}`);
+                                                        setGroups(await api.getGroups());
+                                                    } catch (err) {
+                                                        toast.error(`Couldn’t sync ${g.name}`, {
+                                                            line:
+                                                                err instanceof Error
+                                                                    ? err.message
+                                                                    : undefined,
+                                                        });
+                                                    } finally {
+                                                        setSyncingGroupIds((prev) => {
+                                                            const n = new Set(prev);
+                                                            n.delete(g.id);
+                                                            return n;
+                                                        });
+                                                    }
+                                                }}
+                                                onToggleActive={async (g) => {
+                                                    const on = !g.isActive;
+                                                    try {
+                                                        await api.toggleGroupStatus(g.id, on);
+                                                        toast.success(
+                                                            `${g.name} switched ${on ? "on" : "off"}`
+                                                        );
+                                                        setGroups((prev) =>
+                                                            prev.map((x) =>
+                                                                x.id === g.id
+                                                                    ? { ...x, isActive: on }
+                                                                    : x
+                                                            )
+                                                        );
+                                                    } catch (err) {
+                                                        toast.error(
+                                                            err instanceof Error && err.message
+                                                                ? err.message
+                                                                : `Couldn’t switch ${g.name} ${on ? "on" : "off"}`
+                                                        );
+                                                    }
+                                                }}
+                                                syncing={syncingGroupIds}
+                                                view={viewMode === "list" ? "list" : "grid"}
+                                            />
+                                            <HiddenTray
+                                                arrange={groupArrange}
+                                                labelOf={(id) =>
+                                                    groupsDisplay.find((g) => g.id === id)?.name ??
+                                                    "A group"
+                                                }
+                                                note="Hidden only here: the group keeps syncing as normal. Tap one to bring it back."
+                                            />
+                                        </div>
+                                    ) : (
+                                        <LayoutGroup>
+                                            <AnimatePresence mode="popLayout">
+                                                {viewMode === "grid" ? (
+                                                    <StaggerContainer
+                                                        className="fx-grid grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3"
+                                                        key="grid"
                                                     >
-                                                        {filteredGroups.map((group) => (
-                                                            <SortableGroupWrapper
-                                                                id={group.id}
-                                                                key={group.id}
-                                                            >
-                                                                {(dragHandleProps) => (
-                                                                    <StaggerItem>
-                                                                        <GroupCard
-                                                                            dragHandleProps={
-                                                                                dragHandleProps
-                                                                            }
-                                                                            focusable={isTV}
-                                                                            group={group}
-                                                                            isSelected={selectedIds.has(
-                                                                                group.id
-                                                                            )}
-                                                                            onClone={() =>
-                                                                                setCloneTarget(
-                                                                                    group
-                                                                                )
-                                                                            }
-                                                                            onDelete={() =>
-                                                                                setDeleteTarget(
-                                                                                    group
-                                                                                )
-                                                                            }
-                                                                            onToggleSelect={() =>
-                                                                                toggleSelect(
-                                                                                    group.id
-                                                                                )
-                                                                            }
-                                                                            onToggleStatus={(
-                                                                                groupId,
-                                                                                newStatus
-                                                                            ) => {
-                                                                                setGroups((prev) =>
-                                                                                    prev.map((g) =>
-                                                                                        g.id ===
-                                                                                        groupId
-                                                                                            ? {
-                                                                                                  ...g,
-                                                                                                  isActive:
-                                                                                                      newStatus,
-                                                                                              }
-                                                                                            : g
-                                                                                    )
-                                                                                );
-                                                                            }}
-                                                                        />
-                                                                    </StaggerItem>
+                                                        <AnimatePresence mode="popLayout">
+                                                            <SortableContext
+                                                                items={filteredGroups.map(
+                                                                    (g) => g.id
                                                                 )}
-                                                            </SortableGroupWrapper>
-                                                        ))}
-                                                    </SortableContext>
-                                                </AnimatePresence>
-                                            </StaggerContainer>
-                                        ) : (
-                                            <motion.div
-                                                animate={{ opacity: 1 }}
-                                                className="overflow-hidden overflow-x-auto rounded-2xl border border-default bg-surface"
-                                                exit={{ opacity: 0 }}
-                                                initial={{ opacity: 0 }}
-                                                key="list"
-                                                layout
-                                            >
-                                                <table className="w-full min-w-[500px]">
-                                                    <thead>
-                                                        <tr className="border-default border-b">
-                                                            <th className="w-8">
-                                                                <span className="sr-only">
-                                                                    Row actions
-                                                                </span>
-                                                            </th>
-                                                            <th className="w-12 px-4 py-4 text-left">
-                                                                <SelectAllCheckbox
-                                                                    onDeselectAll={deselectAll}
-                                                                    onSelectAll={selectAll}
-                                                                    selectedCount={selectedIds.size}
-                                                                    totalCount={
-                                                                        filteredGroups.length
-                                                                    }
-                                                                />
-                                                            </th>
-                                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                Group
-                                                            </th>
-                                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                Members
-                                                            </th>
-                                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                Addons
-                                                            </th>
-                                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                Actions
-                                                            </th>
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody>
-                                                        <SortableContext
-                                                            items={filteredGroups.map((g) => g.id)}
-                                                            strategy={verticalListSortingStrategy}
-                                                        >
-                                                            <AnimatePresence mode="popLayout">
+                                                                strategy={rectSortingStrategy}
+                                                            >
                                                                 {filteredGroups.map((group) => (
-                                                                    <SortableGroupRow
-                                                                        className={`cursor-pointer border-default border-b transition-colors ${
-                                                                            selectedIds.has(
-                                                                                group.id
-                                                                            )
-                                                                                ? "bg-primary-muted"
-                                                                                : "hover:bg-white/5"
-                                                                        }`}
+                                                                    <SortableGroupWrapper
                                                                         id={group.id}
                                                                         key={group.id}
-                                                                        onClick={() =>
-                                                                            toggleSelect(group.id)
-                                                                        }
                                                                     >
-                                                                        <td className="px-4 py-4">
-                                                                            <div
-                                                                                className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-all ${
-                                                                                    selectedIds.has(
+                                                                        {(dragHandleProps) => (
+                                                                            <StaggerItem>
+                                                                                <GroupCard
+                                                                                    dragHandleProps={
+                                                                                        dragHandleProps
+                                                                                    }
+                                                                                    focusable={isTV}
+                                                                                    group={group}
+                                                                                    isSelected={selectedIds.has(
                                                                                         group.id
-                                                                                    )
-                                                                                        ? "border-primary bg-primary"
-                                                                                        : "border-default"
-                                                                                }`}
-                                                                            >
-                                                                                {selectedIds.has(
-                                                                                    group.id
-                                                                                ) && (
+                                                                                    )}
+                                                                                    limits={
+                                                                                        limits[
+                                                                                            group.id
+                                                                                        ] || null
+                                                                                    }
+                                                                                    onClone={() =>
+                                                                                        setCloneTarget(
+                                                                                            group
+                                                                                        )
+                                                                                    }
+                                                                                    onDelete={() =>
+                                                                                        askDelete(
+                                                                                            group,
+                                                                                            findLinkTo(
+                                                                                                `/groups/${group.id}`
+                                                                                            )
+                                                                                        )
+                                                                                    }
+                                                                                    onToggleSelect={(
+                                                                                        e
+                                                                                    ) =>
+                                                                                        toggleSelect(
+                                                                                            group.id,
+                                                                                            e
+                                                                                        )
+                                                                                    }
+                                                                                    onToggleStatus={(
+                                                                                        groupId,
+                                                                                        newStatus
+                                                                                    ) => {
+                                                                                        setGroups(
+                                                                                            (
+                                                                                                prev
+                                                                                            ) =>
+                                                                                                prev.map(
+                                                                                                    (
+                                                                                                        g
+                                                                                                    ) =>
+                                                                                                        g.id ===
+                                                                                                        groupId
+                                                                                                            ? {
+                                                                                                                  ...g,
+                                                                                                                  isActive:
+                                                                                                                      newStatus,
+                                                                                                              }
+                                                                                                            : g
+                                                                                                )
+                                                                                        );
+                                                                                    }}
+                                                                                    syncingNow={syncingGroupIds.has(
+                                                                                        group.id
+                                                                                    )}
+                                                                                />
+                                                                            </StaggerItem>
+                                                                        )}
+                                                                    </SortableGroupWrapper>
+                                                                ))}
+                                                            </SortableContext>
+                                                        </AnimatePresence>
+                                                    </StaggerContainer>
+                                                ) : (
+                                                    <motion.div
+                                                        animate={{ opacity: 1 }}
+                                                        className="overflow-hidden overflow-x-auto rounded-2xl border border-default bg-surface"
+                                                        exit={{ opacity: 0 }}
+                                                        initial={{ opacity: 0 }}
+                                                        key="list"
+                                                        layout
+                                                    >
+                                                        <table className="w-full min-w-[500px]">
+                                                            <thead>
+                                                                <tr className="border-default border-b">
+                                                                    <th
+                                                                        aria-hidden="true"
+                                                                        className="w-8"
+                                                                    />
+                                                                    <th className="w-12 px-4 py-4 text-left">
+                                                                        <div
+                                                                            className={`flex h-5 w-5 cursor-pointer items-center justify-center rounded border-2 transition-all ${
+                                                                                hasSelection &&
+                                                                                selectedIds.size ===
+                                                                                    filteredGroups.length
+                                                                                    ? "border-primary-solid bg-primary-solid"
+                                                                                    : "border-default hover:border-primary"
+                                                                            }`}
+                                                                            onClick={() =>
+                                                                                hasSelection &&
+                                                                                selectedIds.size ===
+                                                                                    filteredGroups.length
+                                                                                    ? deselectAll()
+                                                                                    : selectAll()
+                                                                            }
+                                                                        >
+                                                                            {hasSelection &&
+                                                                                selectedIds.size ===
+                                                                                    filteredGroups.length && (
                                                                                     <CheckIcon className="h-3 w-3 text-white" />
                                                                                 )}
-                                                                            </div>
-                                                                        </td>
-                                                                        <td className="px-6 py-4">
-                                                                            <TVLink
-                                                                                className="group flex items-center gap-3"
-                                                                                href={`/groups/${group.id}`}
-                                                                                onClick={(e) =>
-                                                                                    e.stopPropagation()
-                                                                                }
-                                                                            >
-                                                                                <Avatar
-                                                                                    colorIndex={
-                                                                                        group.colorIndex ??
-                                                                                        0
-                                                                                    }
-                                                                                    name={
-                                                                                        group.name
-                                                                                    }
-                                                                                    size="md"
-                                                                                    src={
-                                                                                        group.avatarUrl ||
-                                                                                        undefined
-                                                                                    }
-                                                                                />
-                                                                                <div>
-                                                                                    <p
-                                                                                        className="truncate font-medium text-default transition-colors group-hover:text-primary"
-                                                                                        style={{
-                                                                                            maxWidth:
-                                                                                                "200px",
-                                                                                        }}
-                                                                                    >
-                                                                                        {group.name}
-                                                                                    </p>
-                                                                                    <p
-                                                                                        className="truncate text-muted text-sm"
-                                                                                        style={{
-                                                                                            maxWidth:
-                                                                                                "200px",
-                                                                                        }}
-                                                                                    >
-                                                                                        {group.description ||
-                                                                                            "No description"}
-                                                                                    </p>
-                                                                                </div>
-                                                                            </TVLink>
-                                                                        </td>
-                                                                        <td className="px-6 py-4 text-muted">
-                                                                            <span className="flex items-center gap-1.5">
-                                                                                <UsersIcon className="h-4 w-4 text-secondary" />
-                                                                                {group.userCount}{" "}
-                                                                                member
-                                                                                {group.userCount ===
-                                                                                1
-                                                                                    ? ""
-                                                                                    : "s"}
-                                                                            </span>
-                                                                        </td>
-                                                                        <td className="px-6 py-4 text-muted">
-                                                                            <span className="flex items-center gap-1.5">
-                                                                                <PuzzlePieceIcon className="h-4 w-4 text-secondary" />
-                                                                                {group.addonCount}{" "}
-                                                                                addon
-                                                                                {group.addonCount ===
-                                                                                1
-                                                                                    ? ""
-                                                                                    : "s"}
-                                                                            </span>
-                                                                        </td>
-                                                                        <td className="px-6 py-4">
-                                                                            <Button
-                                                                                leftIcon={
-                                                                                    <ArrowPathIcon className="h-4 w-4" />
-                                                                                }
-                                                                                onClick={async (
-                                                                                    e
-                                                                                ) => {
-                                                                                    e.stopPropagation();
-                                                                                    try {
-                                                                                        await api.syncGroup(
+                                                                        </div>
+                                                                    </th>
+                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                                        Group
+                                                                    </th>
+                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                                        Members
+                                                                    </th>
+                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                                        Addons
+                                                                    </th>
+                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                                        Actions
+                                                                    </th>
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody>
+                                                                <SortableContext
+                                                                    items={filteredGroups.map(
+                                                                        (g) => g.id
+                                                                    )}
+                                                                    strategy={
+                                                                        verticalListSortingStrategy
+                                                                    }
+                                                                >
+                                                                    <AnimatePresence mode="popLayout">
+                                                                        {filteredGroups.map(
+                                                                            (group) => (
+                                                                                <SortableGroupRow
+                                                                                    className={`cursor-pointer border-default border-b transition-colors ${
+                                                                                        selectedIds.has(
                                                                                             group.id
-                                                                                        );
-                                                                                        toast.success(
-                                                                                            `Synced ${group.name} successfully`
-                                                                                        );
-                                                                                    } catch (err) {
-                                                                                        toast.error(
-                                                                                            readErrorMessage(
-                                                                                                err,
-                                                                                                `Failed to sync ${group.name}`
-                                                                                            )
-                                                                                        );
+                                                                                        )
+                                                                                            ? "bg-primary-muted"
+                                                                                            : "row-hover"
+                                                                                    }`}
+                                                                                    id={group.id}
+                                                                                    key={group.id}
+                                                                                    onClick={(e) =>
+                                                                                        toggleSelect(
+                                                                                            group.id,
+                                                                                            e
+                                                                                        )
                                                                                     }
-                                                                                }}
-                                                                                size="sm"
-                                                                                variant="secondary"
-                                                                            >
-                                                                                Sync
-                                                                            </Button>
-                                                                        </td>
-                                                                    </SortableGroupRow>
-                                                                ))}
-                                                            </AnimatePresence>
-                                                        </SortableContext>
-                                                    </tbody>
-                                                </table>
-                                            </motion.div>
-                                        )}
-                                    </AnimatePresence>
-                                </LayoutGroup>
+                                                                                >
+                                                                                    <td className="px-4 py-4">
+                                                                                        <div
+                                                                                            className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-all ${
+                                                                                                selectedIds.has(
+                                                                                                    group.id
+                                                                                                )
+                                                                                                    ? "border-primary-solid bg-primary-solid"
+                                                                                                    : "border-default"
+                                                                                            }`}
+                                                                                        >
+                                                                                            {selectedIds.has(
+                                                                                                group.id
+                                                                                            ) && (
+                                                                                                <CheckIcon className="h-3 w-3 text-white" />
+                                                                                            )}
+                                                                                        </div>
+                                                                                    </td>
+                                                                                    <td className="px-6 py-4">
+                                                                                        <TVLink
+                                                                                            className="group flex items-center gap-3"
+                                                                                            href={`/groups/${group.id}`}
+                                                                                            onClick={(
+                                                                                                e
+                                                                                            ) =>
+                                                                                                e.stopPropagation()
+                                                                                            }
+                                                                                        >
+                                                                                            <Avatar
+                                                                                                colorIndex={
+                                                                                                    group.colorIndex ??
+                                                                                                    0
+                                                                                                }
+                                                                                                name={
+                                                                                                    group.name
+                                                                                                }
+                                                                                                size="md"
+                                                                                                src={
+                                                                                                    group.avatarUrl ||
+                                                                                                    undefined
+                                                                                                }
+                                                                                            />
+                                                                                            <div>
+                                                                                                <p
+                                                                                                    className="fx-name truncate font-medium text-default transition-colors group-hover:text-primary"
+                                                                                                    style={{
+                                                                                                        maxWidth:
+                                                                                                            "200px",
+                                                                                                    }}
+                                                                                                >
+                                                                                                    {
+                                                                                                        group.name
+                                                                                                    }
+                                                                                                </p>
+                                                                                                <p
+                                                                                                    className="truncate text-muted text-sm"
+                                                                                                    style={{
+                                                                                                        maxWidth:
+                                                                                                            "200px",
+                                                                                                    }}
+                                                                                                >
+                                                                                                    {group.description ||
+                                                                                                        "No description"}
+                                                                                                </p>
+                                                                                            </div>
+                                                                                        </TVLink>
+                                                                                    </td>
+                                                                                    <td className="px-6 py-4 text-muted">
+                                                                                        <span className="flex items-center gap-1.5">
+                                                                                            <UsersIcon className="h-4 w-4 text-secondary" />
+                                                                                            {
+                                                                                                group.userCount
+                                                                                            }{" "}
+                                                                                            member
+                                                                                            {group.userCount ===
+                                                                                            1
+                                                                                                ? ""
+                                                                                                : "s"}
+                                                                                        </span>
+                                                                                    </td>
+                                                                                    <td className="px-6 py-4 text-muted">
+                                                                                        <span className="flex items-center gap-1.5">
+                                                                                            <PuzzlePieceIcon className="h-4 w-4 text-secondary" />
+                                                                                            {
+                                                                                                group.addonCount
+                                                                                            }{" "}
+                                                                                            addon
+                                                                                            {group.addonCount ===
+                                                                                            1
+                                                                                                ? ""
+                                                                                                : "s"}
+                                                                                        </span>
+                                                                                    </td>
+                                                                                    <td className="px-6 py-4">
+                                                                                        {/* Limits before Sync, like the Users table. */}
+                                                                                        <div className="flex items-center gap-2">
+                                                                                            <LimitsButton
+                                                                                                forGroup
+                                                                                                id={
+                                                                                                    group.id
+                                                                                                }
+                                                                                                name={
+                                                                                                    group.name
+                                                                                                }
+                                                                                                summary={
+                                                                                                    limits[
+                                                                                                        group
+                                                                                                            .id
+                                                                                                    ] ||
+                                                                                                    null
+                                                                                                }
+                                                                                            />
+                                                                                            <Button
+                                                                                                leftIcon={
+                                                                                                    <ArrowPathIcon className="h-4 w-4" />
+                                                                                                }
+                                                                                                onClick={async (
+                                                                                                    e
+                                                                                                ) => {
+                                                                                                    e.stopPropagation();
+                                                                                                    try {
+                                                                                                        await api.syncGroup(
+                                                                                                            group.id
+                                                                                                        );
+                                                                                                        toast.success(
+                                                                                                            `Synced ${group.name} successfully`
+                                                                                                        );
+                                                                                                    } catch (err: any) {
+                                                                                                        toast.error(
+                                                                                                            err.message ||
+                                                                                                                `Failed to sync ${group.name}`
+                                                                                                        );
+                                                                                                    }
+                                                                                                }}
+                                                                                                size="sm"
+                                                                                                variant="secondary"
+                                                                                            >
+                                                                                                Sync
+                                                                                            </Button>
+                                                                                        </div>
+                                                                                    </td>
+                                                                                </SortableGroupRow>
+                                                                            )
+                                                                        )}
+                                                                    </AnimatePresence>
+                                                                </SortableContext>
+                                                            </tbody>
+                                                        </table>
+                                                    </motion.div>
+                                                )}
+                                            </AnimatePresence>
+                                        </LayoutGroup>
+                                    )}
 
-                                {/* Empty state */}
-                                {filteredGroups.length === 0 && (
-                                    <motion.div
-                                        animate={{ opacity: 1, scale: 1 }}
-                                        className="py-16 text-center"
-                                        initial={{ opacity: 0, scale: 0.95 }}
-                                    >
-                                        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                            <UsersIcon className="h-8 w-8 text-subtle" />
-                                        </div>
-                                        <h3 className="mb-2 font-medium text-default text-lg">
-                                            No groups found
-                                        </h3>
-                                        <p className="mb-6 text-muted">
-                                            {searchQuery
-                                                ? "Try adjusting your search"
-                                                : "Get started by creating your first group"}
-                                        </p>
-                                        {!searchQuery && (
-                                            <Button
-                                                onClick={() => setIsCreateModalOpen(true)}
-                                                variant="primary"
-                                            >
-                                                Create Group
-                                            </Button>
-                                        )}
-                                    </motion.div>
-                                )}
-                            </>
-                        )}
+                                    {/* Empty state */}
+                                    {filteredGroups.length === 0 && (
+                                        <motion.div
+                                            animate={{ opacity: 1, scale: 1 }}
+                                            initial={{ opacity: 0, scale: 0.95 }}
+                                        >
+                                            <EmptyState
+                                                action={
+                                                    !searchQuery && (
+                                                        <Button
+                                                            onClick={() =>
+                                                                setIsCreateModalOpen(true)
+                                                            }
+                                                            variant="primary"
+                                                        >
+                                                            Create Group
+                                                        </Button>
+                                                    )
+                                                }
+                                                icon={<UsersIcon className="h-7 w-7" />}
+                                                line={
+                                                    searchQuery
+                                                        ? "Try adjusting your search"
+                                                        : "Get started by creating your first group"
+                                                }
+                                                title="No groups found"
+                                            />
+                                        </motion.div>
+                                    )}
+                                </>
+                            )}
+                        </div>
                     </div>
                 </div>
             </div>
@@ -836,6 +1189,7 @@ export default function GroupsPage() {
                             </div>
 
                             <button
+                                aria-label="Clear selection"
                                 className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-hover"
                                 onClick={deselectAll}
                                 type="button"
@@ -846,6 +1200,39 @@ export default function GroupsPage() {
                     </motion.div>
                 )}
             </AnimatePresence>
+
+            {armed && (
+                <ArmedFloat
+                    anchor={armed.anchor}
+                    armedLabel="Delete?"
+                    onCancel={() => setArmed(null)}
+                    onConfirm={() => {
+                        const a = armed;
+                        setArmed(null);
+                        void deleteGroupNow(a.id, a.name);
+                    }}
+                />
+            )}
+            {syncAllPreviewOpen && (
+                <SyncAllPreview
+                    anchorRef={syncAllRef}
+                    onClose={() => setSyncAllPreviewOpen(false)}
+                    onSync={(ids) => {
+                        setSyncAllPreviewOpen(false);
+                        const run = new Set(ids);
+                        // A group is synced when any of its people would change; one with nobody in it has nothing to send.
+                        void runSyncAllGroups(
+                            groupsDisplay
+                                .filter(
+                                    (g) =>
+                                        g.isActive !== false && g.users.some((p) => run.has(p.id))
+                                )
+                                .map((g) => g.id)
+                        );
+                    }}
+                    people={syncAllPeople()}
+                />
+            )}
 
             {/* Floating Add Button - Mobile Only */}
             <button
@@ -931,7 +1318,7 @@ function SortableGroupRow({
     children,
 }: {
     id: string;
-    onClick?: () => void;
+    onClick?: (e: React.MouseEvent) => void;
     className?: string;
     children: React.ReactNode;
 }) {
@@ -940,6 +1327,7 @@ function SortableGroupRow({
         <motion.tr
             animate={{ opacity: 1 }}
             className={`${className || ""} ${itemProps.className}`}
+            data-pick-id={id}
             exit={{ opacity: 0 }}
             initial={{ opacity: 0 }}
             onClick={onClick}
@@ -972,10 +1360,16 @@ function GroupCard({
     onToggleStatus,
     focusable = false,
     dragHandleProps,
+    syncingNow = false,
+    limits = null,
 }: {
     group: GroupDisplay;
+    /** From the page's overview: whether the group sets a limit, for its Limits pill. */
+    limits?: LimitsSummary | null;
+    /** Its turn in a Sync All. */
+    syncingNow?: boolean;
     isSelected: boolean;
-    onToggleSelect: () => void;
+    onToggleSelect: (e?: React.MouseEvent) => void;
     onDelete: () => void;
     onClone: () => void;
     onToggleStatus?: (groupId: string, newStatus: boolean) => void;
@@ -1008,10 +1402,25 @@ function GroupCard({
         },
     });
 
+    const [isSyncing, setIsSyncing] = useState(false);
+    const syncGroup = async () => {
+        if (isSyncing) {
+            return;
+        }
+        setIsSyncing(true);
+        try {
+            await api.syncGroup(group.id);
+            toast.success(`Synced ${group.name} successfully`);
+        } catch (err: any) {
+            toast.error(err.message || `Failed to sync ${group.name}`);
+        } finally {
+            setIsSyncing(false);
+        }
+    };
     const handleSync = async (e: React.MouseEvent) => {
         e.stopPropagation();
         close();
-        toast.success(`Syncing ${group.name}...`);
+        await syncGroup();
     };
 
     const handleClone = async (e: React.MouseEvent) => {
@@ -1028,8 +1437,8 @@ function GroupCard({
 
     const cardElement = (
         <Card
-            // Two rows: picture, name and switch on top; then the member and
-            // addon counts with the sync status, and the select box at the end.
+            // Two rows: picture, name, Limits and switch on top; then the member
+            // and addon counts with the sync status, and the select box at the end.
             className={`group tap-card cursor-pointer ${isSelected ? "ring-2 ring-primary" : ""}`}
             onClick={handleClick}
             onContextMenu={handleContextMenu}
@@ -1037,6 +1446,7 @@ function GroupCard({
             variant="interactive"
             {...longPress}
         >
+            <WorkLine on={isSyncing || syncingNow} />
             <div className="flex items-center gap-2.5">
                 {dragHandleProps && (
                     <button
@@ -1056,13 +1466,17 @@ function GroupCard({
                     src={group.avatarUrl || undefined}
                 />
                 <Link
-                    className="min-w-0 flex-1 truncate font-semibold text-default transition-colors hover:text-primary"
+                    className="min-w-0 flex-1 break-words font-semibold text-default transition-colors hover:text-primary"
                     href={`/groups/${group.id}`}
                     onClick={(e) => e.stopPropagation()}
                 >
                     {group.name}
                 </Link>
-                <div className="shrink-0" onClick={(e) => e.stopPropagation()} role="none">
+                <div
+                    className="flex shrink-0 items-center gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                >
+                    <LimitsButton forGroup id={group.id} name={group.name} summary={limits} />
                     <ToggleSwitch
                         checked={group.isActive !== false}
                         onChange={async () => {
@@ -1096,19 +1510,30 @@ function GroupCard({
                     </span>
                     <SyncBadge
                         groupId={group.id}
-                        onSync={async (id) => {
-                            try {
-                                await api.syncGroup(id);
-                                toast.success(`Synced ${group.name} successfully`);
-                            } catch (err) {
-                                toast.error(readErrorMessage(err, `Failed to sync ${group.name}`));
-                            }
-                        }}
+                        isSyncing={isSyncing}
+                        onSync={syncGroup}
                         size="sm"
                     />
                 </div>
-                <div className="shrink-0" onClick={(e) => e.stopPropagation()} role="none">
-                    <SelectionCheckbox checked={isSelected} onChange={onToggleSelect} />
+                <div
+                    className="inline-flex shrink-0 items-center gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                >
+                    {group.userCount > 0 && group.addonCount > 0 && (
+                        <button
+                            className="card-sync-btn fx-press"
+                            disabled={isSyncing}
+                            onClick={handleSync}
+                            type="button"
+                        >
+                            {isSyncing ? "Syncing" : "Sync"}
+                        </button>
+                    )}
+                    <SelectionCheckbox
+                        checked={isSelected}
+                        onChange={onToggleSelect}
+                        pickId={group.id}
+                    />
                 </div>
             </div>
         </Card>
@@ -1171,14 +1596,60 @@ function GroupCard({
 }
 
 // Create Group Modal - Premium styled
+const GROUP_DRAFT = "group-new";
+
 function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
     const groupLabelId1 = useId();
     const fieldId1 = useId();
     const [isLoading, setIsLoading] = useState(false);
+    // Windows rise above the keyboard: this window scrolls inside its own layer, so the layer is what gets cut to the room above it.
+    const liftRef = useRef<HTMLDivElement>(null);
+    useKeyboardLift(isOpen, liftRef, liftRef);
     const [name, setName] = useState("");
+    // Pages and cards → Go to the field that needs fixing.
+    const need = useFieldNeed<"name">();
+    // Pages and cards → Back closes the open window.
+    useBackCloses(isOpen, onClose);
     const [description, setDescription] = useState("");
     const [selectedColorIndex, setSelectedColorIndex] = useState(0);
     const [showSuccess, setShowSuccess] = useState(false);
+
+    // Pages and cards → Half-filled windows come back.
+    const [restored, setRestored] = useState(false);
+    const draftsOn = useHelperOn("drafts");
+    // Opening puts back what was typed last time; closing forgets that it did.
+    const [wasOpen, setWasOpen] = useState(isOpen);
+    if (wasOpen !== isOpen) {
+        setWasOpen(isOpen);
+        const d =
+            isOpen && helperOn("drafts")
+                ? readDraft<{ name: string; description: string; colorIndex: number }>(GROUP_DRAFT)
+                : null;
+        if (d) {
+            setName(d.name || "");
+            setDescription(d.description || "");
+            setSelectedColorIndex(d.colorIndex || 0);
+        }
+        setRestored(!!d);
+    }
+    const groupDraft = useMemo(
+        () => ({ colorIndex: selectedColorIndex, description, name }),
+        [name, description, selectedColorIndex]
+    );
+    useDraftSaver(
+        GROUP_DRAFT,
+        isOpen && !showSuccess,
+        groupDraft,
+        (d) => !(d.name.trim() || d.description.trim()),
+        draftsOn
+    );
+    const startOver = () => {
+        dropDraft(GROUP_DRAFT);
+        setRestored(false);
+        setName("");
+        setDescription("");
+        setSelectedColorIndex(0);
+    };
 
     // Reset state when modal closes
     useEffect(() => {
@@ -1194,7 +1665,9 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
 
     const handleSubmit = async () => {
         if (!name.trim()) {
-            toast.error("Please enter a group name");
+            if (!need.point("name", "Give the group a name")) {
+                toast.error("Please enter a group name");
+            }
             return;
         }
 
@@ -1204,7 +1677,8 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
                 colorIndex: selectedColorIndex,
                 description: description.trim() || undefined,
                 name: name.trim(),
-            });
+            } as any);
+            dropDraft(GROUP_DRAFT);
             setShowSuccess(true);
             setTimeout(() => {
                 onClose();
@@ -1237,9 +1711,13 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
                         }}
                     />
 
-                    <div className="fixed inset-0 flex items-center justify-center p-4">
+                    <div
+                        className="fixed inset-0 flex items-start justify-center overflow-y-auto p-4"
+                        ref={liftRef}
+                    >
                         <motion.div
                             animate={{ opacity: 1, scale: 1, y: 0 }}
+                            className="my-auto flex w-full justify-center"
                             exit={{ opacity: 0, scale: 0.95, y: 10 }}
                             initial={{ opacity: 0, scale: 0.9, y: 20 }}
                             transition={{ damping: 25, stiffness: 300, type: "spring" }}
@@ -1341,6 +1819,8 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
                                                     </p>
                                                 </div>
 
+                                                {restored && <DraftBar onStartOver={startOver} />}
+
                                                 {/* Form */}
                                                 <div className="space-y-5">
                                                     <div>
@@ -1367,6 +1847,7 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
                                                                 setName(e.target.value)
                                                             }
                                                             placeholder="e.g., Family, Premium, Movies"
+                                                            ref={need.bind("name")}
                                                             style={{
                                                                 background: "var(--color-subtle)",
                                                                 border: "1px solid var(--color-surface-border)",
@@ -1375,6 +1856,7 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
                                                             type="text"
                                                             value={name}
                                                         />
+                                                        <FieldNeed at="name" need={need} />
                                                     </div>
 
                                                     <div>
@@ -1428,7 +1910,10 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
                                                 <div className="mt-8 flex gap-3">
                                                     <button
                                                         className="flex-1 rounded-xl py-3.5 font-medium text-sm transition-colors"
-                                                        onClick={onClose}
+                                                        onClick={() => {
+                                                            dropDraft(GROUP_DRAFT);
+                                                            onClose();
+                                                        }}
                                                         style={{
                                                             background: "var(--color-subtle)",
                                                             color: "var(--color-text)",
@@ -1439,6 +1924,7 @@ function CreateGroupModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
                                                     </button>
                                                     <Button
                                                         className="flex-1"
+                                                        data-save-window=""
                                                         isLoading={isLoading}
                                                         onClick={handleSubmit}
                                                         variant="primary"
@@ -1472,7 +1958,14 @@ function CloneGroupModal({
     const groupLabelId2 = useId();
     const fieldId2 = useId();
     const [isLoading, setIsLoading] = useState(false);
+    // Windows rise above the keyboard: this window scrolls inside its own layer, so the layer is what gets cut to the room above it.
+    const liftRef = useRef<HTMLDivElement>(null);
+    useKeyboardLift(isOpen, liftRef, liftRef);
     const [name, setName] = useState(`${group.name} (Copy)`);
+    // Pages and cards → Go to the field that needs fixing.
+    const need = useFieldNeed<"name">();
+    // Pages and cards → Back closes the open window.
+    useBackCloses(isOpen, onClose);
     const [description, setDescription] = useState(group.description || "");
     const [selectedColorIndex, setSelectedColorIndex] = useState(0);
     const [includeUsers, setIncludeUsers] = useState(false);
@@ -1488,7 +1981,9 @@ function CloneGroupModal({
 
     const handleSubmit = async () => {
         if (!name.trim()) {
-            toast.error("Please enter a group name");
+            if (!need.point("name", "Give the group a name")) {
+                toast.error("Please enter a group name");
+            }
             return;
         }
 
@@ -1536,9 +2031,13 @@ function CloneGroupModal({
                         }}
                     />
 
-                    <div className="fixed inset-0 flex items-center justify-center p-4">
+                    <div
+                        className="fixed inset-0 flex items-start justify-center overflow-y-auto p-4"
+                        ref={liftRef}
+                    >
                         <motion.div
                             animate={{ opacity: 1, scale: 1, y: 0 }}
+                            className="my-auto flex w-full justify-center"
                             exit={{ opacity: 0, scale: 0.95, y: 10 }}
                             initial={{ opacity: 0, scale: 0.9, y: 20 }}
                             transition={{ damping: 25, stiffness: 300, type: "spring" }}
@@ -1607,6 +2106,7 @@ function CloneGroupModal({
                                                 className="w-full rounded-xl px-4 py-3.5 transition-all duration-200 focus:outline-none"
                                                 id={`${fieldId2}-4`}
                                                 onChange={(e) => setName(e.target.value)}
+                                                ref={need.bind("name")}
                                                 style={{
                                                     background: "var(--color-subtle)",
                                                     border: "1px solid var(--color-surface-border)",
@@ -1615,6 +2115,7 @@ function CloneGroupModal({
                                                 type="text"
                                                 value={name}
                                             />
+                                            <FieldNeed at="name" need={need} />
                                         </div>
 
                                         <div>

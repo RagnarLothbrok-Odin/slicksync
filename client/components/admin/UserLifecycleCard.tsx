@@ -12,6 +12,7 @@ import {
 } from "recharts";
 import { StatCard } from "@/components/ui";
 import type { AdminMetrics } from "@/lib/api";
+import { CHART_TOOLTIP_LABEL_STYLE, CHART_TOOLTIP_STYLE } from "@/lib/chartTooltip";
 
 interface UserLifecycleCardProps {
     lifecycle: AdminMetrics["userLifecycle"];
@@ -81,15 +82,9 @@ export function UserLifecycleCard({ lifecycle, userJoins }: UserLifecycleCardPro
                         />
                         <YAxis fontSize={12} stroke="#64748b" />
                         <Tooltip
-                            contentStyle={{
-                                backgroundColor: "rgba(20, 20, 35, 0.95)",
-                                border: "1px solid rgba(255,255,255,0.1)",
-                                borderRadius: "12px",
-                            }}
-                            labelFormatter={(value) => {
-                                const date = new Date(
-                                    typeof value === "number" ? value : String(value)
-                                );
+                            contentStyle={CHART_TOOLTIP_STYLE}
+                            labelFormatter={(value: any) => {
+                                const date = new Date(value);
                                 return date.toLocaleDateString("en-US", {
                                     day: "numeric",
                                     month: "long",
@@ -97,6 +92,7 @@ export function UserLifecycleCard({ lifecycle, userJoins }: UserLifecycleCardPro
                                     year: "numeric",
                                 });
                             }}
+                            labelStyle={CHART_TOOLTIP_LABEL_STYLE}
                         />
                         <Area
                             dataKey="count"

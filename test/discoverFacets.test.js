@@ -130,3 +130,12 @@ test("search genre excludes unrelated titles and missing metadata", () => {
     assert.ok(!f.matchesGenre({}, "Crime"));
     assert.ok(f.matchesGenre({}, undefined));
 });
+
+test("a title search keeps only the picked genre", () => {
+    assert.ok(f.matchesGenre({ genres: ["Drama", "Crime"] }, "Crime"));
+    assert.ok(f.matchesGenre({ genres: ["Science Fiction"] }, "Sci-Fi"));
+    assert.ok(f.matchesGenre({ genres: ["sci-fi"] }, "Sci-Fi"));
+    assert.ok(!f.matchesGenre({ genres: ["Comedy"] }, "Crime"));
+    assert.ok(!f.matchesGenre({}, "Crime"));
+    assert.ok(f.matchesGenre({}, ""));
+});

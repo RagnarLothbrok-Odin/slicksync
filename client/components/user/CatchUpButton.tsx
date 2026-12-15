@@ -23,8 +23,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "@/components/ui/Toast";
 import { ActionPill } from "@/components/user/ActionPill";
-import { type PopupPlacement, placePopup, popupStyle, useFitPopup } from "@/lib/anchoredPopup";
+import {
+    type PopupPlacement,
+    placePopup,
+    popupStyle,
+    useFitPopup,
+    useFollowAnchor,
+} from "@/lib/anchoredPopup";
 import { api, type CatchUpEpisodes, type CatchUpJob, type CatchUpShow } from "@/lib/api";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
 import { posterUrl } from "@/lib/posterUrl";
 
@@ -107,6 +114,8 @@ export function CatchUpButton({
 
     const open = !!anchor;
     const close = () => setAnchor(null);
+    // Pages and cards → Back closes the open window.
+    useBackCloses(open, close);
     const place = () => {
         const r = button.current?.getBoundingClientRect();
         if (!r) {
@@ -135,12 +144,27 @@ export function CatchUpButton({
             setAnchor(at);
         }
     };
-    useFitPopup(panel, open, () => {
-        const at = place();
-        if (at) {
-            setAnchor(at);
+    useFitPopup(
+        panel,
+        open,
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
+        },
+        close
+    );
+    useFollowAnchor(
+        open,
+        () => [button.current?.getBoundingClientRect() ?? null],
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
         }
-    });
+    );
 
     useEffect(() => {
         if (!open) {
@@ -164,11 +188,12 @@ export function CatchUpButton({
                 setAnchor(at);
             }
         };
-        window.addEventListener("keydown", onKey);
+        // On the way down: the wrapper below stops keys on their way back up.
+        window.addEventListener("keydown", onKey, true);
         window.addEventListener("resize", onMove);
         window.addEventListener("scroll", onMove, true);
         return () => {
-            window.removeEventListener("keydown", onKey);
+            window.removeEventListener("keydown", onKey, true);
             window.removeEventListener("resize", onMove);
             window.removeEventListener("scroll", onMove, true);
         };
@@ -210,9 +235,13 @@ export function CatchUpButton({
                         if (r.job.state === "failed") {
                             toast.error(r.job.error || "Could not finish");
                         } else if (r.job.state === "undone") {
-                            toast.success(`Undone - ${r.job.show} is back how it was for ${name}`);
+                            toast.success("Undone", {
+                                line: `${r.job.show} is back how it was for ${name}.`,
+                            });
                         } else {
-                            toast.success(`${name} is caught up on ${r.job.show} to ${r.job.upTo}`);
+                            toast.success(`${name} is caught up`, {
+                                line: `${r.job.show}, up to ${r.job.upTo}.`,
+                            });
                         }
                     }
                 })
@@ -337,7 +366,8 @@ export function CatchUpButton({
                 ),
             });
             toast.success(
-                `S${s}E${ep} is no longer watched${r.server === "done" ? " here or on their server" : ""}`
+                `S${s}E${ep} marked not watched`,
+                r.server === "done" ? { line: "Here and on their server." } : undefined
             );
         } catch (e) {
             toast.error((e as Error)?.message || "Could not mark it not watched");
@@ -356,7 +386,7 @@ export function CatchUpButton({
         if (isTarget) {
             return e.watched
                 ? "bg-success/25 border-success text-success ring-2 ring-success/40"
-                : "bg-primary border-primary text-white font-semibold";
+                : "bg-primary-solid border-primary-solid text-white font-semibold";
         }
         if (willMark) {
             return "bg-primary/20 border-primary/40 text-default";
@@ -424,6 +454,7 @@ export function CatchUpButton({
                         <div
                             aria-label={`Mark ${name} caught up`}
                             className="fixed z-[9999] space-y-3 rounded-2xl border border-default p-4 shadow-2xl"
+                            data-mh-root=""
                             ref={panel}
                             role="dialog"
                             style={{ ...popupStyle(anchor), background: "var(--color-surface)" }}
@@ -569,7 +600,7 @@ export function CatchUpButton({
                                             {results === null ? (
                                                 [0, 1, 2].map((i) => (
                                                     <div
-                                                        className="h-14 animate-pulse rounded-xl bg-surface-hover"
+                                                        className="skeleton-fill h-14 rounded-xl"
                                                         key={i}
                                                     />
                                                 ))
@@ -605,7 +636,7 @@ export function CatchUpButton({
                                                 <div className="grid grid-cols-4 gap-2">
                                                     {[0, 1, 2, 3].map((i) => (
                                                         <div
-                                                            className="aspect-[2/3] animate-pulse rounded-lg bg-surface-hover"
+                                                            className="skeleton-fill aspect-[2/3] rounded-lg"
                                                             key={i}
                                                         />
                                                     ))}
@@ -620,6 +651,7 @@ export function CatchUpButton({
                                                     {shows.map((s) => (
                                                         <button
                                                             className="group text-left"
+                                                            data-mh-chip=""
                                                             key={s.id}
                                                             onClick={() => pick(s)}
                                                             title={s.name || s.id}
@@ -701,6 +733,7 @@ export function CatchUpButton({
                                                                 aria-label={`Season ${s}${seasonDone(s) ? ", all watched" : ""}`}
                                                                 aria-pressed={season === s}
                                                                 className={`relative h-7 min-w-[34px] rounded-full border px-2 text-xs tabular-nums transition-colors ${season === s ? "border-primary bg-primary/15 font-medium text-default" : "border-default text-subtle hover:bg-surface-hover hover:text-default"}`}
+                                                                data-mh-chip=""
                                                                 key={s}
                                                                 onClick={() => setSeason(s)}
                                                                 type="button"
@@ -722,6 +755,7 @@ export function CatchUpButton({
                                                         <button
                                                             aria-label={`Episode ${e.episode}${e.kind ? `, ${e.kind}` : ""}${e.watched ? ", watched" : ""}${aired ? "" : ", not out yet"}`}
                                                             className={`relative aspect-square rounded-lg border text-xs tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-30 ${episodeStyle(e)}`}
+                                                            data-mh-chip=""
                                                             disabled={!aired}
                                                             key={e.episode}
                                                             onClick={() =>
@@ -773,7 +807,7 @@ export function CatchUpButton({
 
                                             {toMark.length > 0 && (
                                                 <button
-                                                    className="w-full rounded-xl bg-primary px-3 py-2 font-medium text-white text-xs transition-opacity disabled:opacity-40"
+                                                    className="w-full rounded-xl bg-primary-solid px-3 py-2 font-medium text-white text-xs transition-opacity disabled:opacity-40"
                                                     disabled={busy}
                                                     onClick={startRun}
                                                     type="button"
@@ -786,6 +820,7 @@ export function CatchUpButton({
                                             {targetEpisode?.watched && (
                                                 <button
                                                     className="w-full rounded-xl border border-default px-3 py-2 font-medium text-default text-xs transition-colors hover:bg-surface-hover disabled:opacity-40"
+                                                    data-mh-off=""
                                                     disabled={busy}
                                                     onClick={unmarkTarget}
                                                     type="button"
@@ -807,8 +842,8 @@ export function CatchUpButton({
                                         </>
                                     ) : (
                                         <div className="space-y-2">
-                                            <div className="h-7 animate-pulse rounded-lg bg-surface-hover" />
-                                            <div className="h-24 animate-pulse rounded-xl bg-surface-hover" />
+                                            <div className="skeleton-fill h-7 rounded-lg" />
+                                            <div className="skeleton-fill h-24 rounded-xl" />
                                         </div>
                                     )}
                                 </>

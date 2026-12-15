@@ -68,7 +68,7 @@ test("saved rows and the bell are repaired; real titles are left alone", async (
         },
     });
     const notes = [
-        { body: "Today", id: "n1", title: "VIFOY watched tt4468741" },
+        { body: "Today", id: "n1", title: "MAIN watched tt4468741" },
         { body: "Attention", id: "n2", title: "Settings saved" },
     ];
     const noteUpdates = [];
@@ -93,6 +93,6 @@ test("saved rows and the bell are repaired; real titles are left alone", async (
         ["episodeWatchHistory", ["e1"], { showName: "Breaking Bad" }],
         ["watchSession", ["s1"], { itemName: "Paddington 2" }],
     ]);
-    assert.deepEqual(noteUpdates, [["n1", { body: "Today", title: "VIFOY watched Paddington 2" }]]);
+    assert.deepEqual(noteUpdates, [["n1", { body: "Today", title: "MAIN watched Paddington 2" }]]);
     assert.equal(fixed, 4);
 });

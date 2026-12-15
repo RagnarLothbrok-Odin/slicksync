@@ -627,7 +627,7 @@ function loadApiClient(pathname) {
     });
 
     const stored = { slicksync_token: "held-token" };
-    const location = { href: pathname, pathname };
+    const location = { href: pathname, pathname, search: "" };
     const sandbox = {
         clearTimeout,
         console,
@@ -656,6 +656,24 @@ function loadApiClient(pathname) {
         },
         module: { exports: {} },
         process: { env: {} },
+        // api.ts imports the sign-in return-path check (lib/safeNextPath.ts).
+        require: (id) => {
+            assert.equal(id, "./safeNextPath");
+            const m = { exports: {} };
+            vm.runInNewContext(
+                ts.transpileModule(
+                    fs.readFileSync(nodePath.join(clientDir, "lib", "safeNextPath.ts"), "utf8"),
+                    {
+                        compilerOptions: {
+                            module: ts.ModuleKind.CommonJS,
+                            target: ts.ScriptTarget.ES2020,
+                        },
+                    }
+                ).outputText,
+                { decodeURIComponent, exports: m.exports, module: m, URL, window: sandbox.window }
+            );
+            return m.exports;
+        },
         setTimeout,
         window: {
             addEventListener() {
@@ -714,7 +732,8 @@ test("browser: the /u/ exception does not reach the user pages, and ordinary pag
     skip: BROWSER_TESTS_SKIP,
 }, async () => {
     const user = await sendRequest("/user/library", (api) => api.getUsers());
-    assert.equal(user.sentTo, "/login?mode=user");
+    // the page they were on is carried, so signing in lands back on it
+    assert.equal(user.sentTo, "/login?mode=user&next=%2Fuser%2Flibrary");
     assert.equal(user.keptSignIn, false);
 
     const invite = await sendRequest("/invite/abc123", (api) => api.getUsers());

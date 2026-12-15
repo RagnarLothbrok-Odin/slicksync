@@ -165,6 +165,64 @@ function dateMs(value) {
     return Number.isFinite(t) ? t : 0;
 }
 
+// Whether a server passes commands (Play, Stop, a message) on to its apps'
+// devices: a real Jellyfin always; AIOMetadata from 4.0 (older ones answer and
+// do nothing); AIOStreams never. Read from the server's public info, kept 10
+// minutes. Also used by screen time (utils/aiomPause.js messageAiomScreens).
+const remoteControlByServer = new Map(); // address -> { at, ok }
+async function takesRemoteControl(address, serverKind) {
+    if (serverKind === "jellyfin") {
+        return true;
+    }
+    if (serverKind !== "aiometadata") {
+        return false;
+    }
+    const hit = remoteControlByServer.get(address);
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) {
+        return hit.ok;
+    }
+    let ok = false;
+    try {
+        const info = await jfRequest(address, "/System/Info/Public", { timeoutMs: 5000 });
+        const { parseVersion, isNewer } = require("../utils/serverVersions");
+        // Its own version; Version is the Jellyfin one it speaks (12.x), never it.
+        const v = parseVersion(info?.aiostreams?.version?.tag);
+        ok = !!v && !isNewer([4, 0, 0], v);
+    } catch {
+        /* unknown: not offered */
+    }
+    remoteControlByServer.set(address, { at: Date.now(), ok });
+    if (remoteControlByServer.size > 500) {
+        remoteControlByServer.delete(remoteControlByServer.keys().next().value);
+    }
+    return ok;
+}
+
+// Remux, a Jellyfin-compatible server that builds its titles from Stremio
+// addons, says so in its public info (RemuxVersion). It signs in and reads
+// like a Jellyfin; two things differ and are handled where they bite: it
+// ignores the date on "mark played", and it saves a title only once an app
+// opens it. Kept 10 minutes per address; a failed read isn't kept.
+const remuxByServer = new Map(); // address -> { at, yes }
+async function isRemux(address) {
+    const hit = remuxByServer.get(address);
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) {
+        return hit.yes;
+    }
+    let info;
+    try {
+        info = await jfRequest(address, "/System/Info/Public", { timeoutMs: 5000 });
+    } catch {
+        return false;
+    }
+    const yes = typeof info?.RemuxVersion === "string" && info.RemuxVersion.trim() !== "";
+    remuxByServer.set(address, { at: Date.now(), yes });
+    if (remuxByServer.size > 500) {
+        remuxByServer.delete(remuxByServer.keys().next().value);
+    }
+    return yes;
+}
+
 function createJellyfinProvider({
     serverUrl,
     token,
@@ -220,6 +278,31 @@ function createJellyfinProvider({
         const qs = new URLSearchParams({ userId: viewer.userId, ...params });
         const data = await call(`/Items?${qs}`, {}, viewer);
         return Array.isArray(data?.Items) ? data.Items : [];
+    }
+
+    // A title nobody has opened on Remux yet isn't in its library. Its search
+    // finds it by IMDb id (it asks its addons), and opening the hit is what
+    // makes Remux save it; from then on it is an ordinary item. Null on any
+    // other server, and for a title without an IMDb id.
+    async function openUnseen(baseId, kind) {
+        if (serverKind !== "jellyfin" || !/^tt\d+$/.test(baseId || "") || !(await isRemux(base))) {
+            return null;
+        }
+        const hits = await itemsQuery({
+            Fields: "ProviderIds",
+            IncludeItemTypes: kind,
+            Limit: "10",
+            Recursive: "true",
+            searchTerm: baseId,
+        }).catch(() => []);
+        const hit = hits.find(
+            (it) => it?.Id && stremioIdFromProviderIds(it.ProviderIds) === baseId
+        );
+        if (!hit) {
+            return null;
+        }
+        const item = await call(`/Items/${hit.Id}?userId=${userId}`).catch(() => null);
+        return item?.Id ? item : null;
     }
 
     async function resumeItems(viewer = self) {
@@ -619,24 +702,32 @@ function createJellyfinProvider({
         /**
          * Devices this sign-in can start a title on: its own sessions in any
          * Jellyfin app that takes remote commands (the official apps included),
-         * seen in the last 15 minutes. A real Jellyfin only - AIOStreams and
-         * AIOMetadata accept the commands but do nothing with them.
+         * seen in the last 15 minutes. A real Jellyfin, and AIOMetadata from 4.0,
+         * which passes the command on to the app; AIOStreams answers the commands
+         * but does nothing with them.
          */
         async controllableSessions() {
-            if (isAio) {
+            if (!(await takesRemoteControl(base, serverKind))) {
                 return [];
             }
             const sessions = await call(
                 `/Sessions?${new URLSearchParams({ ActiveWithinSeconds: "900", ControllableByUserId: userId })}`
             );
-            return (Array.isArray(sessions) ? sessions : [])
-                .filter((s) => s?.Id && s.SupportsRemoteControl && s.DeviceId !== device)
-                .map((s) => ({
-                    client: s.Client || null,
-                    device: s.DeviceName || "A device",
-                    id: s.Id,
-                    playing: s.NowPlayingItem?.Name || null,
-                }));
+            return (
+                (Array.isArray(sessions) ? sessions : [])
+                    .filter((s) => s?.Id && s.SupportsRemoteControl && s.DeviceId !== device)
+                    // AIOMetadata's main sign-in sees every profile's devices; each
+                    // person is offered only their own.
+                    .filter(
+                        (s) => serverKind !== "aiometadata" || normId(s.UserId) === normId(userId)
+                    )
+                    .map((s) => ({
+                        client: s.Client || null,
+                        device: s.DeviceName || "A device",
+                        id: s.Id,
+                        playing: s.NowPlayingItem?.Name || null,
+                    }))
+            );
         },
 
         /** A show's episodes by the show's item id: [{ itemId, season, episode }]. */
@@ -700,7 +791,9 @@ function createJellyfinProvider({
                 Limit: "5000",
                 Recursive: "true",
             });
-            const match = all.find((it) => stremioIdFromProviderIds(it.ProviderIds) === baseId);
+            const match =
+                all.find((it) => stremioIdFromProviderIds(it.ProviderIds) === baseId) ||
+                (await openUnseen(baseId, kind));
             if (!match) {
                 return null;
             }
@@ -716,6 +809,11 @@ function createJellyfinProvider({
                     (it.ParentIndexNumber == null || it.ParentIndexNumber === season)
             );
             return ep ? normId(ep.Id) : null;
+        },
+
+        /** Whether titles the server hasn't saved yet can still be found by IMDb id (Remux). */
+        async findsUnseenTitles() {
+            return serverKind === "jellyfin" && isRemux(base);
         },
         async getAddons() {
             return { addons: [], unsupported: true };
@@ -851,6 +949,15 @@ function createJellyfinProvider({
                 }));
         },
 
+        /** A title the server hasn't saved yet, found and saved: its item id, or null. */
+        async openUnseenTitle(stremioId, type) {
+            const item = await openUnseen(
+                splitStremioId(stremioId).base,
+                type === "series" ? "Series" : "Movie"
+            );
+            return item ? normId(item.Id) : null;
+        },
+
         /**
          * "This episode and every aired one before it" in one call instead of one
          * per episode. AIOStreams has it, and so does AIOMetadata (it offers the
@@ -872,14 +979,21 @@ function createJellyfinProvider({
 
         /** Starts an item on one of controllableSessions(). */
         async playOn(sessionId, itemId) {
-            if (isAio) {
+            if (!(await takesRemoteControl(base, serverKind))) {
                 throw Object.assign(
-                    new Error("Only a Jellyfin server can start a title on a device"),
+                    new Error(
+                        serverKind === "aiometadata"
+                            ? "AIOMetadata starts a title on a device from version 4.0"
+                            : "Only a Jellyfin server or AIOMetadata can start a title on a device"
+                    ),
                     { status: 400 }
                 );
             }
             await call(
-                `/Sessions/${encodeURIComponent(sessionId)}/Playing?${new URLSearchParams({ itemIds: itemId, playCommand: "PlayNow" })}`,
+                `/Sessions/${encodeURIComponent(sessionId)}/Playing?${new URLSearchParams([
+                    ["playCommand", "PlayNow"],
+                    ["itemIds", itemId],
+                ])}`,
                 { method: "POST" }
             );
             return true;
@@ -953,11 +1067,21 @@ function createJellyfinProvider({
         async setPlayedAt(itemId, at, profile = null) {
             const viewer = await viewerFor(profile);
             const date = at ? `&datePlayed=${encodeURIComponent(new Date(at).toISOString())}` : "";
-            return call(
+            const out = await call(
                 `/UserPlayedItems/${itemId}?userId=${viewer.userId}${date}`,
                 { method: "POST" },
                 viewer
             );
+            // Remux marks it played but dates it now, whatever date is sent above;
+            // it keeps a date given as the item's user data.
+            if (at && serverKind === "jellyfin" && (await isRemux(base))) {
+                await call(
+                    `/UserItems/${itemId}/UserData?userId=${viewer.userId}`,
+                    { body: { LastPlayedDate: new Date(at).toISOString() }, method: "POST" },
+                    viewer
+                );
+            }
+            return out;
         },
 
         /** Put a resume point on an item (0 clears it). */
@@ -1139,5 +1263,6 @@ module.exports = {
     encodePackedId,
     splitStremioId,
     stremioIdFromProviderIds,
+    takesRemoteControl,
     ticksToMs,
 };

@@ -19,24 +19,42 @@ import {
     StarIcon,
     XMarkIcon,
 } from "@heroicons/react/24/solid";
-import { FocusContext, useFocusable } from "@noriginmedia/norigin-spatial-navigation";
+import { FocusContext, setFocus, useFocusable } from "@noriginmedia/norigin-spatial-navigation";
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { TVFocusable } from "@/components/tv/TVFocusable";
+import { EpisodeTiles } from "@/components/ui/EpisodeTiles";
 import { ScrollRow } from "@/components/ui/ScrollRow";
-import { buildAioStreamsAppUrl } from "@/lib/aiostreamsLink";
 import {
-    type DiscoverItem,
-    api as defaultApi,
-    type MediaDetails,
-    type SeriesSeason,
+    TITLE_FOLD_RULE,
+    TITLE_MENU_ICONS,
+    TitleActions,
+    type TitleApp,
+    TitleFoldHeader,
+    type TitleViewer,
+    TitleWatching,
+} from "@/components/v2/TitleV2";
+import type { V2MenuItem } from "@/components/v2/V2Detail";
+import { buildAioStreamsAppUrl } from "@/lib/aiostreamsLink";
+import type {
+    ContinueWatchingItem,
+    DiscoverItem,
+    EpisodeResume,
+    MediaDetails,
+    SeriesSeason,
 } from "@/lib/api";
+import { api as defaultApi } from "@/lib/api";
 import { buildNuvioAppUrl, buildStremioAppUrl } from "@/lib/appLinks";
+import { usePageDesign } from "@/lib/arrange";
+import { copyToClipboard } from "@/lib/clipboard";
 import { useDragScroll } from "@/lib/hooks/useDragScroll";
+import { useIsMobile } from "@/lib/hooks/useIsMobile";
 import { useIsTV } from "@/lib/hooks/useIsTV";
 import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
 import { posterUrl as cachedPosterUrl } from "@/lib/posterUrl";
-import { AddToListButton } from "./AddToListButton";
+import { useAppOpenCheck } from "@/lib/useAppOpenCheck";
+import { AddToListButton, CatalogPickerMenu } from "./AddToListButton";
+import { AppOpenNote } from "./AppOpenNote";
 import { Badge } from "./Badge";
 import { CastMenu, type CastMenuTarget } from "./CastMenu";
 import { Modal } from "./Modal";
@@ -288,9 +306,9 @@ export function MediaDetailModal({
                         ...prev,
                         [tmdbId]: { id: row.id, muted: row.muted },
                     }));
-                    toast.success(
-                        `Following ${name} - you'll hear when they have something new out`
-                    );
+                    toast.success(`Following ${name}`, {
+                        line: "You’ll hear when they have something new out.",
+                    });
                 } else if (existing.muted) {
                     await api.muteFollow(existing.id, false);
                     setPersonFollows((prev) => ({
@@ -306,7 +324,7 @@ export function MediaDetailModal({
                         ...prev,
                         [tmdbId]: { ...existing, muted: true },
                     }));
-                    toast.success(`Muted ${name} - still followed, just quiet`);
+                    toast.success(`Muted ${name}`, { line: "Still followed, just quiet." });
                 }
             } catch (e) {
                 toast.error(e instanceof Error ? e.message : "Could not update following");
@@ -451,7 +469,48 @@ export function MediaDetailModal({
         enableWatchTogether,
     } = usePersonalFeatures();
     const isTV = useIsTV();
-    const inheritedFocusKey = useContext(FocusContext);
+    // v2 (Themes → Page design): who is on it, one main Open/Resume button,
+    // the folds. TV keeps Classic.
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
+    const isNarrow = useIsMobile(640);
+    // Everyone here with this title in Continue Watching - the "Watching" line
+    // and the app the main button opens.
+    const [householdOn, setHouseholdOn] = useState<ContinueWatchingItem[]>([]);
+    useEffect(() => {
+        if (!(v2 && isOpen && householdActions)) {
+            return;
+        }
+        let cancelled = false;
+        defaultApi
+            .getContinueWatching()
+            .then((r) => {
+                if (!cancelled) {
+                    setHouseholdOn(Array.isArray(r) ? r : []);
+                }
+            })
+            .catch(() => {
+                /* the line is additive - without it the window is just Open */
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [v2, isOpen, householdActions]);
+    // The app picked with the arrow: this visit, and remembered on this device.
+    const [sessionApp, setSessionApp] = useState<TitleApp | null>(null);
+    const [rememberedTitleApp, setRememberedTitleApp] = useState<TitleApp | null>(null);
+    useEffect(() => {
+        try {
+            const v = localStorage.getItem("slicksync-title-app");
+            if (v === "stremio" || v === "nuvio") {
+                setRememberedTitleApp(v);
+            }
+        } catch {
+            /* storage blocked: Stremio is the default */
+        }
+    }, []);
+    const [castOpen, setCastOpen] = useState(true);
+    const [catalogOpen, setCatalogOpen] = useState(false);
 
     // usePersonalFeatures resolves asynchronously (starts from a default of
     // true, then updates once the real Settings value loads) - the
@@ -486,11 +545,17 @@ export function MediaDetailModal({
     // modal open AND close. isTV is stable for the entire session (see
     // useIsTV), so the conditional hook call below never changes order for a
     // mounted component in practice.
+    // A focus boundary: the remote stays inside the open window. Without it,
+    // Right from the last button in a row (or Down past the last row) moved
+    // the remote onto the page behind while the window stayed open.
     const fallbackModalRef = useRef<HTMLDivElement>(null);
     const noopFocusModal = useCallback(() => undefined, []);
     // eslint-disable-next-line react-hooks/rules-of-hooks
-    const tvFocus = isTV ? useFocusable<object, HTMLDivElement>({ trackChildren: true }) : null;
+    const tvFocus = isTV
+        ? useFocusable<object, HTMLDivElement>({ isFocusBoundary: true, trackChildren: true })
+        : null;
     const modalRef = tvFocus ? tvFocus.ref : fallbackModalRef;
+    const inheritedFocusKey = useContext(FocusContext);
     const modalFocusKey = tvFocus?.focusKey ?? "media-detail-modal";
     const focusModal = tvFocus ? tvFocus.focusSelf : noopFocusModal;
     const hasFocusedChild = tvFocus ? tvFocus.hasFocusedChild : false;
@@ -560,7 +625,9 @@ export function MediaDetailModal({
                     details?.poster || effectiveFallbackPoster || null
                 );
                 setFollowRow({ id: row.id, muted: row.muted });
-                toast.success("Following - you'll hear when it's renewed, canceled or dated");
+                toast.success("Following", {
+                    line: "You’ll hear when it’s renewed, canceled or dated.",
+                });
             } else if (followRow.muted) {
                 await api.muteFollow(followRow.id, false);
                 setFollowRow({ ...followRow, muted: false });
@@ -570,7 +637,7 @@ export function MediaDetailModal({
                 // doesn't replay news already announced.
                 await api.muteFollow(followRow.id, true);
                 setFollowRow({ ...followRow, muted: true });
-                toast.success("Muted - still followed, just quiet");
+                toast.success("Muted", { line: "Still followed, just quiet." });
             }
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Could not update following");
@@ -638,11 +705,16 @@ export function MediaDetailModal({
     const [seasonsOpen, setSeasonsOpen] = useState(false);
     const [seasonsLoading, setSeasonsLoading] = useState(false);
     const [activeSeason, setActiveSeason] = useState<number | null>(null);
+    // The show's usual length, and where someone here stopped partway through.
+    const [seasonRuntime, setSeasonRuntime] = useState<number | null>(null);
+    const [seasonResume, setSeasonResume] = useState<EpisodeResume | null>(null);
     useEffect(() => {
         // Reset whenever the modal moves to a different title.
         setSeasons(null);
         setSeasonsOpen(false);
         setActiveSeason(null);
+        setSeasonRuntime(null);
+        setSeasonResume(null);
     }, [effectiveId]);
     const loadSeasons = async () => {
         setSeasonsOpen((v) => !v);
@@ -653,17 +725,23 @@ export function MediaDetailModal({
         try {
             const r = await api.getMediaEpisodes(effectiveId);
             setSeasons(r.seasons || []);
+            setSeasonRuntime(r.runtime ?? null);
+            setSeasonResume(r.resume ?? null);
             // Open on the season the current episode belongs to, falling back to
             // the first - landing on season 1 of a show you are deep into is the
             // kind of small wrongness that makes a feature feel unfinished.
             // MediaDetails carries the episode's title but not its numbers; the
             // season comes from the videoId the modal was opened with
             // (tt123:2:5), when there is one.
+            // Without one, the season someone here stopped partway through.
             const current = Number(String(effectiveVideoId || "").split(":")[1]);
+            const resumeSeason = r.resume?.season;
             setActiveSeason(
                 Number.isFinite(current) && r.seasons.some((x) => x.season === current)
                     ? current
-                    : (r.seasons[0]?.season ?? null)
+                    : resumeSeason != null && r.seasons.some((x) => x.season === resumeSeason)
+                      ? resumeSeason
+                      : (r.seasons[0]?.season ?? null)
             );
         } catch {
             setSeasons([]);
@@ -855,7 +933,9 @@ export function MediaDetailModal({
                 Array.from(wtSelected)
             );
             setWtHasPact(true);
-            toast.success("Spoiler guard on - anyone getting ahead now sets off the alarm");
+            toast.success("Spoiler guard on", {
+                line: "Anyone getting ahead now sets off the alarm.",
+            });
             // Frontier may exist immediately (members may have history) - refresh.
             const pacts = await api.getWatchTogether().catch(() => []);
             const pact = pacts.find((pt) => pt.showId === effectiveId);
@@ -878,7 +958,7 @@ export function MediaDetailModal({
             setWtSelected(new Set());
             setWtFrontier(null);
             setWtWaitingOn([]);
-            toast.success("Spoiler guard off - everyone is free to run ahead");
+            toast.success("Spoiler guard off", { line: "Everyone is free to run ahead." });
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Could not remove");
         } finally {
@@ -1237,6 +1317,10 @@ export function MediaDetailModal({
         setCollectionExpanded(false);
     }, [effectiveId]);
     useEffect(() => {
+        setSessionApp(null);
+        setCatalogOpen(false);
+    }, [effectiveId]);
+    useEffect(() => {
         if (!(isOpen && effectiveId)) {
             return;
         }
@@ -1248,9 +1332,11 @@ export function MediaDetailModal({
                 if (cancelled) {
                     return;
                 }
-                setSimilarItems(result.items);
-                setSimilarHasRealSignal(result.hasRealSignal);
+                // An odd answer leaves the section empty rather than taking the whole window down.
+                setSimilarItems(Array.isArray(result?.items) ? result.items : []);
+                setSimilarHasRealSignal(!!result?.hasRealSignal);
             })
+            .catch(() => {})
             .finally(() => {
                 if (!cancelled) {
                     setSimilarLoading(false);
@@ -1367,6 +1453,7 @@ export function MediaDetailModal({
     // Open in AIOStreams needs to know which AIOStreams servers people here use.
     const [aioServers, setAioServers] = useState<{ address: string; people: string[] }[]>([]);
     const [aioPickerOpen, setAioPickerOpen] = useState(false);
+    const { watch: watchAio, shown: aioNoteShown, hide: hideAioNote } = useAppOpenCheck(isTV);
     useEffect(() => {
         if (!(isOpen && householdActions)) {
             return;
@@ -1450,18 +1537,20 @@ export function MediaDetailModal({
         onClose();
     }, [onClose]);
 
+    // One picture: the one at the top, reaching down past the title and
+    // fading into a plain panel - no second copy behind the whole panel.
     return (
         <Modal
             ariaLabel={title || "Media details"}
-            backdropImage={isTrailerPlaying ? undefined : heroImage || undefined}
             hideCloseButton={isTrailerPlaying}
             isOpen={isOpen}
             lightweight
             onClose={handleClose}
+            sheet
             size="full"
         >
             <FocusContext.Provider value={isTV ? modalFocusKey : inheritedFocusKey}>
-                <div className="-mx-6 -mt-6" ref={isTV ? modalRef : undefined}>
+                <div className="-mx-6 -mt-6" data-fx-detail="" ref={isTV ? modalRef : undefined}>
                     {isTrailerPlaying && trailerId && trailerSrc ? (
                         // aspect-video (not a fixed height like the static hero below) -
                         // YouTube's player always keeps its actual video content at 16:9
@@ -1507,9 +1596,8 @@ export function MediaDetailModal({
                 still fully close the modal. */}
                             <button
                                 aria-label="Back to details"
-                                className="absolute right-2 bottom-2 z-10 rounded-md p-1 transition-colors"
+                                className="art-btn absolute right-2 bottom-2 z-10 rounded-md p-1 transition-colors"
                                 onClick={() => setIsTrailerPlaying(false)}
-                                style={{ background: "rgba(0,0,0,0.6)", color: "white" }}
                                 type="button"
                             >
                                 <XMarkIcon className="h-4 w-4" />
@@ -1517,23 +1605,29 @@ export function MediaDetailModal({
                         </div>
                     ) : (
                         heroImage && (
-                            <div className="relative h-40 w-full overflow-hidden rounded-t-2xl sm:h-56">
-                                <img
-                                    alt=""
-                                    className="h-full w-full object-cover"
-                                    decoding="async"
-                                    height={360}
-                                    src={heroImage}
-                                    style={{ objectPosition: "center 15%" }}
-                                    width={640}
-                                />
+                            <div className="relative h-40 w-full sm:h-56">
+                                {/* Taller than the space it takes: the picture carries on behind
+                the title and ratings below, fading out under them. */}
                                 <div
-                                    className="absolute inset-0"
-                                    style={{
-                                        background:
-                                            "linear-gradient(180deg, transparent 40%, var(--color-surface) 100%)",
-                                    }}
-                                />
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute inset-x-0 top-0 h-[262px] overflow-hidden rounded-t-2xl sm:h-[330px]"
+                                    data-fx-hero=""
+                                >
+                                    <img
+                                        alt=""
+                                        className="h-full w-full object-cover"
+                                        decoding="async"
+                                        src={heroImage}
+                                        style={{ objectPosition: "center 15%" }}
+                                    />
+                                    <div
+                                        className="absolute inset-0"
+                                        style={{
+                                            background:
+                                                "linear-gradient(180deg, transparent 30%, color-mix(in srgb, var(--color-surface) 55%, transparent) 62%, var(--color-surface) 100%)",
+                                        }}
+                                    />
+                                </div>
                                 {trailerId &&
                                     (isTV ? (
                                         <TVFocusable
@@ -1543,15 +1637,7 @@ export function MediaDetailModal({
                                                 setIsTrailerPlaying(true);
                                             }}
                                         >
-                                            <span
-                                                className="flex items-center gap-2 rounded-full px-5 py-2.5 font-medium text-sm"
-                                                style={{
-                                                    backdropFilter: "blur(4px)",
-                                                    background:
-                                                        "color-mix(in srgb, var(--color-surface) 60%, transparent)",
-                                                    color: "white",
-                                                }}
-                                            >
+                                            <span className="art-btn flex items-center gap-2 rounded-full px-5 py-2.5 font-medium text-sm">
                                                 <PlayIcon className="h-5 w-5" />
                                                 Play Trailer
                                             </span>
@@ -1560,23 +1646,16 @@ export function MediaDetailModal({
                                         <button
                                             aria-label="Play trailer"
                                             className="group absolute inset-0 flex items-center justify-center"
+                                            data-fx-wait=""
                                             onClick={() => {
                                                 setTrailerSrc(buildTrailerSrc(trailerId, false));
                                                 setIsTrailerPlaying(true);
                                             }}
                                             type="button"
                                         >
-                                            <span
-                                                className="flex items-center gap-2 rounded-full px-5 py-2.5 font-medium text-sm transition-transform group-hover:scale-105"
-                                                style={{
-                                                    backdropFilter: "blur(4px)",
-                                                    background:
-                                                        "color-mix(in srgb, var(--color-surface) 60%, transparent)",
-                                                    color: "white",
-                                                }}
-                                            >
+                                            <span className="art-btn flex items-center gap-2 rounded-full px-5 py-2.5 font-medium text-sm transition-transform group-hover:scale-105">
                                                 <PlayIcon className="h-5 w-5" />
-                                                Play Trailer
+                                                {v2 ? "Play trailer" : "Play Trailer"}
                                             </span>
                                         </button>
                                     ))}
@@ -1584,7 +1663,7 @@ export function MediaDetailModal({
                         )
                     )}
 
-                    <div className="px-6 pt-4 pb-2">
+                    <div className="relative z-[1] px-6 pt-4 pb-2">
                         {/* Only shown mid drill-down (came here via a "More Like This"
               poster) - closing the modal from a related title would
               otherwise just lose the original one entirely, one click from
@@ -1610,10 +1689,19 @@ export function MediaDetailModal({
                                     Back to {fallbackTitle}
                                 </button>
                             ))}
-                        <h2 className="font-bold font-display text-2xl text-default">{title}</h2>
+                        <h2
+                            className="font-bold font-display text-2xl text-default"
+                            style={
+                                heroImage && !isTrailerPlaying
+                                    ? { textShadow: "0 2px 12px rgba(0,0,0,.6)" }
+                                    : undefined
+                            }
+                        >
+                            {title}
+                        </h2>
                         {/* On a computer, Bookmark and Watched sit right under the title,
               where the eye lands first - not mixed in with the app buttons. */}
-                        {!(isTV || isLoading) && details?.imdb_id && hasPersonalPills && (
+                        {!(isTV || v2 || isLoading) && details?.imdb_id && hasPersonalPills && (
                             <div className="mt-2 hidden items-center gap-2 sm:flex">
                                 {personalPills}
                             </div>
@@ -1746,15 +1834,17 @@ export function MediaDetailModal({
                     mouse/touch on PC and Mobile, just not yet D-pad-reachable
                     on TV. ml-auto pins it to the row's right edge on wide
                     screens; it simply wraps onto its own line on narrow ones. */}
-                                    {enableReactions && (
+                                    {enableReactions && !v2 && (
                                         <div className="ml-auto flex items-center gap-1.5">
                                             <button
                                                 aria-label="Thumbs up"
+                                                aria-pressed={reaction === "happy"}
                                                 className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
                                                     reaction === "happy"
                                                         ? "bg-success/20 text-success ring-1 ring-success"
                                                         : "bg-surface-hover text-muted hover:bg-success/10"
                                                 } ${reactionBusy ? "cursor-wait opacity-60" : ""}`}
+                                                data-fx-mark=""
                                                 disabled={reactionBusy}
                                                 onClick={() => toggleReaction("happy")}
                                                 title="Thumbs up"
@@ -1764,11 +1854,13 @@ export function MediaDetailModal({
                                             </button>
                                             <button
                                                 aria-label="Thumbs down"
+                                                aria-pressed={reaction === "sad"}
                                                 className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
                                                     reaction === "sad"
                                                         ? "bg-error/20 text-error ring-1 ring-error"
                                                         : "bg-surface-hover text-muted hover:bg-error/10"
                                                 } ${reactionBusy ? "cursor-wait opacity-60" : ""}`}
+                                                data-fx-mark=""
                                                 disabled={reactionBusy}
                                                 onClick={() => toggleReaction("sad")}
                                                 title="Thumbs down"
@@ -1782,7 +1874,7 @@ export function MediaDetailModal({
 
                                 {/* On a phone, Bookmark, Watched and + Catalog are one row of
                   small pills straight after the ratings. */}
-                                {!isTV && details.imdb_id && (
+                                {!(isTV || v2) && details.imdb_id && (
                                     <div className="flex flex-nowrap items-center gap-1 sm:hidden">
                                         {personalPills}
                                         {householdActions && (
@@ -1806,6 +1898,211 @@ export function MediaDetailModal({
                   comment for why rent/buy is excluded. Links to TMDb's
                   JustWatch attribution page, required by their API terms
                   when this data is displayed. */}
+
+                                {/* v2: who here is on it, then one main button in the right app
+                  with Watchlist and Follow beside it, thumbs and the rest in
+                  the menu. */}
+                                {v2 &&
+                                    details.imdb_id &&
+                                    (() => {
+                                        const imdb = details.imdb_id!;
+                                        const aioKind: "movie" | "series" =
+                                            effectiveType === "movie" ? "movie" : "series";
+                                        const here = householdOn.filter(
+                                            (i) => i.showId === effectiveId
+                                        );
+                                        const lead = here[0];
+                                        const leadApp: TitleApp | null = lead
+                                            ? lead.providerType === "nuvio"
+                                                ? "nuvio"
+                                                : "stremio"
+                                            : null;
+                                        const app: TitleApp =
+                                            sessionApp ??
+                                            leadApp ??
+                                            rememberedTitleApp ??
+                                            "stremio";
+                                        const ep = lead?.nextEpisode || lead?.lastWatched || null;
+                                        const epText = ep ? `S${ep.season} E${ep.episode}` : "";
+                                        const label = lead
+                                            ? effectiveType === "series" && epText
+                                                ? `${lead.resume === false ? "Continue with" : "Resume"} ${epText}`
+                                                : "Resume"
+                                            : "Open";
+                                        const hrefs: Record<TitleApp, string> = {
+                                            nuvio:
+                                                lead && leadApp === "nuvio" && lead.appUrl
+                                                    ? lead.appUrl
+                                                    : buildNuvioAppUrl(imdb, effectiveType),
+                                            stremio:
+                                                lead && leadApp === "stremio" && lead.appUrl
+                                                    ? lead.appUrl
+                                                    : buildStremioAppUrl(imdb, effectiveType),
+                                        };
+                                        const viewers: TitleViewer[] = here.map((i) => {
+                                            const e = i.nextEpisode || i.lastWatched;
+                                            return {
+                                                line:
+                                                    effectiveType === "series" && e
+                                                        ? `${i.resume === false ? "is up to" : "is on"} S${e.season} E${e.episode}`
+                                                        : "is partway through",
+                                                name: i.username,
+                                            };
+                                        });
+                                        const menu: V2MenuItem[] = [];
+                                        if (enableWatchedIndicators && selfWatched !== null) {
+                                            menu.push({
+                                                disabled: selfWatchedBusy,
+                                                icon: TITLE_MENU_ICONS.watched,
+                                                label: selfWatched
+                                                    ? "Mark not watched"
+                                                    : "Mark watched",
+                                                onClick: toggleSelfWatched,
+                                            });
+                                        }
+                                        menu.push({
+                                            icon: TITLE_MENU_ICONS.catalog,
+                                            label: "Add to a catalog",
+                                            onClick: () => setCatalogOpen((v) => !v),
+                                        });
+                                        menu.push({
+                                            icon: TITLE_MENU_ICONS.share,
+                                            label: "Share",
+                                            onClick: async () => {
+                                                const url = `https://www.imdb.com/title/${imdb}`;
+                                                const name =
+                                                    details.title || effectiveFallbackTitle;
+                                                try {
+                                                    if (
+                                                        typeof navigator !== "undefined" &&
+                                                        typeof navigator.share === "function"
+                                                    ) {
+                                                        await navigator.share({ title: name, url });
+                                                        return;
+                                                    }
+                                                } catch {
+                                                    /* cancelled or unavailable: copy it instead */
+                                                }
+                                                if (await copyToClipboard(url)) {
+                                                    toast.success("Link copied");
+                                                } else {
+                                                    toast.error("Could not copy the link");
+                                                }
+                                            },
+                                        });
+                                        if (householdActions) {
+                                            menu.push({
+                                                icon: TITLE_MENU_ICONS.notInterested,
+                                                label: "Not interested",
+                                                onClick: async () => {
+                                                    try {
+                                                        await defaultApi.markNotInterested(
+                                                            effectiveId,
+                                                            effectiveType
+                                                        );
+                                                        toast.success("Got it", {
+                                                            line: "This won’t be suggested again.",
+                                                        });
+                                                    } catch (e) {
+                                                        toast.error(
+                                                            e instanceof Error
+                                                                ? e.message
+                                                                : "Could not save that"
+                                                        );
+                                                    }
+                                                },
+                                            });
+                                        }
+                                        return (
+                                            <>
+                                                <TitleWatching viewers={viewers} />
+                                                <TitleActions
+                                                    app={app}
+                                                    extra={
+                                                        <OpenWithButton
+                                                            imdbId={imdb}
+                                                            type={aioKind}
+                                                        />
+                                                    }
+                                                    follow={
+                                                        effectiveType === "series"
+                                                            ? {
+                                                                  busy: followBusy,
+                                                                  label: followRow
+                                                                      ? followRow.muted
+                                                                          ? "Muted"
+                                                                          : "Following"
+                                                                      : "Follow",
+                                                                  on:
+                                                                      !!followRow &&
+                                                                      !followRow.muted,
+                                                                  onClick: toggleFollow,
+                                                                  title: followRow
+                                                                      ? followRow.muted
+                                                                          ? "Alerts muted - tap to turn them back on"
+                                                                          : "Following - tap to mute"
+                                                                      : "Follow - hear when this is renewed, canceled or dated",
+                                                              }
+                                                            : undefined
+                                                    }
+                                                    hrefs={hrefs}
+                                                    isNarrow={isNarrow}
+                                                    label={label}
+                                                    menu={menu}
+                                                    onPickApp={(a) => {
+                                                        setSessionApp(a);
+                                                        setRememberedTitleApp(a);
+                                                        try {
+                                                            localStorage.setItem(
+                                                                "slicksync-title-app",
+                                                                a
+                                                            );
+                                                        } catch {
+                                                            /* not remembered */
+                                                        }
+                                                    }}
+                                                    reactions={
+                                                        enableReactions
+                                                            ? {
+                                                                  busy: reactionBusy,
+                                                                  onToggle: toggleReaction,
+                                                                  value: reaction,
+                                                              }
+                                                            : undefined
+                                                    }
+                                                    watchlist={
+                                                        enableWatchlist
+                                                            ? {
+                                                                  busy: watchlistBusy,
+                                                                  on: inWatchlist,
+                                                                  onClick: toggleWatchlist,
+                                                              }
+                                                            : undefined
+                                                    }
+                                                />
+                                                {catalogOpen && (
+                                                    <div
+                                                        className="rounded-xl border border-default p-2"
+                                                        data-mh-root=""
+                                                        style={{
+                                                            background:
+                                                                "var(--color-surface-hover)",
+                                                        }}
+                                                    >
+                                                        <CatalogPickerMenu
+                                                            item={{
+                                                                id: effectiveId,
+                                                                name: effectiveFallbackTitle,
+                                                                poster:
+                                                                    effectiveFallbackPoster || null,
+                                                                type: effectiveType,
+                                                            }}
+                                                        />
+                                                    </div>
+                                                )}
+                                            </>
+                                        );
+                                    })()}
 
                                 {/* Anime extras: the next-episode countdown AniList publishes
                   exact air times for (better than a vague date), and the
@@ -1912,7 +2209,8 @@ export function MediaDetailModal({
                   purple for Stremio, blue/orange for Nuvio - rather than the
                   generic accent color, so these read as "this specific
                   provider" the same way the badges already do. */}
-                                {details.imdb_id &&
+                                {!v2 &&
+                                    details.imdb_id &&
                                     (() => {
                                         // sm:w-auto justify-center on each control - the mobile
                                         // grid below (2 columns) needs every cell's control to fill
@@ -1946,6 +2244,7 @@ export function MediaDetailModal({
                                                 aria-label={opts.title}
                                                 aria-pressed={opts.on}
                                                 className={`flex items-center justify-center gap-1.5 ${opts.label ? "px-3" : "w-10"} h-10 shrink-0 rounded-lg transition-colors ${opts.on ? "ibtn-tint-on" : "ibtn-tint-off"} ${opts.busy ? "cursor-wait opacity-60" : ""}`}
+                                                data-fx-mark=""
                                                 disabled={opts.busy}
                                                 onClick={opts.onClick}
                                                 style={
@@ -2107,6 +2406,7 @@ export function MediaDetailModal({
                                                 <a
                                                     className={aioClass}
                                                     href={aioLinks[0].url}
+                                                    onClick={() => watchAio(aioLinks[0].url)}
                                                     style={aioStyle}
                                                     tabIndex={isTV ? -1 : undefined}
                                                 >
@@ -2134,7 +2434,10 @@ export function MediaDetailModal({
                                                                 tabIndex={-1}
                                                                 type="button"
                                                             />
-                                                            <div className="absolute left-0 z-50 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-default bg-surface p-2 shadow-xl sm:right-0 sm:left-auto">
+                                                            <div
+                                                                className="absolute left-0 z-50 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-default bg-surface p-2 shadow-xl sm:right-0 sm:left-auto"
+                                                                data-mh-root=""
+                                                            >
                                                                 <p className="px-1.5 pb-1 font-semibold text-default text-sm">
                                                                     Open in AIOStreams on…
                                                                 </p>
@@ -2143,9 +2446,10 @@ export function MediaDetailModal({
                                                                         className="flex items-center gap-2.5 rounded-lg px-2 py-2 hover:bg-surface-hover"
                                                                         href={srv.url}
                                                                         key={srv.address}
-                                                                        onClick={() =>
-                                                                            setAioPickerOpen(false)
-                                                                        }
+                                                                        onClick={() => {
+                                                                            setAioPickerOpen(false);
+                                                                            watchAio(srv.url);
+                                                                        }}
                                                                     >
                                                                         <span className="min-w-0 flex-1">
                                                                             <span className="block truncate text-default text-sm">
@@ -2220,12 +2524,22 @@ export function MediaDetailModal({
                                                     {aioLinks.length === 1 && (
                                                         <TVFocusable
                                                             onEnterPress={() => {
+                                                                watchAio(aioLinks[0].url);
                                                                 window.location.href =
                                                                     aioLinks[0].url;
                                                             }}
                                                         >
                                                             {aioBtn}
                                                         </TVFocusable>
+                                                    )}
+                                                    {/* Play on a device, when a Jellyfin app is open on one. */}
+                                                    <OpenWithButton
+                                                        imdbId={details.imdb_id!}
+                                                        isTV
+                                                        type={aioType}
+                                                    />
+                                                    {aioNoteShown && (
+                                                        <AppOpenNote isTV onClose={hideAioNote} />
                                                     )}
                                                 </div>
                                             );
@@ -2308,29 +2622,83 @@ export function MediaDetailModal({
                   the list is only fetched on expand - see loadSeasons. */}
                                 {effectiveType === "series" && (
                                     <div
-                                        className="rounded-xl"
-                                        style={{ background: "var(--color-surface-hover)" }}
+                                        className={v2 ? TITLE_FOLD_RULE : "rounded-xl"}
+                                        style={
+                                            v2
+                                                ? undefined
+                                                : { background: "var(--color-surface-hover)" }
+                                        }
                                     >
-                                        <button
-                                            className="flex w-full items-center justify-between gap-3 p-3 text-left"
-                                            onClick={loadSeasons}
-                                            type="button"
-                                        >
-                                            <span className="font-medium text-default text-sm">
-                                                Seasons &amp; episodes
-                                                {seasons && seasons.length > 0 && (
-                                                    <span className="font-normal text-muted text-xs">
-                                                        {" "}
-                                                        · {seasons.length} season
-                                                        {seasons.length === 1 ? "" : "s"}
-                                                    </span>
-                                                )}
-                                            </span>
-                                            <ChevronDownIcon
-                                                className={`h-4 w-4 shrink-0 transition-transform ${seasonsOpen ? "rotate-180" : ""}`}
-                                                style={{ color: "var(--color-text-muted)" }}
+                                        {v2 && (
+                                            <TitleFoldHeader
+                                                note={
+                                                    seasons && seasons.length > 0
+                                                        ? `${seasons.length} season${seasons.length === 1 ? "" : "s"} · ${seasons.reduce((n, x) => n + x.episodes.length, 0)} episodes`
+                                                        : undefined
+                                                }
+                                                onToggle={loadSeasons}
+                                                open={seasonsOpen}
+                                                title="Seasons and episodes"
                                             />
-                                        </button>
+                                        )}
+                                        {!v2 &&
+                                            (() => {
+                                                // A remote stop on a TV, like the window's other folds.
+                                                const header = (
+                                                    <button
+                                                        className="flex w-full items-center justify-between gap-3 p-3 text-left"
+                                                        onClick={loadSeasons}
+                                                        type="button"
+                                                    >
+                                                        <span className="font-medium text-default text-sm">
+                                                            Seasons &amp; episodes
+                                                            {seasons && seasons.length > 0 && (
+                                                                <span className="font-normal text-muted text-xs">
+                                                                    {" "}
+                                                                    · {seasons.length} season
+                                                                    {seasons.length === 1
+                                                                        ? ""
+                                                                        : "s"}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                        <ChevronDownIcon
+                                                            className={`h-4 w-4 shrink-0 transition-transform ${seasonsOpen ? "rotate-180" : ""}`}
+                                                            style={{
+                                                                color: "var(--color-text-muted)",
+                                                            }}
+                                                        />
+                                                    </button>
+                                                );
+                                                // Down goes to the season's pill: the remote scores by
+                                                // centers, so on its own it skips the pills on the left
+                                                // for the first full-width tile.
+                                                const down = (direction: string) => {
+                                                    if (
+                                                        direction !== "down" ||
+                                                        !seasonsOpen ||
+                                                        !seasons?.length ||
+                                                        activeSeason == null
+                                                    ) {
+                                                        return true;
+                                                    }
+                                                    try {
+                                                        setFocus(`ep-season-${activeSeason}`);
+                                                    } catch {}
+                                                    return false;
+                                                };
+                                                return isTV ? (
+                                                    <TVFocusable
+                                                        className="block w-full"
+                                                        onArrowPress={down}
+                                                        onEnterPress={loadSeasons}
+                                                    >
+                                                        {header}
+                                                    </TVFocusable>
+                                                ) : (
+                                                    header
+                                                );
+                                            })()}
 
                                         {seasonsOpen && (
                                             <div className="px-3 pb-3">
@@ -2352,86 +2720,109 @@ export function MediaDetailModal({
                                                     seasons.length > 0 && (
                                                         <>
                                                             <ScrollRow className="flex gap-1.5 pb-2">
-                                                                {seasons.map((s) => (
-                                                                    <button
-                                                                        className={`whitespace-nowrap rounded-lg px-2.5 py-1 font-medium text-xs ${activeSeason === s.season ? "bg-primary text-white" : "bg-surface text-muted"}`}
-                                                                        key={s.season}
-                                                                        onClick={() =>
-                                                                            setActiveSeason(
-                                                                                s.season
-                                                                            )
-                                                                        }
-                                                                        type="button"
-                                                                    >
-                                                                        Season {s.season}
-                                                                        {s.watchedCount > 0 && (
-                                                                            <span
-                                                                                className={
-                                                                                    activeSeason ===
+                                                                {seasons.map((s) => {
+                                                                    const pill = (
+                                                                        <button
+                                                                            className={`whitespace-nowrap rounded-lg px-2.5 py-1 font-medium text-xs ${activeSeason === s.season ? "bg-primary-solid text-white" : "bg-surface text-muted"}`}
+                                                                            key={s.season}
+                                                                            onClick={() =>
+                                                                                setActiveSeason(
                                                                                     s.season
-                                                                                        ? "opacity-80"
-                                                                                        : "opacity-60"
-                                                                                }
-                                                                            >
-                                                                                {" "}
-                                                                                · {s.watchedCount}/
-                                                                                {s.episodes.length}
-                                                                            </span>
-                                                                        )}
-                                                                    </button>
-                                                                ))}
-                                                            </ScrollRow>
-                                                            <div className="max-h-56 space-y-px overflow-y-auto pr-1">
-                                                                {seasons
-                                                                    .find(
-                                                                        (s) =>
-                                                                            s.season ===
-                                                                            activeSeason
-                                                                    )
-                                                                    ?.episodes.map((ep) => (
-                                                                        <div
-                                                                            className={`flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-surface-hover ${ep.watched ? "ep-watched" : "ep-unwatched"}`}
-                                                                            key={`${ep.season}-${ep.episode}`}
+                                                                                )
+                                                                            }
+                                                                            type="button"
                                                                         >
-                                                                            <span
-                                                                                className="w-10 shrink-0 text-xs tabular-nums"
-                                                                                style={{
-                                                                                    color: "var(--color-text-muted)",
-                                                                                }}
-                                                                            >
-                                                                                E
-                                                                                {String(
-                                                                                    ep.episode
-                                                                                ).padStart(2, "0")}
-                                                                            </span>
-                                                                            <span className="min-w-0 flex-1 truncate text-default text-xs">
-                                                                                {ep.title ||
-                                                                                    `Episode ${ep.episode}`}
-                                                                            </span>
-                                                                            {ep.released && (
+                                                                            Season {s.season}
+                                                                            {s.watchedCount > 0 && (
                                                                                 <span
-                                                                                    className="shrink-0 text-[11px]"
-                                                                                    style={{
-                                                                                        color: "var(--color-text-subtle)",
-                                                                                    }}
+                                                                                    className={
+                                                                                        activeSeason ===
+                                                                                        s.season
+                                                                                            ? "opacity-80"
+                                                                                            : "opacity-60"
+                                                                                    }
                                                                                 >
-                                                                                    {new Date(
-                                                                                        ep.released
-                                                                                    ).getFullYear() ||
-                                                                                        ""}
+                                                                                    {" "}
+                                                                                    ·{" "}
+                                                                                    {s.watchedCount}
+                                                                                    /
+                                                                                    {
+                                                                                        s.episodes
+                                                                                            .length
+                                                                                    }
                                                                                 </span>
                                                                             )}
-                                                                            {ep.watched && (
-                                                                                <CheckCircleIcon
-                                                                                    className="h-4 w-4 shrink-0"
-                                                                                    style={{
-                                                                                        color: "var(--color-success)",
-                                                                                    }}
-                                                                                />
-                                                                            )}
-                                                                        </div>
-                                                                    ))}
-                                                            </div>
+                                                                        </button>
+                                                                    );
+                                                                    return isTV ? (
+                                                                        <TVFocusable
+                                                                            className="shrink-0"
+                                                                            focusKey={`ep-season-${s.season}`}
+                                                                            key={s.season}
+                                                                            onEnterPress={() =>
+                                                                                setActiveSeason(
+                                                                                    s.season
+                                                                                )
+                                                                            }
+                                                                        >
+                                                                            {pill}
+                                                                        </TVFocusable>
+                                                                    ) : (
+                                                                        pill
+                                                                    );
+                                                                })}
+                                                            </ScrollRow>
+                                                            {(() => {
+                                                                const cur = seasons.find(
+                                                                    (s) => s.season === activeSeason
+                                                                );
+                                                                if (!(cur && details.imdb_id)) {
+                                                                    return null;
+                                                                }
+                                                                // v2 opens the one app its main button uses; the original
+                                                                // design offers both, like its Open in buttons.
+                                                                const lead = householdOn.find(
+                                                                    (i) => i.showId === effectiveId
+                                                                );
+                                                                const leadApp = lead
+                                                                    ? lead.providerType === "nuvio"
+                                                                        ? "nuvio"
+                                                                        : "stremio"
+                                                                    : null;
+                                                                const one =
+                                                                    sessionApp ??
+                                                                    leadApp ??
+                                                                    rememberedTitleApp ??
+                                                                    "stremio";
+                                                                return (
+                                                                    <EpisodeTiles
+                                                                        aboveFocusKey={`ep-season-${cur.season}`}
+                                                                        apps={
+                                                                            v2
+                                                                                ? [one]
+                                                                                : [
+                                                                                      "stremio",
+                                                                                      "nuvio",
+                                                                                  ]
+                                                                        }
+                                                                        episodes={cur.episodes}
+                                                                        imdbId={details.imdb_id}
+                                                                        isTV={isTV}
+                                                                        key={cur.season}
+                                                                        resume={seasonResume}
+                                                                        runtime={seasonRuntime}
+                                                                        season={cur.season}
+                                                                        started={
+                                                                            !!seasonResume ||
+                                                                            seasons.some(
+                                                                                (s) =>
+                                                                                    s.watchedCount >
+                                                                                    0
+                                                                            )
+                                                                        }
+                                                                    />
+                                                                );
+                                                            })()}
                                                         </>
                                                     )}
                                             </div>
@@ -2445,45 +2836,75 @@ export function MediaDetailModal({
                                 {effectiveType === "series" && enableWatchTogether && (
                                     <div
                                         className={
-                                            wtOpen
-                                                ? "rounded-xl border border-default bg-surface-hover/40"
-                                                : ""
+                                            v2
+                                                ? TITLE_FOLD_RULE
+                                                : wtOpen
+                                                  ? "rounded-xl border border-default bg-surface-hover/40"
+                                                  : ""
                                         }
                                     >
-                                        <button
-                                            className={
-                                                wtOpen
-                                                    ? "flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
-                                                    : "inline-flex items-center gap-2 rounded-lg bg-surface-hover px-3 py-1.5 text-left transition-colors"
-                                            }
-                                            onClick={() => {
-                                                setWtOpen((v) => !v);
-                                                if (!wtOpen) {
-                                                    loadWatchTogether();
+                                        {v2 && (
+                                            <TitleFoldHeader
+                                                icon={
+                                                    <ShieldCheckIcon
+                                                        className={`h-4 w-4 shrink-0 ${wtHasPact ? "text-primary" : "text-muted"}`}
+                                                    />
                                                 }
-                                            }}
-                                            type="button"
-                                        >
-                                            <div className="flex min-w-0 items-center gap-2">
-                                                <ShieldCheckIcon
-                                                    className={`h-4 w-4 shrink-0 ${wtHasPact ? "text-primary" : "text-muted"}`}
-                                                />
-                                                <span className="font-medium text-default text-sm">
-                                                    Spoiler guard
-                                                </span>
-                                                {wtHasPact && (
-                                                    <span className="truncate text-muted text-xs">
-                                                        {wtSelected.size} people
-                                                        {wtFrontier
-                                                            ? ` · everyone is at S${wtFrontier.season}E${wtFrontier.episode}${wtWaitingOn.length ? ` (waiting on ${wtWaitingOn.join(", ")})` : ""}`
-                                                            : " · not everyone has started yet"}
+                                                note={
+                                                    wtHasPact
+                                                        ? `${wtSelected.size} people${wtFrontier ? ` · everyone is at S${wtFrontier.season}E${wtFrontier.episode}${wtWaitingOn.length ? ` (waiting on ${wtWaitingOn.join(", ")})` : ""}` : " · not everyone has started yet"}`
+                                                        : "Set up"
+                                                }
+                                                onToggle={() => {
+                                                    setWtOpen((v) => !v);
+                                                    if (!wtOpen) {
+                                                        loadWatchTogether();
+                                                    }
+                                                }}
+                                                open={wtOpen}
+                                                title="Spoiler guard"
+                                            />
+                                        )}
+                                        {!v2 && (
+                                            <button
+                                                className={
+                                                    wtOpen
+                                                        ? "flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+                                                        : "inline-flex items-center gap-2 rounded-lg bg-surface-hover px-3 py-1.5 text-left transition-colors"
+                                                }
+                                                onClick={() => {
+                                                    setWtOpen((v) => !v);
+                                                    if (!wtOpen) {
+                                                        loadWatchTogether();
+                                                    }
+                                                }}
+                                                type="button"
+                                            >
+                                                <div className="flex min-w-0 items-center gap-2">
+                                                    <ShieldCheckIcon
+                                                        className={`h-4 w-4 shrink-0 ${wtHasPact ? "text-primary" : "text-muted"}`}
+                                                    />
+                                                    <span className="font-medium text-default text-sm">
+                                                        Spoiler guard
                                                     </span>
-                                                )}
-                                            </div>
-                                            <span className="shrink-0 text-muted text-xs">
-                                                {wtOpen ? "Hide" : wtHasPact ? "Edit" : "Set up"}
-                                            </span>
-                                        </button>
+                                                    {wtHasPact && (
+                                                        <span className="truncate text-muted text-xs">
+                                                            {wtSelected.size} people
+                                                            {wtFrontier
+                                                                ? ` · everyone is at S${wtFrontier.season}E${wtFrontier.episode}${wtWaitingOn.length ? ` (waiting on ${wtWaitingOn.join(", ")})` : ""}`
+                                                                : " · not everyone has started yet"}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <span className="shrink-0 text-muted text-xs">
+                                                    {wtOpen
+                                                        ? "Hide"
+                                                        : wtHasPact
+                                                          ? "Edit"
+                                                          : "Set up"}
+                                                </span>
+                                            </button>
+                                        )}
                                         {wtOpen && (
                                             <div className="px-3 pb-3">
                                                 <p className="mb-2 text-muted text-xs">
@@ -2588,12 +3009,21 @@ export function MediaDetailModal({
                                 )}
 
                                 {details.cast && details.cast.length > 0 && (
-                                    <div>
-                                        <p className="mb-2 text-base text-muted">Cast</p>
+                                    <div className={v2 ? TITLE_FOLD_RULE : undefined}>
+                                        {v2 ? (
+                                            <TitleFoldHeader
+                                                note={String(details.cast.length)}
+                                                onToggle={() => setCastOpen((o) => !o)}
+                                                open={castOpen}
+                                                title="Cast"
+                                            />
+                                        ) : (
+                                            <p className="mb-2 text-base text-muted">Cast</p>
+                                        )}
                                         <div
                                             // Room above and left of the photos: the row hides what
                                             // overflows it, and the hover ring sits outside the photo.
-                                            className="no-scrollbar -mt-1.5 -ml-1 flex cursor-grab select-none gap-4 overflow-x-auto pt-1.5 pr-6 pb-1 pl-1 active:cursor-grabbing"
+                                            className={`no-scrollbar -mt-1.5 -ml-1 flex cursor-grab gap-4 overflow-x-auto pt-1.5 pr-6 pb-1 pl-1 active:cursor-grabbing select-none${v2 && !castOpen ? "hidden" : ""}`}
                                             onPointerDown={handleCastPointerDown}
                                             onPointerMove={handleCastPointerMove}
                                             onPointerUp={handleCastPointerUp}
@@ -2605,6 +3035,7 @@ export function MediaDetailModal({
                                                 return (
                                                     <button
                                                         className={`w-24 shrink-0 text-center ${clickable ? "group/cast cursor-pointer" : "cursor-default"}`}
+                                                        data-hold={clickable ? "450" : undefined}
                                                         disabled={!clickable}
                                                         key={member.name}
                                                         // Only a real click (not a drag) fires - the cast row's
@@ -2755,7 +3186,7 @@ export function MediaDetailModal({
                                         )}
                                         {personView && (
                                             <div
-                                                className="mt-4 scroll-mt-4 rounded-xl border border-default bg-surface-hover/40 p-3"
+                                                className={`mt-4 rounded-xl border border-default bg-surface-hover/40 p-3 scroll-mt-4${v2 && !castOpen ? "hidden" : ""}`}
                                                 ref={personPanelRef}
                                             >
                                                 <div className="mb-2 flex items-center justify-between">
@@ -3204,6 +3635,9 @@ export function MediaDetailModal({
                         )}
                     </div>
                 </div>
+                {/* While the details load the window keeps its full height: without this
+          it opened short, sat there until they arrived, then jumped to full size. */}
+                {isLoading && <div aria-hidden="true" style={{ height: "100dvh" }} />}
             </FocusContext.Provider>
         </Modal>
     );

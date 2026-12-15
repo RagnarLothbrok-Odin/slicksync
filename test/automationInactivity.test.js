@@ -17,6 +17,7 @@ const NOW = Date.parse("2026-10-05T12:00:00Z");
 
 function world({ users, activity = [], rules }) {
     const runs = [];
+    const store = { sync: "{}" };
     const table = (rows, field) => ({
         groupBy: async ({ where }) => {
             const m = new Map();
@@ -32,14 +33,19 @@ function world({ users, activity = [], rules }) {
         },
     });
     const prisma = {
+        appAccount: {
+            findUnique: async () => ({ sync: store.sync }),
+            update: async ({ data }) => {
+                store.sync = data.sync;
+            },
+        },
         automationRule: { findMany: async () => rules },
+        // The "already fired" marker lives in the account's settings, not in the
+        // (pruned) run log - the log is deliberately never read here.
         automationRun: {
-            findFirst: async ({ where }) =>
-                runs.find(
-                    (r) =>
-                        r.ruleId === where.ruleId &&
-                        where.AND.every((c) => r.payload.includes(c.payload.contains))
-                ) || null,
+            findFirst: async () => {
+                throw new Error("the run log must not be consulted");
+            },
         },
         episodeWatchHistory: table([], "watchedAt"),
         movieWatchHistory: table([], "watchedAt"),
@@ -54,7 +60,7 @@ function world({ users, activity = [], rules }) {
         runs.push({ payload: JSON.stringify(payload), ruleId: opts.ruleId });
         return { fired: 1 };
     };
-    return { emit, fired, prisma };
+    return { emit, fired, prisma, runs, store };
 }
 
 const rule = {
@@ -94,6 +100,14 @@ test("fires once per quiet stretch, and again only after they come back and go q
         "active again"
     );
     assert.equal(await runInactivityCheck(w.prisma, { emit: w.emit, now: NOW + 33 * DAY }), 1);
+});
+
+test("pruning the run log does not make a quiet stretch fire again", async () => {
+    const activity = [{ accountId: "acc", createdAt: new Date(NOW - 45 * DAY), userId: "ann" }];
+    const w = world({ activity, rules: [rule], users: [person("ann")] });
+    assert.equal(await runInactivityCheck(w.prisma, { emit: w.emit, now: NOW }), 1);
+    w.runs.length = 0; // dbMaintenance pruned every run
+    assert.equal(await runInactivityCheck(w.prisma, { emit: w.emit, now: NOW + 3600e3 }), 0);
 });
 
 test("skips the recently active, a future end date, and counts never-watched from when they were added", async () => {

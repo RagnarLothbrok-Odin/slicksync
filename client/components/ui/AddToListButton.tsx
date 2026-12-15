@@ -126,7 +126,7 @@ export function CatalogPickerMenu({
                                 type="button"
                             >
                                 <span
-                                    className={`flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border ${active ? "border-primary bg-primary" : "border-default"}`}
+                                    className={`flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border ${active ? "border-primary-solid bg-primary-solid" : "border-default"}`}
                                 >
                                     {active && <CheckIcon className="h-3 w-3 text-white" />}
                                 </span>
@@ -215,14 +215,11 @@ export function AddToListButton({
             {open && (
                 <>
                     {/* Click-away backdrop */}
-                    <button
-                        aria-label="Close popup"
-                        className="fixed inset-0 z-40 border-0 bg-transparent p-0"
-                        onClick={() => setOpen(false)}
-                        tabIndex={-1}
-                        type="button"
-                    />
-                    <div className="absolute left-0 z-50 mt-2 max-h-72 w-60 overflow-y-auto rounded-xl border border-default bg-surface p-1.5 shadow-xl">
+                    <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+                    <div
+                        className="absolute left-0 z-50 mt-2 max-h-72 w-60 overflow-y-auto rounded-xl border border-default bg-surface p-1.5 shadow-xl"
+                        data-mh-root=""
+                    >
                         <CatalogPickerMenu item={item} />
                     </div>
                 </>

@@ -2,10 +2,10 @@
 
 import { ChartPieIcon, PuzzlePieceIcon, UsersIcon } from "@heroicons/react/24/outline";
 import { motion } from "framer-motion";
-import type { TooltipPayloadEntry, TooltipValueType } from "recharts";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { Badge, StatCard } from "@/components/ui";
 import type { AddonStat, ResourceStat } from "@/lib/api";
+import { CHART_TOOLTIP_LABEL_STYLE, CHART_TOOLTIP_STYLE } from "@/lib/chartTooltip";
 
 interface AddonPerformanceCardProps {
     activeAddons: number;
@@ -134,21 +134,12 @@ export function AddonPerformanceCard({
                                     ))}
                                 </Pie>
                                 <Tooltip
-                                    formatter={(
-                                        value: TooltipValueType | undefined,
-                                        name: string | number | undefined,
-                                        props: TooltipPayloadEntry
-                                    ) => {
-                                        const payload: unknown = props.payload;
-                                        const percentage =
-                                            typeof payload === "object" &&
-                                            payload !== null &&
-                                            "percentage" in payload &&
-                                            typeof payload.percentage === "number"
-                                                ? payload.percentage
-                                                : 0;
-                                        return [`${value ?? 0} (${percentage}%)`, name ?? ""];
-                                    }}
+                                    contentStyle={CHART_TOOLTIP_STYLE}
+                                    formatter={(value: any, name: any, props: any) => [
+                                        `${value} (${props.payload.percentage}%)`,
+                                        name,
+                                    ]}
+                                    labelStyle={CHART_TOOLTIP_LABEL_STYLE}
                                 />
                             </PieChart>
                         </ResponsiveContainer>

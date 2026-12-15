@@ -23,6 +23,7 @@ const BELL_TYPE_BY_TOGGLE = {
     notifyOnActivity: "activity",
     notifyOnBackup: "task",
     notifyOnInvite: "invite",
+    notifyOnMosaic: "recap",
     notifyOnNewDevice: "device",
     notifyOnProxyHealth: "proxy",
     notifyOnSync: "sync",

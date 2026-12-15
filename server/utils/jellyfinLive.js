@@ -69,8 +69,10 @@ function liveViewings(userIds = null) {
                 itemId: v.itemId,
                 itemName: v.itemName,
                 itemType: v.itemType,
-                observedAt: new Date(entry.at).toISOString(),
+                observedAt: entry.at,
                 paused: v.paused === true,
+                // When playback stood at positionMs: now, since it was just moved on.
+                positionAt: v.paused ? entry.at : now,
                 // Where it was at the last pass, moved on by the time since unless paused.
                 positionMs: v.paused
                     ? v.positionMs

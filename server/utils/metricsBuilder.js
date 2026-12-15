@@ -1,13 +1,14 @@
+const { checkpointSavedAt, RECENT_ACTIVITY_WINDOW_MS } = require("./playbackEvidence");
 // Shared metrics builder used by both /users/metrics and /ext/metrics.json
 // Consumes cached libraries (from activityMonitor + libraryCache) and only
 // falls back to Stremio API when cache is missing.
 
-const { StremioAPIClient: _StremioAPIClient } = require("stremio-api-client");
-const { checkpointSavedAt, RECENT_ACTIVITY_WINDOW_MS } = require("./playbackEvidence");
-const { getCachedLibrary, setCachedLibrary: _setCachedLibrary } = require("./libraryCache");
+const { StremioAPIClient } = require("stremio-api-client");
+const { getCachedLibrary, setCachedLibrary } = require("./libraryCache");
+const { libraryItemFor, nuvioProfileFor, latestProfileLabels } = require("./profileLabels");
 const { fetchKitsuMetadata } = require("./kitsuUtils");
 const { enrichPostersFromCinemeta } = require("./libraryHelpers");
-const { getAccountDateString, resolveAccountTimezone } = require("./dateUtils");
+const { getAccountDateString, getAccountDayKey, resolveAccountTimezone } = require("./dateUtils");
 const {
     calculateAddonAnalytics,
     calculateServerHealth,
@@ -20,6 +21,57 @@ const {
 } = require("./enhancedMetrics");
 const { buildStremioLinks, buildNuvioAppUrl } = require("./appLinks");
 const { hasReachedEnd } = require("./sessionTracker");
+
+// The big reads below come back in pages of this many rows. Prisma turns a
+// query's whole answer into objects in one go, and for 100,000-200,000 rows
+// that held the server for over a second at a time - every other request
+// waited. Page by page, it gets a turn in between.
+const READ_PAGE = 10_000;
+
+/**
+ * findMany({ where, select, orderBy: { [field]: dir }, take }) read in pages,
+ * continuing past the last page's time. Rows sharing a page's last time are
+ * read as one group, so none is skipped or repeated. Order among rows with the
+ * same time is whatever the database gives, as with a single read.
+ */
+async function findManyInPages(
+    model,
+    { where, select, field, dir = "desc", take = Number.POSITIVE_INFINITY }
+) {
+    const out = [];
+    const ms = (v) => new Date(v).getTime();
+    let edge = null;
+    while (out.length < take) {
+        const want = Math.min(READ_PAGE, take - out.length);
+        const pageWhere =
+            edge == null
+                ? where
+                : { AND: [where, { [field]: { [dir === "desc" ? "lt" : "gt"]: edge } }] };
+        let rows = await model.findMany({
+            where: pageWhere,
+            ...(select ? { select } : {}),
+            orderBy: { [field]: dir },
+            take: want,
+        });
+        if (rows.length < want || out.length + rows.length >= take) {
+            out.push(...rows);
+            break;
+        }
+        edge = rows.at(-1)[field];
+        rows = rows.filter((r) => ms(r[field]) !== ms(edge));
+        const ties = await model.findMany({
+            where: { AND: [where, { [field]: edge }] },
+            ...(select ? { select } : {}),
+        });
+        for (const r of rows) {
+            out.push(r);
+        }
+        for (const r of ties) {
+            out.push(r);
+        }
+    }
+    return out.length > take ? out.slice(0, take) : out;
+}
 
 // Helper function to extract base item ID (for series, strip season/episode info)
 function getBaseItemId(itemId, itemType) {
@@ -367,6 +419,137 @@ function generateAlerts(userLifecycle, topContent, engagement, period) {
 // rather than no limit, so no account can ask for an unbounded response.
 const ACTIVITY_TAKE = 5000;
 const ACTIVITY_TAKE_DEEP = 100_000;
+// The deep read comes in steps, each reaching further back than the last, so
+// one scroll past the end never asks for the whole ceiling at once: a
+// 100,000-row build sent ~110MB and held the server for seconds at a time.
+// Each step is another 20,000 rows - far more than anyone scrolls through
+// before the next one is needed.
+const ACTIVITY_DEEP_STEP = 20_000;
+
+/** How many rows a deep read takes: step 1, 2, 3... (true counts as step 1). */
+function deepActivityTake(step) {
+    const n = step === true ? 1 : Math.floor(Number(step));
+    if (!Number.isFinite(n) || n < 1) {
+        return ACTIVITY_TAKE;
+    }
+    return Math.min(ACTIVITY_TAKE + n * ACTIVITY_DEEP_STEP, ACTIVITY_TAKE_DEEP);
+}
+
+// Now Playing for Nuvio when only Nuvio's own saves are known (see buildNowPlaying).
+const NUVIO_RECENT_MS = 5 * 60 * 1000;
+const NOW_PLAYING_DONE_RATIO = 0.92;
+
+/** This person's library from the last read, read once per build. */
+function cachedLibraryOf(accountIdValue, user, libraries) {
+    if (!libraries.has(user.id)) {
+        libraries.set(user.id, getCachedLibrary(accountIdValue || "default", user) || []);
+    }
+    return libraries.get(user.id);
+}
+
+/** Nuvio's own save time for this session's title, from the library read, in ms (null when unknown). */
+function nuvioCheckpointAt(accountIdValue, user, session, libraries) {
+    const item = libraryItemFor(cachedLibraryOf(accountIdValue, user, libraries), session.itemId);
+    const at = Date.parse(item?.state?.lastWatched || "");
+    return Number.isFinite(at) ? at : null;
+}
+
+/**
+ * The Stremio profile playing this title for a person: of the person's own
+ * library and those of the profiles counting for them, the copy of the title
+ * saved last is the one playing - the same choice the session read makes
+ * (activityMonitor's getSessionLibrary). Their own copy is the main profile,
+ * named only when their account has more than one profile; null when no
+ * library holds the title yet.
+ */
+function stremioProfileFor(accountIdValue, user, itemId, logins, mainName, libraries) {
+    const theirs = logins.filter((l) => l.__recordAs === user.id);
+    if (!(theirs.length || mainName)) {
+        return null;
+    }
+    let best = null;
+    let bestAt = -1;
+    const consider = (library, label) => {
+        const item = libraryItemFor(library, itemId);
+        if (!item) {
+            return;
+        }
+        const at = new Date(item.state?.lastWatched || item._mtime || 0).getTime() || 0;
+        if (at > bestAt) {
+            bestAt = at;
+            best = label;
+        }
+    };
+    consider(cachedLibraryOf(accountIdValue, user, libraries), mainName || null);
+    for (const login of theirs) {
+        consider(cachedLibraryOf(accountIdValue, login, libraries), login.__profileLabel);
+    }
+    return best;
+}
+
+/** Drops Nuvio-save-only cards older than 5 minutes, and all but the newest per person. */
+function nuvioOnlyCards(rows, now) {
+    const newest = new Map();
+    for (const r of rows) {
+        if (typeof r.nuvioSavedAt !== "number") {
+            continue;
+        }
+        const id = r.user?.id;
+        if (!newest.has(id) || r.nuvioSavedAt > newest.get(id)) {
+            newest.set(id, r.nuvioSavedAt);
+        }
+    }
+    return rows.filter((r) => {
+        if (!("nuvioSavedAt" in r)) {
+            return true;
+        }
+        if (typeof r.nuvioSavedAt !== "number") {
+            return false;
+        }
+        return now - r.nuvioSavedAt < NUVIO_RECENT_MS && r.nuvioSavedAt === newest.get(r.user?.id);
+    });
+}
+
+// A paused Stremio card that only its saves stand behind goes after this long
+// (a stop looks the same as a pause), or after the longer time while the proxy
+// still has the stream open, since AIOStreams can hold one open for hours.
+const STREMIO_PAUSED_MS = 5 * 60 * 1000;
+const STREMIO_PAUSED_WITH_STREAM_MS = 20 * 60 * 1000;
+
+/** A card's fields from Stremio's saves (stremioSaves.js), or null when they say nothing. */
+function stremioSaveFields(user, session, now) {
+    if ((user.providerType || "stremio") !== "stremio") {
+        return null;
+    }
+    const seen = require("./stremioSaves").viewing(user.id, session.itemId, session.videoId, now);
+    if (!seen) {
+        return null;
+    }
+    if (seen.ended) {
+        return { stremioEnded: true };
+    }
+    return {
+        lastPosition: seen.positionMs,
+        source: "stremio-saves",
+        stremioSavedAt: seen.savedAt,
+        ...(seen.paused
+            ? { paused: true, reportedAtTimestamp: seen.savedAt }
+            : { positionAt: seen.savedAt, reportedAtTimestamp: seen.checkedAt }),
+    };
+}
+
+/** Drops paused Stremio cards past their time. Everything else passes. */
+function stremioSaveCards(rows, now) {
+    return rows.filter((r) => {
+        if (r.source !== "stremio-saves" || r.paused !== true) {
+            return true;
+        }
+        return (
+            now - r.stremioSavedAt <
+            (r.carriedByProxy ? STREMIO_PAUSED_WITH_STREAM_MS : STREMIO_PAUSED_MS)
+        );
+    });
+}
 
 /**
  * Who is watching what right now, for one account. Built from live state
@@ -377,21 +560,36 @@ const ACTIVITY_TAKE_DEEP = 100_000;
  */
 async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
     const nowPlaying = [];
-    // Keep the evidence separate: library checkpoints establish recent
-    // activity, proxy connections establish streaming activity, and player
-    // reports establish playback state. Direct reports take priority when
-    // sources describe the same video; none turns a checkpoint into a pause.
+    const libraries = new Map();
+    // "Now Playing" is seeded from BOTH signals, because neither covers
+    // everything on its own:
+    //   - The AIOStreams proxy sees streams it carries open/close in real time
+    //     (accurate liveness), but never sees content routed outside it - e.g.
+    //     usenet via newznab, which bypasses the proxy entirely.
+    //   - Native tracking sees anything the provider records, but only learns of
+    //     a session at the provider's checkpoint (at stop, for Nuvio) and then
+    //     holds it "active" for its whole freshness window (~15 min).
+    // So native is seeded here, and mergeProxyNowPlaying below reconciles them:
+    // the proxy wins for content it carries (including suppressing the stale
+    // native echo of a stream it knows already ended - which is what made an
+    // exited stream linger), while native survives untouched for content the
+    // proxy never carried. Native remains the sole source of history/duration.
     const userMap = new Map(activeUsers.map((u) => [u.id, u]));
 
     let activeSessionsFromDb = [];
     try {
-        activeSessionsFromDb = await prisma.watchSession.findMany({
-            orderBy: { startTime: "desc" },
-            where: {
-                accountId: accountIdValue || "default",
-                isActive: true,
-            },
-        });
+        // Sorted here rather than in SQL: with ORDER BY startTime, SQLite walks
+        // the (accountId, startTime) index through every session the account
+        // ever had to find the few open ones - 1.3 s on 200,000 rows. Without
+        // it, the (accountId, isActive) index answers directly.
+        activeSessionsFromDb = (
+            await prisma.watchSession.findMany({
+                where: {
+                    accountId: accountIdValue || "default",
+                    isActive: true,
+                },
+            })
+        ).sort((a, b) => b.startTime.getTime() - a.startTime.getTime());
     } catch (error) {
         console.warn(
             "[MetricsBuilder] Failed to fetch active sessions from database:",
@@ -413,11 +611,29 @@ async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
         if (hasReachedEnd(session.lastPosition, session.totalDuration)) {
             continue;
         }
+        // Into the credits counts as finished for this panel (Continue Watching
+        // treats 92% the same way); the session itself still closes as before.
+        if (
+            Number(session.totalDuration) > 0 &&
+            Number(session.lastPosition) >= Number(session.totalDuration) * NOW_PLAYING_DONE_RATIO
+        ) {
+            continue;
+        }
         // Someone on a Jellyfin-compatible server has a real live signal - the
         // server's own sessions list, added below - so a session only kept open
         // by the library read's freshness window would leave a
         // finished viewing on screen long after it stopped.
         if (user.providerType === "jellyfin") {
+            continue;
+        }
+        const nuvioSavedAt =
+            user.providerType === "nuvio"
+                ? (nuvioCheckpointAt(accountIdValue, user, session, libraries) ??
+                  session.updatedAt?.getTime() ??
+                  null)
+                : null;
+        const fromSaves = stremioSaveFields(user, session, Date.now());
+        if (fromSaves?.stremioEnded) {
             continue;
         }
 
@@ -471,6 +687,15 @@ async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
             videoId: session.videoId ?? null,
             watchedAt: session.startTime.toISOString(),
             watchedAtTimestamp: session.startTime.getTime(),
+            // When the provider's checkpoint was last written, for the "Last seen"
+            // label on the cards. For Nuvio that is Nuvio's own save time, which a
+            // background refresh of the session row can't move forward.
+            ...(nuvioSavedAt == null
+                ? session.updatedAt
+                    ? { reportedAtTimestamp: session.updatedAt.getTime() }
+                    : {}
+                : { nuvioSavedAt, reportedAtTimestamp: nuvioSavedAt }),
+            ...(fromSaves || {}),
             // Same episode-aware deep-link builder Continue Watching already uses
             // (server/utils/appLinks.js) - not the plain client-side one, which
             // has no season/episode parameter at all for series.
@@ -491,6 +716,21 @@ async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
         });
     }
 
+    // Stremio's own player events (utils/stremioAddonEvents.js) are a live
+    // signal for what the library only learns at a checkpoint: a title Stremio
+    // said it stopped is not playing, whatever the library still holds active.
+    // Only titles those events named are touched.
+    try {
+        const { stremioMark } = require("./stremioAddonEvents");
+        for (let i = nowPlaying.length - 1; i >= 0; i--) {
+            if (stremioMark(nowPlaying[i].user.id, nowPlaying[i].item.id) === "ended") {
+                nowPlaying.splice(i, 1);
+            }
+        }
+    } catch (error) {
+        console.warn("[MetricsBuilder] Failed to apply Stremio stops:", error.message);
+    }
+
     // AIOStreams' own apps (Odin, Infuse, Swiftfin, its desktop app) report
     // playback through Watch State, which none of the above can see - see
     // utils/watchState.js liveViewings(). Added before the proxy merge, so a
@@ -498,8 +738,13 @@ async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
     //
     // A Jellyfin server's own sessions list does the same for people signed in
     // to one - see utils/jellyfinLive.js.
+    //
+    // So do Stremio's own player events, with the player's real position, which
+    // replaces the library's checkpoint for the same title (the library stays
+    // the record; this is only what is on screen).
     try {
         const { liveViewings } = require("./watchState");
+        const { stremioMark } = require("./stremioAddonEvents");
         const jellyfinViewings = require("./jellyfinLive")
             .liveViewings(activeUsers.map((u) => u.id))
             .map((v) => ({ ...v, source: "jellyfin" }));
@@ -511,6 +756,8 @@ async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
             if (!user) {
                 continue;
             }
+            const fromStremio =
+                v.source !== "jellyfin" && stremioMark(v.userId, v.itemId) === "live";
             // Player reports outrank library checkpoints. Replace only the
             // matching video; another device may be playing a different episode.
             for (let i = nowPlaying.length - 1; i >= 0; i--) {
@@ -536,12 +783,12 @@ async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
                 lastPosition: v.positionMs,
                 playback: {
                     evidence: v.source === "jellyfin" ? "player" : "event",
-                    observedAt: v.observedAt || null,
+                    observedAt: v.observedAt ? new Date(v.observedAt).toISOString() : null,
                     position: v.paused ? "reported" : "estimated",
-                    positionUpdatedAt: v.observedAt || null,
+                    positionUpdatedAt: v.observedAt ? new Date(v.observedAt).toISOString() : null,
                     state: v.paused ? "paused" : "playing",
                 },
-                source: v.source || "aiostreams",
+                source: v.source || (fromStremio ? "stremio" : "aiostreams"),
                 totalDuration: v.durationMs,
                 user: {
                     avatarUrl: user.avatarUrl || null,
@@ -554,6 +801,29 @@ async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
                 videoId: v.videoId,
                 watchedAt: v.startedAt.toISOString(),
                 watchedAtTimestamp: v.startedAt.getTime(),
+                // When the player was last heard from, and whether it said paused -
+                // only what the player itself reported, for the cards' freshness line.
+                ...(typeof v.observedAt === "number" || v.observedAt instanceof Date
+                    ? {
+                          reportedAtTimestamp: new Date(v.observedAt).getTime(),
+                          // Where the position stood and when; the card counts on from it
+                          // while playing. A position already moved on to now says so
+                          // (positionAt) - counting from the report as well added the time
+                          // since twice.
+                          ...(typeof v.positionMs === "number"
+                              ? {
+                                    positionAt:
+                                        typeof v.positionAt === "number"
+                                            ? v.positionAt
+                                            : new Date(v.observedAt).getTime(),
+                                }
+                              : {}),
+                      }
+                    : {}),
+                ...(v.paused === true ? { paused: true } : {}),
+                ...(typeof v.playingUntil === "number"
+                    ? { playingUntilTimestamp: v.playingUntil }
+                    : {}),
                 // The device and app it's playing on, when the server says (Jellyfin does).
                 ...(v.device ? { device: v.device } : {}),
                 // A Jellyfin app has no link to open a title with, and a Stremio or
@@ -635,6 +905,99 @@ async function buildNowPlaying(prisma, accountIdValue, activeUsers) {
         console.warn("[MetricsBuilder] Failed to merge proxy now playing:", error.message);
     }
 
+    // A card that only Nuvio's own saves stand behind (the proxy, a Jellyfin
+    // server and the AIOStreams apps all have live signals and replaced theirs
+    // in the merge above): Nuvio saves when someone pauses, stops or leaves the
+    // app, so the card means "paused or stopped a moment ago". It shows for
+    // 5 minutes after that save, and only the newest save per person shows.
+    const keep = stremioSaveCards(nuvioOnlyCards(nowPlaying, Date.now()), Date.now());
+    nowPlaying.length = 0;
+    nowPlaying.push(...keep);
+
+    // Which profile is playing: for a Nuvio person, the profile Nuvio's library
+    // says last played this title (several profiles can count as one person,
+    // so the person's newest history label is only the one used last). For a
+    // Stremio person with profiles, the profile whose library saved the title
+    // last (stremioProfileFor), and nothing when that isn't known: their newest
+    // history label could be another profile's. Anyone else, or a Nuvio title
+    // the library doesn't have yet, gets the profile their watch history last
+    // recorded.
+    try {
+        const acc = accountIdValue || "default";
+        const isStremio = (u) => !!u && (u.providerType || "stremio") === "stremio";
+        const stremioIds = nowPlaying
+            .map((np) => np.user?.id)
+            .filter((id) => isStremio(userMap.get(id)));
+        const sp = require("./stremioProfiles");
+        const [latest, mainNames, logins] = await Promise.all([
+            latestProfileLabels(
+                prisma,
+                acc,
+                nowPlaying.map((np) => np.user?.id)
+            ),
+            stremioIds.length ? sp.mainProfileNames(prisma, acc, stremioIds) : new Map(),
+            // The profiles' own sign-ins, worked out from the Stremio sign-ins'
+            // fields, which the list of people here doesn't carry.
+            stremioIds.length
+                ? prisma.user
+                      .findMany({
+                          select: {
+                              id: true,
+                              providerType: true,
+                              stremioAccountId: true,
+                              stremioAuthKey: true,
+                              stremioProfileId: true,
+                          },
+                          where: { accountId: acc, isActive: true },
+                      })
+                      .then((people) => sp.trackedLogins(prisma, acc, people))
+                : [],
+        ]);
+        for (const np of nowPlaying) {
+            const user = userMap.get(np.user?.id);
+            if (
+                isStremio(user) &&
+                (mainNames.has(user.id) || logins.some((l) => l.__recordAs === user.id))
+            ) {
+                const label = stremioProfileFor(
+                    accountIdValue,
+                    user,
+                    np.item?.id,
+                    logins,
+                    mainNames.get(user.id),
+                    libraries
+                );
+                if (label) {
+                    np.profileLabel = label;
+                }
+                continue;
+            }
+            const playing =
+                user?.providerType === "nuvio"
+                    ? nuvioProfileFor(cachedLibraryOf(accountIdValue, user, libraries), np.item?.id)
+                    : null;
+            const label = playing || latest.get(np.user?.id);
+            if (label) {
+                np.profileLabel = label;
+            }
+        }
+    } catch (error) {
+        console.warn("[MetricsBuilder] Failed to read profile names:", error.message);
+    }
+
+    // The title's runtime and the episode's name, and how far in when the app
+    // hasn't said (an estimate, shown only - see utils/nowPlayingEstimate.js).
+    // After the merge, so nothing above mistakes an estimate for a checkpoint.
+    try {
+        const { addEstimate, prepareEstimates } = require("./nowPlayingEstimate");
+        await prepareEstimates(nowPlaying);
+        for (const np of nowPlaying) {
+            addEstimate(np, np.watchedAtTimestamp);
+        }
+    } catch (error) {
+        console.warn("[MetricsBuilder] Failed to add Now Playing estimates:", error.message);
+    }
+
     // Most recent first.
     nowPlaying.sort((a, b) => b.watchedAtTimestamp - a.watchedAtTimestamp);
     return nowPlaying;
@@ -695,7 +1058,7 @@ async function buildMetricsForAccount({
     decrypt: _decrypt,
     deepActivity = false,
 }) {
-    const activityTake = deepActivity ? ACTIVITY_TAKE_DEEP : ACTIVITY_TAKE;
+    const activityTake = deepActivity ? deepActivityTake(deepActivity) : ACTIVITY_TAKE;
     if (!accountId) {
         throw new Error("accountId is required to build metrics");
     }
@@ -863,8 +1226,9 @@ async function buildMetricsForAccount({
             };
         }
 
-        watchActivities = await prisma.watchActivity.findMany({
-            orderBy: { date: "asc" },
+        watchActivities = await findManyInPages(prisma.watchActivity, {
+            dir: "asc",
+            field: "date",
             select: {
                 createdAt: true,
                 date: true,
@@ -915,6 +1279,21 @@ async function buildMetricsForAccount({
         const userItemSet = new Set(); // Track unique user+item combinations for counting
         const userItemByDay = new Map(); // Track unique items per day per user
         const userMap = new Map(allUsers.map((u) => [u.id, u]));
+        // Worked out once, not once per row: a long history is 200,000 rows and
+        // only a few hundred distinct days.
+        const earliestDayStr = earliestWatchActivityDate
+            ? earliestWatchActivityDate.toISOString().split("T")[0]
+            : null;
+        const dayStrings = new Map();
+        const dayStringOf = (d) => {
+            const ms = d.getTime();
+            let str = dayStrings.get(ms);
+            if (str === undefined) {
+                str = d.toISOString().split("T")[0];
+                dayStrings.set(ms, str);
+            }
+            return str;
+        };
 
         for (const activity of watchActivities) {
             const userId = activity.userId;
@@ -926,7 +1305,7 @@ async function buildMetricsForAccount({
             }
 
             const itemId = activity.itemId;
-            const date = activity.date.toISOString().split("T")[0];
+            const date = dayStringOf(activity.date);
             let watchTime = activity.watchTimeSeconds || 0;
             const itemType = activity.itemType;
 
@@ -972,9 +1351,7 @@ async function buildMetricsForAccount({
 
             // Only count items and watch time if the date is on or after the earliest tracking date
             const activityDateStr = date;
-            const shouldCount =
-                !earliestWatchActivityDate ||
-                activityDateStr >= earliestWatchActivityDate.toISOString().split("T")[0];
+            const shouldCount = !earliestDayStr || activityDateStr >= earliestDayStr;
 
             if (shouldCount) {
                 watchActivityByUser[userId].dates.add(date);
@@ -1332,6 +1709,11 @@ async function buildMetricsForAccount({
     }
 
     let recentActivity = [];
+    // Entries whose figure is one day's own record because the title was also
+    // watched on another day. A session cannot raise these: it holds the whole
+    // sitting, which for a film watched across midnight includes the other
+    // day's time (that day already has its own card).
+    const dayRecordEntries = new WeakSet();
     // Whether any read the feed is built from came back full. A read that
     // returns exactly its cap almost certainly had more behind it, which is
     // how the Activity page knows there is older history worth asking for
@@ -1339,13 +1721,13 @@ async function buildMetricsForAccount({
     let activityTruncated = false;
     try {
         const [episodeHistoryRaw, movieHistoryRaw] = await Promise.all([
-            prisma.episodeWatchHistory.findMany({
-                orderBy: { watchedAt: "desc" },
+            findManyInPages(prisma.episodeWatchHistory, {
+                field: "watchedAt",
                 take: activityTake, // Activity page needs deep history (UI lazily renders)
                 where: { accountId: accountIdValue, watchedAt: { gte: startDate } },
             }),
-            prisma.movieWatchHistory.findMany({
-                orderBy: { watchedAt: "desc" },
+            findManyInPages(prisma.movieWatchHistory, {
+                field: "watchedAt",
                 take: activityTake,
                 where: { accountId: accountIdValue, watchedAt: { gte: startDate } },
             }),
@@ -1388,6 +1770,21 @@ async function buildMetricsForAccount({
         // (deleted/recreated connection) instead of falling back to showing
         // their raw database ID as a display name.
         const userMap = new Map(allUsers.map((u) => [u.id, u]));
+        // Watches from a Stremio sign-in whose account has other profiles are the
+        // main profile's: named as such, the way the other profiles' are.
+        const mainProfileNames = await require("./stremioProfiles")
+            .mainProfileNames(
+                prisma,
+                accountIdValue,
+                allUsers.filter((u) => (u.providerType || "stremio") === "stremio").map((u) => u.id)
+            )
+            .catch((error) => {
+                console.warn(
+                    "[MetricsBuilder] Failed to read Stremio profile names:",
+                    error.message
+                );
+                return new Map();
+            });
 
         const episodeEntries = episodeHistory
             .filter((ep) => userMap.has(ep.userId))
@@ -1421,7 +1818,7 @@ async function buildMetricsForAccount({
                         season: ep.season,
                         type: "series",
                     },
-                    profileLabel: ep.profileLabel || null,
+                    profileLabel: ep.profileLabel || mainProfileNames.get(ep.userId) || null,
                     user: {
                         avatarUrl: user.avatarUrl || null,
                         colorIndex: user.colorIndex || 0,
@@ -1456,7 +1853,7 @@ async function buildMetricsForAccount({
                         season: null,
                         type: "movie",
                     },
-                    profileLabel: m.profileLabel || null,
+                    profileLabel: m.profileLabel || mainProfileNames.get(m.userId) || null,
                     rewatchCount: m.rewatchCount || 0,
                     user: {
                         avatarUrl: user.avatarUrl || null,
@@ -1513,7 +1910,7 @@ async function buildMetricsForAccount({
         // rows simply do not match any entry below and are skipped.
         let extraDayEntries = [];
         try {
-            const activityRaw = await prisma.watchActivity.findMany({
+            const activityRaw = await findManyInPages(prisma.watchActivity, {
                 // Bounded like the two history reads above it, which this one was
                 // not: on all-time it read every row ever recorded, and the feed it
                 // builds is sent whole to the browser. Measured on two years of
@@ -1521,7 +1918,7 @@ async function buildMetricsForAccount({
                 // has to receive and parse before the page appears. Newest first, so
                 // what a cap would ever drop is the oldest end of a feed nobody
                 // scrolls to.
-                orderBy: { date: "desc" },
+                field: "date",
                 select: {
                     date: true,
                     itemId: true,
@@ -1568,22 +1965,34 @@ async function buildMetricsForAccount({
             const keyOf = (userId, itemId, videoId, day) =>
                 `${userId}\u0000${itemId}\u0000${videoId || ""}\u0000${day}`;
             const secondsByKey = new Map();
+            // The same totals grouped by (user, item, episode), so each entry
+            // below reads only its own days. Scanning every key for every entry
+            // was entries x keys - on a deep read that is billions of string
+            // compares and never finished.
+            const daysByPrefix = new Map();
             for (const row of activity) {
-                const k = keyOf(
-                    row.userId,
-                    row.itemId,
-                    row.videoId,
-                    new Date(row.date).toISOString().slice(0, 10)
-                );
+                const day = new Date(row.date).toISOString().slice(0, 10);
+                // A film's rows can carry its own id as the videoId, while its History
+                // entry has none: the same title, so they share a key.
+                const videoId = row.videoId === row.itemId ? "" : row.videoId;
+                const k = keyOf(row.userId, row.itemId, videoId, day);
                 secondsByKey.set(k, (secondsByKey.get(k) || 0) + (row.watchTimeSeconds || 0));
+                const prefix = keyOf(row.userId, row.itemId, videoId, "");
+                let days = daysByPrefix.get(prefix);
+                if (!days) {
+                    days = new Map();
+                    daysByPrefix.set(prefix, days);
+                }
+                days.set(day, secondsByKey.get(k));
             }
 
             for (const entry of [...movieEntries, ...episodeEntries]) {
-                const ownDay = getAccountDateString(
+                const ownDay = getAccountDayKey(
                     new Date(entry.watchedAtTimestamp),
                     accountTimeZone
                 );
                 const prefix = `${entry.user.id}\u0000${entry.item.id}\u0000${entry.videoId || ""}\u0000`;
+                const days = daysByPrefix.get(prefix);
 
                 // Upgrade the History row's OWN day to the per-day total when that is
                 // larger. Its durationSeconds is backfilled from a matching proxy
@@ -1597,16 +2006,22 @@ async function buildMetricsForAccount({
                 // max(), never sum(): both numbers describe the SAME viewing, so
                 // adding them would double-count. Same rule the cross-pipeline session
                 // merge further down already follows.
+                //
+                // Except when the title was also watched on another day: the History
+                // figure is the most it ever reached across all of those days, so on
+                // the day it moved to it showed earlier days' time as that day's (a
+                // film finished in 23 minutes read 2h 39m). Then the day's own record
+                // is the card's.
                 const ownDaySeconds = secondsByKey.get(prefix + ownDay) || 0;
-                if (ownDaySeconds > (entry.durationSeconds || 0)) {
+                const otherDays = !!days && [...days.keys()].some((day) => day !== ownDay);
+                if (otherDays && ownDaySeconds > 0) {
+                    entry.durationSeconds = ownDaySeconds;
+                    dayRecordEntries.add(entry);
+                } else if (ownDaySeconds > (entry.durationSeconds || 0)) {
                     entry.durationSeconds = ownDaySeconds;
                 }
 
-                for (const [key, seconds] of secondsByKey) {
-                    if (!key.startsWith(prefix)) {
-                        continue;
-                    }
-                    const day = key.slice(prefix.length);
+                for (const [day, seconds] of days || []) {
                     // Its own day is handled above - it keeps the real clock time from
                     // the History row rather than becoming a second, date-only card.
                     if (day === ownDay) {
@@ -1616,22 +2031,29 @@ async function buildMetricsForAccount({
                         continue;
                     }
 
-                    extraDayEntries.push({
+                    const extra = {
                         ...entry,
                         // Only the surviving History row knows how it ended and how many
                         // rewatches there have been; asserting either for a historical day
                         // would be inventing detail we do not have.
                         completed: null,
                         dateOnly: true,
+                        day,
                         debridService: undefined,
                         durationSeconds: seconds,
                         rewatchCount: 0,
-                        // Local midnight of that day. WatchActivity stores the day only,
-                        // never a time, so dateOnly tells the UI to render a date and NOT
-                        // invent a "12:00 AM" that would read as a real viewing time.
-                        watchedAt: new Date(`${day}T00:00:00`).toISOString(),
-                        watchedAtTimestamp: new Date(`${day}T00:00:00`).getTime(),
-                    });
+                        // WatchActivity stores the day only, never a time, so dateOnly
+                        // tells the UI to render a date and NOT invent a time that would
+                        // read as a real viewing time. Midday UTC, not midnight: midnight
+                        // on a server running in UTC is the evening BEFORE for anyone
+                        // west of it, and the card was filed a day early (a film watched
+                        // on the 22nd and the 23rd showed under the 21st). `day` is the
+                        // date itself, for the page to place the card by.
+                        watchedAt: `${day}T12:00:00.000Z`,
+                        watchedAtTimestamp: Date.parse(`${day}T12:00:00.000Z`),
+                    };
+                    dayRecordEntries.add(extra);
+                    extraDayEntries.push(extra);
                 }
             }
         } catch (error) {
@@ -1656,10 +2078,8 @@ async function buildMetricsForAccount({
     // This provides start time, end time, and duration for each viewing session
     let watchSessions = [];
     try {
-        const sessions = await prisma.watchSession.findMany({
-            orderBy: {
-                startTime: "desc",
-            },
+        const sessions = await findManyInPages(prisma.watchSession, {
+            field: "startTime",
             take: activityTake, // Activity page needs deep history (UI lazily renders)
             where: {
                 accountId: accountIdValue,
@@ -1787,9 +2207,66 @@ async function buildMetricsForAccount({
             return day;
         };
 
+        // Each person's sessions sorted by updatedAtTimestamp, so an entry only
+        // looks at the sessions that could match it at all (within a day either
+        // side) instead of every session in the list - entries x sessions was
+        // billions of checks on a deep read. The match is still the first one in
+        // the list's own order, as before.
+        const byUser = new Map();
+        watchSessionsList.forEach((session, index) => {
+            const uid = session.user.id;
+            if (!byUser.has(uid)) {
+                byUser.set(uid, { timed: [], untimed: [] });
+            }
+            const bucket = byUser.get(uid);
+            if (Number.isFinite(session.updatedAtTimestamp)) {
+                bucket.timed.push({ at: session.updatedAtTimestamp, index, session });
+            } else {
+                bucket.untimed.push({ index, session });
+            }
+        });
+        for (const bucket of byUser.values()) {
+            bucket.timed.sort((a, b) => a.at - b.at);
+        }
+        const firstAtOrAfter = (list, at) => {
+            let lo = 0;
+            let hi = list.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (list[mid].at < at) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            return lo;
+        };
+        const candidatesFor = (activity) => {
+            const bucket = byUser.get(activity.user.id);
+            if (!bucket) {
+                return [];
+            }
+            const at = activity.watchedAtTimestamp;
+            // Without a usable time every session of theirs is in reach, as before.
+            if (!Number.isFinite(at)) {
+                return [...bucket.timed, ...bucket.untimed]
+                    .sort((a, b) => a.index - b.index)
+                    .map((c) => c.session);
+            }
+            const found = [...bucket.untimed];
+            for (
+                let i = firstAtOrAfter(bucket.timed, at - SAME_DAY_REACH_MS);
+                i < bucket.timed.length && bucket.timed[i].at <= at + SAME_DAY_REACH_MS;
+                i++
+            ) {
+                found.push(bucket.timed[i]);
+            }
+            return found.sort((a, b) => a.index - b.index).map((c) => c.session);
+        };
+
         for (const activity of recentActivityList) {
             let activityDay;
-            const match = watchSessionsList.find((session) => {
+            const match = candidatesFor(activity).find((session) => {
                 if (consumedSessionIds.has(session.id)) {
                     return false;
                 }
@@ -1832,10 +2309,15 @@ async function buildMetricsForAccount({
                 // sequential, non-overlapping segments - summing double-counted
                 // the overlap. The longer of the two independent measurements is
                 // the better estimate of actual watch time.
-                activity.durationSeconds = Math.max(
-                    activity.durationSeconds || 0,
-                    match.durationSeconds || 0
-                );
+                // Except a card that is one day's own record (see dayRecordEntries):
+                // the session still pairs with it, so it is not shown twice, but its
+                // whole-sitting figure would add the other day's time to this day.
+                if (!dayRecordEntries.has(activity)) {
+                    activity.durationSeconds = Math.max(
+                        activity.durationSeconds || 0,
+                        match.durationSeconds || 0
+                    );
+                }
                 consumedSessionIds.add(match.id);
             }
         }
@@ -1873,6 +2355,10 @@ async function buildMetricsForAccount({
 
             for (let j = i + 1; j < sorted.length; j++) {
                 const b = sorted[j];
+                // Sorted by start, so every later session is further away still.
+                if (b.startTimeTimestamp - a.startTimeTimestamp > MERGE_WINDOW_MS) {
+                    break;
+                }
                 if (removedIds.has(b.id)) {
                     continue;
                 }
@@ -1967,10 +2453,10 @@ async function buildMetricsForAccount({
             let currentStreak = 0;
             const dates = Array.from(user.dates).sort((a, b) => b.localeCompare(a));
             if (dates.length > 0) {
-                const today = getAccountDateString(new Date(), accountTimeZone);
+                const today = getAccountDayKey(new Date(), accountTimeZone);
                 const yesterdayDate = new Date();
                 yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-                const yesterday = getAccountDateString(yesterdayDate, accountTimeZone);
+                const yesterday = getAccountDayKey(yesterdayDate, accountTimeZone);
                 const checkDateStr = dates.includes(today)
                     ? today
                     : dates.includes(yesterday)
@@ -2066,21 +2552,8 @@ async function buildMetricsForAccount({
 
     return {
         activityTruncated,
-        admin: {
-            addonAnalytics,
-            alerts: allAlerts,
-            engagement,
-            interestingMetrics,
-            serverHealth,
-            topContent,
-            topItems,
-            userLifecycle,
-            watchVelocity,
-        },
         nowPlaying,
-        period,
         recentActivity,
-        recentEpisodes,
         startedPlaying,
         summary: {
             activeUsers: activeUserCount,
@@ -2100,7 +2573,7 @@ async function buildMetricsForAccount({
         // land on the wrong key whenever the viewer's clock and the account's
         // configured timezone disagree about what day it currently is - this
         // field removes the need for the client to guess at all.
-        today: getAccountDateString(new Date(), accountTimeZone),
+        today: getAccountDayKey(new Date(), accountTimeZone),
         userJoins: {
             byDay: userJoinsChart,
             byMonth: Object.entries(userJoinsByMonth).map(([month, count]) => ({
@@ -2117,18 +2590,39 @@ async function buildMetricsForAccount({
             byUser: topUsers,
             byUserByDay: watchActivityByUserByDayCharts,
         },
-        watchSessions,
         watchTime: {
             byDay: watchTimeChart,
             byItem: watchTimeByItemArray,
             trend: growthTrend,
         },
+        // True once a deep read has reached the ceiling: asking for a further
+        // step would return the same rows.
+        ...(deepActivity ? { activityDeepLast: activityTake >= ACTIVITY_TAKE_DEEP } : {}),
+        admin: {
+            addonAnalytics,
+            alerts: allAlerts,
+            engagement,
+            interestingMetrics,
+            serverHealth,
+            topContent,
+            topItems,
+            userLifecycle,
+            watchVelocity,
+        },
+        period,
+        recentEpisodes,
+        watchSessions,
     };
 }
 
 module.exports = {
     buildMetricsForAccount,
     buildNowPlaying,
+    deepActivityTake,
+    findManyInPages,
     invalidateLiveNowPlaying,
     liveNowPlaying,
+    nuvioOnlyCards,
+    stremioSaveCards,
+    stremioSaveFields,
 };

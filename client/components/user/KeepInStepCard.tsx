@@ -37,6 +37,10 @@ function ago(at: string) {
     return `${Math.round(s / 86_400)}d ago`;
 }
 
+// The menu is about this tall; with less room than that under the button -
+// the last rows of the card, which clips what spills over - it opens upward.
+const MENU_HEIGHT = 150;
+
 function ModePicker({
     mode,
     onPick,
@@ -45,7 +49,23 @@ function ModePicker({
     onPick: (m: KeepInStepMode) => void;
 }) {
     const [open, setOpen] = useState(false);
+    const [up, setUp] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
+    const toggle = () => {
+        if (!open && ref.current) {
+            const below = ref.current.getBoundingClientRect().bottom;
+            let limit = window.innerHeight;
+            for (let el = ref.current.parentElement; el; el = el.parentElement) {
+                const o = getComputedStyle(el);
+                if (/(hidden|clip|auto|scroll)/.test(o.overflowY)) {
+                    limit = Math.min(limit, el.getBoundingClientRect().bottom);
+                    break;
+                }
+            }
+            setUp(limit - below < MENU_HEIGHT);
+        }
+        setOpen((o) => !o);
+    };
     useEffect(() => {
         if (!open) {
             return;
@@ -72,7 +92,7 @@ function ModePicker({
             <button
                 aria-expanded={open}
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-default px-2.5 py-1 text-xs ${mode === "off" ? "text-muted" : "text-default"}`}
-                onClick={() => setOpen((o) => !o)}
+                onClick={toggle}
                 type="button"
             >
                 {MODE_LABEL[mode]}
@@ -80,7 +100,8 @@ function ModePicker({
             </button>
             {open && (
                 <div
-                    className="absolute right-0 z-30 mt-2 w-56 rounded-xl border border-default p-1.5 shadow-2xl"
+                    className={`absolute right-0 z-30 w-56 rounded-xl border border-default p-1.5 shadow-2xl ${up ? "bottom-full mb-2" : "top-full mt-2"}`}
+                    data-mh-root=""
                     style={{ background: "var(--color-surface)" }}
                 >
                     {(["both", "receive", "off"] as KeepInStepMode[]).map((m) => (
@@ -130,7 +151,7 @@ export function KeepInStepCard({ userId }: { userId: string }) {
         }
     };
 
-    if (!data || data.places.length < 2) {
+    if (!data || (data.places?.length ?? 0) < 2) {
         return null;
     }
     const setMode = (side: string, mode: KeepInStepMode) =>

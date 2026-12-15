@@ -17,33 +17,53 @@
  */
 
 import {
+    AdjustmentsHorizontalIcon,
+    ArrowsRightLeftIcon,
     BellIcon,
     CalendarDaysIcon,
     CheckIcon,
+    EyeIcon,
     MagnifyingGlassIcon,
     MapPinIcon,
     SparklesIcon,
     UserIcon,
+    XMarkIcon,
 } from "@heroicons/react/24/outline";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    Fragment,
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import { Header } from "@/components/layout/Header";
+import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
+import { TopbarActions } from "@/components/layout/TopbarActions";
+import { TVFocusable } from "@/components/tv/TVFocusable";
 import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Badge,
     MediaDetailModal,
+    PageToolbar,
     PosterCard,
     type PosterCardItem,
     VirtualPosterGrid,
 } from "@/components/ui";
 import {
-    DiscoverControls,
-    DiscoverFilters,
-    DiscoverHeading,
-    Focus,
-    Pill,
-} from "@/components/ui/DiscoverControls";
+    ArrangeBar,
+    ArrangeButton,
+    ArrangeGrip,
+    ArrangeSection,
+    HiddenTray,
+    StretchHandle,
+} from "@/components/ui/Arrange";
+import { RecentSearches } from "@/components/ui/RecentSearches";
 import { ScrollRow } from "@/components/ui/ScrollRow";
+import { SortPill } from "@/components/ui/SortPill";
 import { toast } from "@/components/ui/Toast";
+import { V2Button } from "@/components/v2/V2Bits";
 import {
     api,
     type DiscoverFacets,
@@ -55,11 +75,13 @@ import {
     type SimklDiscoverItem,
     type User,
 } from "@/lib/api";
+import { SortableItem, usePageArrangement, usePageDesign } from "@/lib/arrange";
 import {
     DECADES,
     type Decade,
     describeGrid,
     GENRES,
+    KINDS,
     type Kind,
     LENGTHS,
     type Length,
@@ -74,6 +96,7 @@ import {
     type WatchedFilter,
     type WatchlistSort,
 } from "@/lib/discoverWords";
+import { useIsMobile } from "@/lib/hooks/useIsMobile";
 import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
 import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
@@ -81,7 +104,8 @@ import { useRatingsBatch } from "@/lib/hooks/useRatingsBatch";
 import { useWatchedStatusBatch } from "@/lib/hooks/useWatchedStatusBatch";
 import { useWatchlistState } from "@/lib/hooks/useWatchlistState";
 import { useLayoutMode } from "@/lib/layout-mode";
-import { bornLine, workAsPerson } from "@/lib/personFacts";
+import { lightRemote } from "@/lib/menuHighlight";
+import { bornLine, wikipediaLine, workAsPerson } from "@/lib/personFacts";
 
 type Lens = "titles" | "people" | "foryou" | "nobody" | "watchlist";
 interface PersonResult {
@@ -90,7 +114,8 @@ interface PersonResult {
     source?: "lumiere";
 }
 
-const GRID = "discovery-poster-grid";
+const GRID =
+    "grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3";
 const SORT_STORE = "slicksync-discover-sort";
 
 /**
@@ -98,6 +123,105 @@ const SORT_STORE = "slicksync-discover-sort";
  * Escape. `fit` goes on the panel: it never runs past the bottom of the
  * window - it scrolls inside instead.
  */
+function usePopover() {
+    const [open, setOpen] = useState(false);
+    const ref = useRef<HTMLDivElement | null>(null);
+    const panel = useRef<HTMLDivElement | null>(null);
+    useLayoutEffect(() => {
+        const el = panel.current;
+        if (!(open && el)) {
+            return;
+        }
+        el.style.maxHeight = `${Math.max(220, window.innerHeight - el.getBoundingClientRect().top - 16)}px`;
+    }, [open]);
+    useEffect(() => {
+        if (!open) {
+            return;
+        }
+        const onDown = (e: PointerEvent) => {
+            if (ref.current && !ref.current.contains(e.target as Node)) {
+                setOpen(false);
+            }
+        };
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                setOpen(false);
+            }
+        };
+        document.addEventListener("pointerdown", onDown);
+        document.addEventListener("keydown", onKey);
+        return () => {
+            document.removeEventListener("pointerdown", onDown);
+            document.removeEventListener("keydown", onKey);
+        };
+    }, [open]);
+    return { fit: panel, open, ref, setOpen };
+}
+
+/** D-pad reachable in TV mode, a plain element everywhere else. */
+function Focus({
+    tv,
+    onEnter,
+    onFocus,
+    onBlur,
+    children,
+}: {
+    tv: boolean;
+    onEnter: () => void;
+    onFocus?: () => void;
+    onBlur?: () => void;
+    children: React.ReactElement;
+}) {
+    return tv ? (
+        <TVFocusable onBlur={onBlur} onEnterPress={onEnter} onFocus={onFocus}>
+            {children}
+        </TVFocusable>
+    ) : (
+        children
+    );
+}
+
+// A chip to pick: lit in the menu highlight under the pointer or a finger
+// (data-mh-chip, inside the Filters panel), and on a TV while the remote is on
+// it - the remote doesn't move real focus here, so it is lit from the remote's.
+function Pill({
+    on,
+    onClick,
+    children,
+    tv = false,
+}: {
+    on: boolean;
+    onClick: () => void;
+    children: React.ReactNode;
+    tv?: boolean;
+}) {
+    const ref = useRef<HTMLButtonElement>(null);
+    return (
+        <Focus
+            onBlur={tv ? () => lightRemote(ref.current, false) : undefined}
+            onEnter={onClick}
+            onFocus={tv ? () => lightRemote(ref.current, true) : undefined}
+            tv={tv}
+        >
+            <button
+                aria-pressed={on}
+                className={`h-8 rounded-full px-3 font-medium text-[13px] transition-colors ${on ? "disc-pill-on text-default" : "disc-pill-off text-muted hover:text-default"}`}
+                data-mh-chip=""
+                onClick={onClick}
+                ref={ref}
+                type="button"
+            >
+                {children}
+            </button>
+        </Focus>
+    );
+}
+
+const panelStyle: React.CSSProperties = {
+    background: "var(--color-surface)",
+    border: "1px solid var(--color-surface-border)",
+    boxShadow: "0 24px 60px rgba(0,0,0,0.5)",
+};
 
 /** A person asked for in the address: /discover?person=<TMDb id>&name=<name>. */
 function personFromAddress(): { id: number | null; name: string } | null {
@@ -123,11 +247,16 @@ const yearOf = (s: string | null | undefined) =>
 export default function DiscoverPage() {
     const { layoutMode } = useLayoutMode();
     const isTV = useIsTV();
+    // Below Tailwind's sm: where the search box has a line to itself.
+    const isPhone = useIsMobile(640);
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
     const { enableWatchlist, enableWatchedIndicators, enableRecommendations } =
         usePersonalFeatures();
 
     const [address] = useState(personFromAddress);
-    const [kind, setKind] = useState<Kind>("movie");
+    // Both by default, so a search or a browse finds movies and shows alike.
+    const [kind, setKind] = useState<Kind>("both");
     const [lens, setLens] = useState<Lens>(address ? "people" : "titles");
     // Trending first where there is a LumiereDB to rank it - the server
     // answers Popular for it without one, and the effect below says so.
@@ -228,26 +357,26 @@ export default function DiscoverPage() {
         } else if (tmdbSlug) {
             setSearchQuery(tmdbSlug.replace(/-/g, " "));
         } else if (imdbId) {
-            const nameOf = (
-                d: { meta?: { name?: string }; name?: string; title?: string | null } | null
-            ) => d?.meta?.name || d?.name || d?.title;
-            const loadTitle = async () => {
-                let details: Awaited<ReturnType<typeof api.getMediaDetails>>;
-                try {
-                    details = await api.getMediaDetails(imdbId, "movie");
-                } catch {
-                    try {
-                        details = await api.getMediaDetails(imdbId, "series");
-                    } catch {
-                        return;
+            const nameOf = (d: { meta?: { name?: string }; name?: string } | null) =>
+                d?.meta?.name || d?.name;
+            api.getMediaDetails(imdbId, "movie")
+                .then((d) => {
+                    const n = nameOf(d as never);
+                    if (n) {
+                        setSearchQuery(n);
                     }
-                }
-                const name = nameOf(details);
-                if (name) {
-                    setSearchQuery(name);
-                }
-            };
-            void loadTitle();
+                })
+                .catch(() =>
+                    api
+                        .getMediaDetails(imdbId, "series")
+                        .then((d) => {
+                            const n = nameOf(d as never);
+                            if (n) {
+                                setSearchQuery(n);
+                            }
+                        })
+                        .catch(() => {})
+                );
         }
     }, []);
 
@@ -342,7 +471,7 @@ export default function DiscoverPage() {
     const listingId = useRef(0);
     const pageRetries = useRef(0);
     const retryTimer = useRef<number | null>(null);
-    const loadMoreRef = useRef<() => void>(() => undefined);
+    const loadMoreRef = useRef<() => void>(() => {});
     const forgetRetry = useCallback(() => {
         if (retryTimer.current !== null) {
             window.clearTimeout(retryTimer.current);
@@ -580,7 +709,7 @@ export default function DiscoverPage() {
                         (users[1]?.id ?? users[0]?.id ?? "")
                 );
             })
-            .catch(() => undefined);
+            .catch(() => {});
     }, [lens, recUsers.length]);
     useEffect(() => {
         if (lens !== "foryou" || !enableRecommendations) {
@@ -721,18 +850,19 @@ export default function DiscoverPage() {
     useEffect(() => {
         let cancelled = false;
         api.getSyncSettings()
-            .then(async (ss) => {
+            .then((ss) => {
                 if (cancelled || ss.animeSeasonalRow !== true) {
                     return;
                 }
-                const r = await api.getSeasonalAnime();
-                if (cancelled) {
-                    return;
-                }
-                setSeasonalAnime(r.items || []);
-                setSeasonalUnavailable(
-                    r.unavailable ? r.reason || "AniList is unavailable right now." : null
-                );
+                return api.getSeasonalAnime().then((r) => {
+                    if (cancelled) {
+                        return;
+                    }
+                    setSeasonalAnime(r.items || []);
+                    setSeasonalUnavailable(
+                        r.unavailable ? r.reason || "AniList is unavailable right now." : null
+                    );
+                });
             })
             .catch(() => {
                 /* the row simply doesn't appear */
@@ -811,7 +941,7 @@ export default function DiscoverPage() {
                 );
                 setPersonFollow(hit ? { id: hit.id, muted: hit.muted } : null);
             })
-            .catch(() => undefined);
+            .catch(() => {});
         return () => {
             cancelled = true;
         };
@@ -841,7 +971,9 @@ export default function DiscoverPage() {
                     person.person.profile
                 );
                 setPersonFollow({ id: row.id, muted: row.muted });
-                toast.success(`Following ${name} - you'll hear when they have something new out`);
+                toast.success(`Following ${name}`, {
+                    line: "You’ll hear when they have something new out.",
+                });
             }
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Could not update following");
@@ -974,19 +1106,19 @@ export default function DiscoverPage() {
         if (sort === "az") {
             return [...kept].sort((a, b) => a.name.localeCompare(b.name));
         }
-        // Cinemeta's Featured catalog is not strictly ordered by its IMDb scores.
-        // Sort all loaded pages together, with unavailable ratings at the end.
+        // Cinemeta's rated list is not strictly in score order. Everything loaded
+        // is put in order by the IMDb score the title's own page shows (the same
+        // batch as the poster badges), the catalog's score until that arrives,
+        // and titles with no score last.
         if (sort === "rated") {
-            return [...kept].sort((a, b) => {
-                const score = (value: string | null) => {
-                    const parsed = Number.parseFloat(value ?? "");
-                    return Number.isFinite(parsed) ? parsed : -1;
-                };
-                return score(b.imdbRating) - score(a.imdbRating);
-            });
+            const score = (i: DiscoverItem) => {
+                const n = Number.parseFloat(ratingsById[i.id]?.imdbRating ?? i.imdbRating ?? "");
+                return Number.isFinite(n) ? n : -1;
+            };
+            return [...kept].sort((a, b) => score(b) - score(a));
         }
         return kept;
-    }, [items, keepByWatched, sort, debouncedQuery]);
+    }, [items, keepByWatched, sort, debouncedQuery, ratingsById]);
     const shownWatchlist = useMemo(() => {
         const kept = keepByWatched(watchlistItems);
         return watchlistSort === "first" ? [...kept].reverse() : kept;
@@ -1054,6 +1186,7 @@ export default function DiscoverPage() {
 
     /* ---------------- Controls ---------------- */
 
+    const filtersPop = usePopover();
     const titleFilters = lens === "titles";
     const hasFilters = (lens !== "people" && enableWatchedIndicators) || titleFilters;
     const watchedOptions: Array<{ key: WatchedFilter; label: string }> =
@@ -1128,7 +1261,7 @@ export default function DiscoverPage() {
         }
     };
 
-    const lenses: Array<{ key: Lens; label: string; count?: number }> = [
+    const lensesAvail: Array<{ key: Lens; label: string; count?: number }> = [
         { key: "titles", label: "Titles" },
         // TV has no search box to type a name in; a person opened from a title's cast still shows.
         ...(!isTV || lens === "people" ? [{ key: "people" as const, label: "People" }] : []),
@@ -1142,75 +1275,297 @@ export default function DiscoverPage() {
             ? [{ count: watchlist.length, key: "watchlist" as const, label: "Watchlist" }]
             : []),
     ];
+    // Arrange (v2): the lenses can be put in another order or hidden, and each
+    // lens's rows can be moved, folded and hidden. Rows are saved per lens.
+    const lensArrange = usePageArrangement(
+        "discover-lenses",
+        lensesAvail.map((l) => l.key),
+        { layout: "tiles" }
+    );
+    const lenses = v2
+        ? lensArrange.shown.map((k) => lensesAvail.find((l) => l.key === k)!).filter(Boolean)
+        : lensesAvail;
+    // Hiding the open lens moves to the first one kept; Undo or Cancel bringing
+    // it back (while arranging) returns to it. Picking a lens forgets it.
+    const bumpedLens = useRef<Lens | null>(null);
+    useEffect(() => {
+        if (!v2 || lenses.length === 0) {
+            return;
+        }
+        const back = bumpedLens.current;
+        if (back && lenses.some((l) => l.key === back)) {
+            bumpedLens.current = null;
+            if (back !== lens) {
+                setLens(back);
+            }
+            return;
+        }
+        if (!lensArrange.arranging) {
+            bumpedLens.current = null;
+        }
+        if (!lenses.some((l) => l.key === lens)) {
+            if (lensArrange.arranging) {
+                bumpedLens.current = lens;
+            }
+            setLens(lenses[0].key);
+        }
+    }, [v2, lenses, lens, lensArrange.arranging]);
+    const pickLens = (key: Lens) => {
+        bumpedLens.current = null;
+        setLens(key);
+    };
+    const libraryOn = instantOnly.length > 0 && !describing;
+    const airingOn = seasonalAnime.length > 0 || !!seasonalUnavailable;
+    const trendingOn = keepByWatched(simklTrending).length > 0;
+    const sagasOn = kind !== "series" && sagas.length > 0;
+    const rowKeys = v2
+        ? lens === "titles"
+            ? ["library", "grid"]
+            : lens === "foryou"
+              ? ["airing", "trending", "sagas", ...recRows.map((_, i) => `rec-${i}`)]
+              : lens === "nobody"
+                ? ["house"]
+                : lens === "watchlist"
+                  ? ["watchlist"]
+                  : []
+        : [];
+    const rowEmpty = v2
+        ? lens === "titles"
+            ? libraryOn
+                ? []
+                : ["library"]
+            : lens === "foryou"
+              ? [
+                    ...(airingOn ? [] : ["airing"]),
+                    ...(trendingOn ? [] : ["trending"]),
+                    ...(sagasOn ? [] : ["sagas"]),
+                    ...recRows.flatMap((r, i) =>
+                        keepByWatched(r.items).length === 0 ? [`rec-${i}`] : []
+                    ),
+                ]
+              : []
+        : [];
+    const rowsArrange = usePageArrangement(`discover-${lens}`, rowKeys, { empty: rowEmpty });
+    // One Arrange button and bar for the page: it arranges the lenses and the rows together.
+    const lensArranging = lensArrange.arranging;
+    const setLensArranging = lensArrange.setArranging;
+    useEffect(() => {
+        if (lensArranging !== rowsArrange.arranging) {
+            setLensArranging(rowsArrange.arranging);
+        }
+    }, [lensArranging, rowsArrange.arranging, setLensArranging]);
+    const arrangeAll = {
+        ...rowsArrange,
+        isDefault: rowsArrange.isDefault && lensArrange.isDefault,
+        reset: () => {
+            rowsArrange.reset();
+            lensArrange.reset();
+        },
+    };
+    const arranging = v2 && rowsArrange.arranging;
     // On a phone the tabs sit in rows of equal buttons, never a strip to swipe:
     // five go three and two, four go two and two.
-    const filtersBody = (closeFilters: () => void) => (
-        <DiscoverFilters
-            clear={clearFilters}
-            close={closeFilters}
-            count={filterCount}
-            groups={
-                titleFilters
-                    ? [
-                          {
-                              label: "Genre",
-                              onChange: setGenre,
-                              options: GENRES.map((value) => ({ label: value, value })),
-                              value: genre,
-                          },
-                          {
-                              label: "Decade",
-                              onChange: (value) => setDecade(value ? (value as Decade) : null),
-                              options: DECADES.map((item) => ({
-                                  label: item.label,
-                                  value: item.key,
-                              })),
-                              value: decade || "",
-                          },
-                          {
-                              label: "Rating",
-                              onChange: (value) => setMinRating(value ? Number(value) : null),
-                              options: RATINGS.map((value) => ({
-                                  label: `${value}+`,
-                                  value: String(value),
-                              })),
-                              value: minRating ? String(minRating) : "",
-                          },
-                          {
-                              label: "Length",
-                              onChange: (value) => setLength(value ? (value as Length) : null),
-                              options: LENGTHS.map((item) => ({
-                                  label: item.label,
-                                  value: item.key,
-                              })),
-                              value: length || "",
-                          },
-                      ]
-                    : []
-            }
-        >
+    const lensSpan = (i: number) => {
+        const n = lenses.length;
+        if (n === 5) {
+            return i < 3 ? 2 : 3;
+        }
+        if (n === 4) {
+            return 3;
+        }
+        return 6 / Math.max(1, n);
+    };
+
+    const filtersBody = (
+        <>
+            {titleFilters && (
+                <>
+                    <div className="flex flex-col gap-2">
+                        <span className="font-semibold text-muted text-xs uppercase tracking-[0.08em]">
+                            Genre
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                            <Pill on={!genre} onClick={() => setGenre("")}>
+                                Any
+                            </Pill>
+                            {GENRES.map((g) => (
+                                <Pill key={g} on={genre === g} onClick={() => setGenre(g)}>
+                                    {g}
+                                </Pill>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                        <span className="font-semibold text-muted text-xs uppercase tracking-[0.08em]">
+                            Decade
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                            <Pill on={!decade} onClick={() => setDecade(null)}>
+                                Any
+                            </Pill>
+                            {DECADES.map((d) => (
+                                <Pill
+                                    key={d.key}
+                                    on={decade === d.key}
+                                    onClick={() => setDecade(d.key)}
+                                >
+                                    {d.label}
+                                </Pill>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                        <span className="font-semibold text-muted text-xs uppercase tracking-[0.08em]">
+                            Rating
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                            <Pill on={!minRating} onClick={() => setMinRating(null)}>
+                                Any
+                            </Pill>
+                            {RATINGS.map((r) => (
+                                <Pill key={r} on={minRating === r} onClick={() => setMinRating(r)}>
+                                    {r}+
+                                </Pill>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                        <span className="font-semibold text-muted text-xs uppercase tracking-[0.08em]">
+                            Length
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                            <Pill on={!length} onClick={() => setLength(null)}>
+                                Any
+                            </Pill>
+                            {LENGTHS.map((l) => (
+                                <Pill
+                                    key={l.key}
+                                    on={length === l.key}
+                                    onClick={() => setLength(l.key)}
+                                >
+                                    {l.label}
+                                </Pill>
+                            ))}
+                        </div>
+                    </div>
+                </>
+            )}
             {enableWatchedIndicators && (
                 <div className="flex flex-col gap-2">
                     <span className="font-semibold text-muted text-xs uppercase tracking-[0.08em]">
                         Watched
                     </span>
                     <div className="flex flex-wrap gap-1.5">
-                        {watchedOptions.map((option) => (
+                        {watchedOptions.map((o) => (
                             <Pill
-                                key={option.key}
-                                on={watchedFilter === option.key}
-                                onClick={() => setWatchedFilter(option.key)}
+                                key={o.key}
+                                on={watchedFilter === o.key}
+                                onClick={() => setWatchedFilter(o.key)}
                             >
-                                {option.label}
+                                {o.label}
                             </Pill>
                         ))}
                     </div>
                 </div>
             )}
-        </DiscoverFilters>
+            <div
+                className="flex items-center justify-between pt-3"
+                style={{ borderTop: "1px solid var(--color-surface-border)" }}
+            >
+                <button
+                    className="font-medium text-sm disabled:opacity-40"
+                    disabled={filterCount === 0}
+                    onClick={clearFilters}
+                    style={{ color: "var(--color-primary)" }}
+                    type="button"
+                >
+                    Clear all
+                </button>
+                <button
+                    className="rounded-lg px-4 py-1.5 font-semibold text-sm text-white"
+                    onClick={() => filtersPop.setOpen(false)}
+                    style={{ background: "var(--color-primary-solid)" }}
+                    type="button"
+                >
+                    Done
+                </button>
+            </div>
+        </>
     );
 
+    const sortFilters =
+        !isTV && (sortOptions || hasFilters) ? (
+            <div className="relative flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
+                {sortOptions && (
+                    <SortPill onChange={pickSort} options={sortOptions} value={sortValue} />
+                )}
+                {hasFilters && (
+                    <div
+                        className={sortOptions ? "sm:relative" : "flex-1 sm:relative sm:flex-none"}
+                        ref={filtersPop.ref}
+                    >
+                        <button
+                            aria-expanded={filtersPop.open}
+                            aria-label={filterCount > 0 ? `Filters, ${filterCount} on` : "Filters"}
+                            className={`relative h-10 sm:h-9 ${sortOptions ? "w-10 justify-center sm:w-auto" : "w-full justify-between sm:w-auto sm:justify-start"} disc-filters-btn inline-flex items-center gap-2 rounded-xl px-3 font-medium text-default text-sm sm:rounded-[10px] sm:pr-2 sm:pl-3 ${filtersPop.open ? "is-open" : ""}`}
+                            data-open={filtersPop.open || undefined}
+                            onClick={() => filtersPop.setOpen(!filtersPop.open)}
+                            type="button"
+                        >
+                            <AdjustmentsHorizontalIcon className="h-5 w-5 sm:h-4 sm:w-4" />
+                            <span className={sortOptions ? "hidden sm:inline" : ""}>Filters</span>
+                            {filterCount > 0 && (
+                                <span
+                                    className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-bold text-[11px] text-white ${sortOptions ? "absolute -top-1.5 -right-1.5 sm:static" : ""}`}
+                                    style={{ background: "var(--color-primary-solid)" }}
+                                >
+                                    {filterCount}
+                                </span>
+                            )}
+                        </button>
+                        {filtersPop.open && (
+                            <div
+                                className="absolute top-full right-0 left-0 z-30 mt-2 flex flex-col gap-4 overflow-y-auto overscroll-contain rounded-2xl p-5 sm:right-0 sm:left-auto sm:w-[min(560px,92vw)]"
+                                data-filters-panel
+                                data-mh-root=""
+                                ref={filtersPop.fit}
+                                style={panelStyle}
+                            >
+                                {filtersBody}
+                            </div>
+                        )}
+                    </div>
+                )}
+                {!v2 && (
+                    <button
+                        aria-label="Surprise me"
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-default sm:hidden"
+                        onClick={() => {
+                            void surprise();
+                        }}
+                        style={{ background: "var(--color-surface-hover)" }}
+                        type="button"
+                    >
+                        <ArrowsRightLeftIcon className="h-5 w-5" />
+                    </button>
+                )}
+            </div>
+        ) : null;
+
     const Wrapper = isTV ? TVPageProvider : Fragment;
+    const surpriseButton = (
+        <div className="flex flex-wrap items-center gap-2">
+            <ArrangeButton arrange={arrangeAll} />
+            <V2Button
+                icon={<ArrowsRightLeftIcon className="h-4 w-4" />}
+                onClick={() => {
+                    void surprise();
+                }}
+            >
+                Surprise me
+            </V2Button>
+        </div>
+    );
     const spinner = (
         <div className="flex items-center justify-center py-24 text-muted">
             <div className="h-6 w-6 animate-spin rounded-full border-2 border-current border-t-transparent" />
@@ -1279,190 +1634,614 @@ export default function DiscoverPage() {
                 : "";
     const rowHeading = (title: React.ReactNode, note?: React.ReactNode) => (
         <div className="mb-3 flex flex-wrap items-baseline gap-2">
-            <h3 className="font-display font-semibold text-base text-default">{title}</h3>
+            {v2 ? (
+                <h2 className="font-semibold text-lg">{title}</h2>
+            ) : (
+                <h3 className="font-display font-semibold text-base text-default">{title}</h3>
+            )}
             {note}
         </div>
     );
+    // v2 titles each part of a lens the way the other v2 pages title their sections.
+    const sectionTitle = v2
+        ? "text-lg font-semibold"
+        : "text-lg sm:text-xl font-semibold font-display text-default";
+    // One row of a lens: in v2 a section that can be moved, folded and hidden (and sized); in Classic the plain heading and body.
+    const gridAttrs = (id: string) => (v2 ? rowsArrange.cardAttrs(id) : {});
+    const gridHandle = (id: string, label: string) =>
+        v2 ? <StretchHandle arrange={rowsArrange} id={id} kind="posters" label={label} /> : null;
+    const row = (
+        id: string,
+        title: string,
+        note: React.ReactNode,
+        body: React.ReactNode,
+        o: { cards?: boolean; mb?: string; actions?: React.ReactNode; empty?: string } = {}
+    ) =>
+        v2 ? (
+            <ArrangeSection
+                actions={o.actions}
+                arrange={rowsArrange}
+                cards={o.cards}
+                emptyNote={rowsArrange.isEmpty(id) ? o.empty : undefined}
+                id={id}
+                key={id}
+                meta={note}
+                title={title}
+            >
+                {body}
+            </ArrangeSection>
+        ) : (
+            <div className={o.mb ?? "mb-8"} key={id}>
+                {rowHeading(title, note)}
+                {body}
+            </div>
+        );
+    const gridCls = `${GRID} arrange-cardgrid`;
+    const titlesHeading = describing
+        ? "From your description"
+        : describeGrid({ decade, genre, kind, length, minRating, query: debouncedQuery, sort });
+    const titlesDescribe = (
+        <>
+            {debouncedQuery &&
+                !isTV &&
+                (describing ? (
+                    <button
+                        className="font-medium text-sm"
+                        onClick={() => {
+                            setDescribeResults(null);
+                            setDescribeError(null);
+                        }}
+                        style={{ color: "var(--color-primary)" }}
+                        type="button"
+                    >
+                        Back to title matches
+                    </button>
+                ) : (
+                    <button
+                        className="inline-flex items-center gap-1 font-medium text-sm"
+                        onClick={() => {
+                            void runDescribe();
+                        }}
+                        style={{ color: "var(--color-primary)" }}
+                        title="Describe a plot you half-remember - results are checked against TMDb, never invented"
+                        type="button"
+                    >
+                        <SparklesIcon className="h-4 w-4" />
+                        Not it? Describe it instead
+                    </button>
+                ))}
+        </>
+    );
+    const rowLabels: Record<string, string> = {
+        airing: "Airing this season",
+        grid: typeof titlesHeading === "string" ? titlesHeading : "Titles",
+        house: "Nobody here has seen these",
+        library: "From your library",
+        sagas: "Finish the saga",
+        trending: "Trending on SIMKL",
+        watchlist: "Your watchlist",
+        ...Object.fromEntries(recRows.map((r, i) => [`rec-${i}`, r.reason])),
+    };
+
+    const bellHere = layoutMode === "nebula" && !v2;
 
     return (
         <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
-                    subtitle="Browse or search for something to watch, then open it straight in Stremio or Nuvio"
+                    actions={v2 ? surpriseButton : undefined}
+                    subtitle={
+                        v2
+                            ? "Find something to watch for anyone in the house"
+                            : "Browse or search for something to watch, then open it straight in Stremio or Nuvio"
+                    }
                     title="Discover"
                 />
             )}
-            <div
-                className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-4 md:p-8"}
-                data-discovery-tv={isTV}
-            >
+            <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-4 md:p-8"}>
                 <div
                     className={layoutMode === "nebula" ? "mx-auto" : ""}
-                    style={
-                        layoutMode === "nebula"
-                            ? { maxWidth: "var(--interface-content-width)" }
-                            : undefined
-                    }
+                    style={layoutMode === "nebula" ? { maxWidth: "min(120rem, 92vw)" } : undefined}
                 >
-                    {layoutMode === "nebula" && isTV && <h1 className="sr-only">Discover</h1>}
-                    {layoutMode === "nebula" && !isTV && <DiscoverHeading />}
+                    {layoutMode === "nebula" &&
+                        (v2 ? (
+                            <NebulaPageHeading
+                                actions={surpriseButton}
+                                subtitle="Find something to watch for anyone in the house"
+                                title="Discover"
+                            />
+                        ) : (
+                            <h1 className="sr-only">Discover</h1>
+                        ))}
 
-                    <DiscoverControls
-                        applied={applied}
-                        filterCount={filterCount}
-                        filtersBody={filtersBody}
-                        genre={genre}
-                        hasFilters={hasFilters}
-                        isTV={isTV}
-                        kind={kind}
-                        lens={lens}
-                        lenses={lenses}
-                        onDescribe={() => {
-                            void runDescribe();
-                        }}
-                        pickSort={pickSort}
-                        searchPlaceholder={
-                            lens === "people"
-                                ? "Search a person"
-                                : lens === "watchlist"
-                                  ? "Search your watchlist"
-                                  : "Search a title or a person, or describe it"
-                        }
-                        searchQuery={searchQuery}
-                        searchRef={searchRef}
-                        setGenre={setGenre}
-                        setKind={setKind}
-                        setLens={setLens}
-                        setSearchQuery={setSearchQuery}
-                        setSort={setSort}
-                        sort={sort}
-                        sortOptions={sortOptions}
-                        sorts={sorts}
-                        sortValue={sortValue}
-                        surprise={surprise}
-                    />
+                    {v2 && <ArrangeBar arrange={arrangeAll} />}
+
+                    {/* The search, what kind, and Surprise me. TV has no search - typing on a remote isn't worth it. */}
+                    <div className="flex flex-wrap items-center gap-3">
+                        {!isTV && (
+                            <label
+                                className={
+                                    bellHere && isPhone
+                                        ? "flex h-[52px] min-w-0 flex-1 basis-0 items-center gap-3 rounded-2xl pr-3 pl-4"
+                                        : "flex h-[52px] min-w-0 flex-1 basis-full items-center gap-3 rounded-2xl pr-3 pl-4 sm:min-w-[16rem] sm:basis-auto"
+                                }
+                                style={{
+                                    background: "var(--color-surface)",
+                                    border: "1px solid var(--color-surface-border)",
+                                }}
+                            >
+                                <MagnifyingGlassIcon className="h-5 w-5 shrink-0 text-muted" />
+                                <input
+                                    aria-label="Search"
+                                    className="min-w-0 flex-1 bg-transparent text-base text-default outline-none"
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    onKeyDown={(e) => {
+                                        // A sentence rather than a title is a description: Enter
+                                        // looks for what it describes.
+                                        if (
+                                            e.key === "Enter" &&
+                                            lens === "titles" &&
+                                            searchQuery.trim().split(/\s+/).length >= 4
+                                        ) {
+                                            e.preventDefault();
+                                            void runDescribe();
+                                        }
+                                    }}
+                                    placeholder={
+                                        lens === "people"
+                                            ? "Search a person"
+                                            : lens === "watchlist"
+                                              ? "Search your watchlist"
+                                              : "Search a title or a person, or describe it"
+                                    }
+                                    ref={searchRef}
+                                    value={searchQuery}
+                                />
+                                <RecentSearches
+                                    inputRef={searchRef}
+                                    page="discover"
+                                    value={searchQuery}
+                                />
+                                {searchQuery ? (
+                                    <button
+                                        aria-label="Clear search"
+                                        className="rounded-md p-1 text-muted hover:text-default"
+                                        onClick={() => setSearchQuery("")}
+                                        type="button"
+                                    >
+                                        <XMarkIcon className="h-4 w-4" />
+                                    </button>
+                                ) : (
+                                    <kbd
+                                        className="hidden h-[22px] min-w-[22px] items-center justify-center rounded-md px-1.5 text-muted text-xs sm:inline-flex"
+                                        style={{ border: "1px solid var(--color-surface-border)" }}
+                                    >
+                                        /
+                                    </kbd>
+                                )}
+                            </label>
+                        )}
+                        {bellHere && isPhone && <TopbarActions className="shrink-0" />}
+                        <div
+                            aria-label="Kind"
+                            className="flex w-full rounded-xl p-1 sm:w-auto"
+                            role="group"
+                            style={{ background: "var(--color-surface-hover)" }}
+                        >
+                            {KINDS.map((k) => (
+                                <Focus key={k.key} onEnter={() => setKind(k.key)} tv={isTV}>
+                                    <button
+                                        aria-pressed={kind === k.key}
+                                        className={`h-10 flex-1 rounded-[10px] px-4 font-medium text-sm transition-colors sm:flex-none ${kind === k.key ? "disc-choice-on text-default" : "text-muted hover:text-default"}`}
+                                        onClick={() => setKind(k.key)}
+                                        type="button"
+                                    >
+                                        {k.label}
+                                    </button>
+                                </Focus>
+                            ))}
+                        </div>
+                        {v2 && sortFilters}
+                        {!v2 && (
+                            <Focus
+                                onEnter={() => {
+                                    void surprise();
+                                }}
+                                tv={isTV}
+                            >
+                                <button
+                                    className="hidden h-10 items-center gap-2 rounded-xl px-3.5 font-medium text-default text-sm sm:inline-flex"
+                                    onClick={() => {
+                                        void surprise();
+                                    }}
+                                    style={{
+                                        background: "var(--color-surface)",
+                                        border: "1px solid var(--color-surface-border)",
+                                    }}
+                                    type="button"
+                                >
+                                    <ArrowsRightLeftIcon className="h-4 w-4" />
+                                    Surprise me
+                                </button>
+                            </Focus>
+                        )}
+                    </div>
+
+                    {/* What you are looking through, and in what order and with what filters. */}
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                        {arranging ? (
+                            <div
+                                aria-label="Arrange the lenses"
+                                className="flex w-full flex-wrap gap-2"
+                                role="group"
+                            >
+                                {lenses.map((l) => (
+                                    <SortableItem
+                                        itemKey={l.key}
+                                        key={l.key}
+                                        scope={lensArrange.sort}
+                                    >
+                                        {(d) => (
+                                            <div
+                                                className={`arrange-section-on inline-flex items-center gap-1.5 rounded-full py-1 pr-2 pl-1.5 ${d.className}`}
+                                                ref={d.ref as React.Ref<HTMLDivElement>}
+                                                style={d.style}
+                                            >
+                                                <ArrangeGrip drag={d} label={l.label} />
+                                                <span className="px-1 font-medium text-[15px]">
+                                                    {l.label}
+                                                </span>
+                                                <button
+                                                    aria-label={`Hide ${l.label}`}
+                                                    className="arrange-icon"
+                                                    disabled={lenses.length < 2}
+                                                    onClick={() => lensArrange.hide(l.key)}
+                                                    title={`Hide ${l.label}`}
+                                                    type="button"
+                                                >
+                                                    <EyeIcon className="h-4 w-4" />
+                                                </button>
+                                            </div>
+                                        )}
+                                    </SortableItem>
+                                ))}
+                            </div>
+                        ) : v2 ? (
+                            <div className="w-full">
+                                <PageToolbar
+                                    animate={false}
+                                    filterTabs={{
+                                        activeKey: lens,
+                                        layoutId: "discover-lens-tabs",
+                                        onChange: (key) => pickLens(key as Lens),
+                                        options: lenses.map((l) => ({
+                                            count: l.count,
+                                            key: l.key,
+                                            label: l.label,
+                                        })),
+                                    }}
+                                    // This one sits in Discover's own header block, which has its own place on the page.
+                                    stick={false}
+                                />
+                            </div>
+                        ) : (
+                            <div className="grid w-full grid-cols-6 gap-1.5 sm:flex sm:w-auto sm:flex-wrap sm:gap-2">
+                                {lenses.map((l, i) => (
+                                    <Focus key={l.key} onEnter={() => pickLens(l.key)} tv={isTV}>
+                                        <button
+                                            aria-pressed={lens === l.key}
+                                            className={`whitespace-nowrap rounded-full px-1.5 py-2 text-center font-medium text-[14px] transition-colors sm:px-4 sm:py-1.5 sm:text-[15px] ${lens === l.key ? "disc-choice-on text-default" : "text-muted hover:text-default"}`}
+                                            onClick={() => pickLens(l.key)}
+                                            style={{ gridColumn: `span ${lensSpan(i)}` }}
+                                            type="button"
+                                        >
+                                            {l.label}
+                                            {l.count ? (
+                                                <span
+                                                    className="ml-1.5 rounded-full px-1.5 py-px text-[11px]"
+                                                    style={{ background: "rgba(255,255,255,.08)" }}
+                                                >
+                                                    {l.count}
+                                                </span>
+                                            ) : null}
+                                        </button>
+                                    </Focus>
+                                ))}
+                            </div>
+                        )}
+
+                        {!v2 && sortFilters}
+                    </div>
+
+                    {/* Classic has no page heading here, which is where the palette and the
+              bell live on every other page: on a computer they get this line,
+              on a phone they sit beside the search box above. */}
+                    {bellHere && !isPhone && (
+                        <div className="mt-2.5 -mb-3.5 flex justify-end">
+                            <TopbarActions />
+                        </div>
+                    )}
+
+                    {/* TV: the order and genre as rows of pills - a remote can't drive a popup. */}
+                    {isTV && lens === "titles" && (
+                        <div className="mt-3 flex flex-col gap-2">
+                            <div className="flex flex-wrap gap-2">
+                                {sorts.map((o) => (
+                                    <Pill
+                                        key={o.key}
+                                        on={sort === o.key}
+                                        onClick={() => setSort(o.key)}
+                                        tv
+                                    >
+                                        {o.label}
+                                    </Pill>
+                                ))}
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                                <Pill on={!genre} onClick={() => setGenre("")} tv>
+                                    All genres
+                                </Pill>
+                                {GENRES.map((g) => (
+                                    <Pill key={g} on={genre === g} onClick={() => setGenre(g)} tv>
+                                        {g}
+                                    </Pill>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {applied.length > 0 && (
+                        <div className="mt-4 flex flex-wrap gap-1.5">
+                            {applied.map((a) => (
+                                <button
+                                    aria-label={`Remove ${a.label}`}
+                                    className="inline-flex h-7 items-center gap-1 rounded-full pr-1.5 pl-3 text-[13px]"
+                                    key={a.key}
+                                    onClick={a.clear}
+                                    style={{
+                                        background:
+                                            "color-mix(in srgb, var(--color-primary) 16%, transparent)",
+                                        color: "color-mix(in srgb, var(--color-primary) 40%, #ffffff)",
+                                    }}
+                                    type="button"
+                                >
+                                    {a.label}
+                                    <XMarkIcon className="h-3.5 w-3.5" />
+                                </button>
+                            ))}
+                        </div>
+                    )}
 
                     {/* ---------- Titles ---------- */}
                     {lens === "titles" && (
                         <section aria-label="Titles" className="mt-5">
-                            {instantOnly.length > 0 && !describing && (
-                                <div className="mb-6">
-                                    <p className="mb-2 font-semibold text-[10px] text-muted uppercase tracking-wider">
-                                        From your library
-                                    </p>
-                                    <div className={GRID}>
-                                        {instantOnly.map((item) => card(item, `inst:${item.id}`))}
-                                    </div>
-                                </div>
-                            )}
-                            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                                <h2 className="font-display font-semibold text-default text-lg [text-wrap:balance] sm:text-xl">
-                                    {describing
-                                        ? "From your description"
-                                        : describeGrid({
-                                              decade,
-                                              genre,
-                                              kind,
-                                              length,
-                                              minRating,
-                                              query: debouncedQuery,
-                                              sort,
-                                          })}
-                                </h2>
-                                {debouncedQuery &&
-                                    !isTV &&
-                                    (describing ? (
-                                        <button
-                                            className="font-medium text-sm"
-                                            onClick={() => {
-                                                setDescribeResults(null);
-                                                setDescribeError(null);
-                                            }}
-                                            style={{ color: "var(--color-primary)" }}
-                                            type="button"
-                                        >
-                                            Back to title matches
-                                        </button>
-                                    ) : (
-                                        <button
-                                            className="inline-flex items-center gap-1 font-medium text-sm"
-                                            onClick={() => {
-                                                void runDescribe();
-                                            }}
-                                            style={{ color: "var(--color-primary)" }}
-                                            title="Describe a plot you half-remember - results are checked against TMDb, never invented"
-                                            type="button"
-                                        >
-                                            <SparklesIcon className="h-4 w-4" />
-                                            Not it? Describe it instead
-                                        </button>
-                                    ))}
-                            </div>
-                            <p className="mt-1 mb-4 text-[13px] text-muted">
-                                {[
-                                    describing
-                                        ? "Every one checked against TMDb, so nothing invented shows up"
-                                        : debouncedQuery
-                                          ? ""
-                                          : sortInfo.about,
-                                    watchedNote,
-                                ]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                            </p>
-                            {describing ? (
-                                describeBusy ? (
-                                    <p className="py-8 text-center text-muted text-sm">
-                                        Working out what that could be…
-                                    </p>
-                                ) : describeError ? (
-                                    <p className="mx-auto max-w-lg py-8 text-center text-muted text-sm">
-                                        {describeError}
-                                    </p>
-                                ) : (
-                                    <div className={GRID}>
-                                        {keepByWatched(describeResults ?? []).map((item) =>
-                                            card(item, `desc:${item.id}`)
-                                        )}
-                                    </div>
-                                )
-                            ) : isLoading ? (
-                                spinner
-                            ) : shownItems.length === 0 ? (
-                                emptyNote(
-                                    filterCount > 0
-                                        ? "Nothing here with these filters."
-                                        : "No results found."
+                            {v2 ? (
+                                rowsArrange.shown.map((id) =>
+                                    id === "library"
+                                        ? row(
+                                              "library",
+                                              "From your library",
+                                              null,
+                                              <div className={gridCls} {...gridAttrs("library")}>
+                                                  {instantOnly.map((item) =>
+                                                      card(item, `inst:${item.id}`)
+                                                  )}
+                                                  {gridHandle("library", "From your library")}
+                                              </div>,
+                                              {
+                                                  cards: true,
+                                                  empty: "From your library · shows when your library has a match",
+                                              }
+                                          )
+                                        : row(
+                                              "grid",
+                                              typeof titlesHeading === "string"
+                                                  ? titlesHeading
+                                                  : "Titles",
+                                              null,
+                                              <>
+                                                  <p className="mb-4 text-[13px] text-muted">
+                                                      {[
+                                                          describing
+                                                              ? "Every one checked against TMDb, so nothing invented shows up"
+                                                              : debouncedQuery
+                                                                ? ""
+                                                                : sortInfo.about,
+                                                          watchedNote,
+                                                      ]
+                                                          .filter(Boolean)
+                                                          .join(" · ")}
+                                                  </p>
+                                                  {describing ? (
+                                                      describeBusy ? (
+                                                          <p className="py-8 text-center text-muted text-sm">
+                                                              Working out what that could be…
+                                                          </p>
+                                                      ) : describeError ? (
+                                                          <p className="mx-auto max-w-lg py-8 text-center text-muted text-sm">
+                                                              {describeError}
+                                                          </p>
+                                                      ) : (
+                                                          <div className={GRID}>
+                                                              {keepByWatched(
+                                                                  describeResults ?? []
+                                                              ).map((item) =>
+                                                                  card(item, `desc:${item.id}`)
+                                                              )}
+                                                          </div>
+                                                      )
+                                                  ) : isLoading ? (
+                                                      spinner
+                                                  ) : shownItems.length === 0 ? (
+                                                      emptyNote(
+                                                          filterCount > 0
+                                                              ? "Nothing here with these filters."
+                                                              : "No results found."
+                                                      )
+                                                  ) : (
+                                                      <>
+                                                          {/* The one unbounded grid here - windowed, so only rows near the screen are real. */}
+                                                          <VirtualPosterGrid
+                                                              disabled={isTV}
+                                                              getKey={(item) => item.id}
+                                                              gridClassName={GRID}
+                                                              items={shownItems}
+                                                              renderItem={(item) =>
+                                                                  card(item, `grid:${item.id}`)
+                                                              }
+                                                          />
+                                                          {!debouncedQuery && (
+                                                              <div className="mt-8 flex flex-col items-center justify-center gap-3 py-6">
+                                                                  {isLoadingMore && (
+                                                                      <div className="flex items-center gap-2 text-muted text-sm">
+                                                                          <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                                                                          Loading more…
+                                                                      </div>
+                                                                  )}
+                                                                  {!hasMore &&
+                                                                      shownItems.length >= 40 && (
+                                                                          <p className="text-muted text-xs">
+                                                                              That’s everything this
+                                                                              list has here.
+                                                                          </p>
+                                                                      )}
+                                                                  <div
+                                                                      aria-hidden
+                                                                      className="h-px w-full"
+                                                                      ref={sentinelRef}
+                                                                  />
+                                                              </div>
+                                                          )}
+                                                      </>
+                                                  )}
+                                              </>,
+                                              { actions: titlesDescribe }
+                                          )
                                 )
                             ) : (
                                 <>
-                                    {/* The one unbounded grid here - windowed, so only rows near the screen are real. */}
-                                    <VirtualPosterGrid
-                                        disabled={isTV}
-                                        getKey={(item) => item.id}
-                                        gridClassName={GRID}
-                                        items={shownItems}
-                                        renderItem={(item) => card(item, `grid:${item.id}`)}
-                                    />
-                                    {!debouncedQuery && (
-                                        <div className="mt-8 flex flex-col items-center justify-center gap-3 py-6">
-                                            {isLoadingMore && (
-                                                <div className="flex items-center gap-2 text-muted text-sm">
-                                                    <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                                                    Loading more…
+                                    {instantOnly.length > 0 && !describing && (
+                                        <div className="mb-6">
+                                            <p className="mb-2 font-semibold text-[10px] text-muted uppercase tracking-wider">
+                                                From your library
+                                            </p>
+                                            <div className={GRID}>
+                                                {instantOnly.map((item) =>
+                                                    card(item, `inst:${item.id}`)
+                                                )}
+                                            </div>
+                                        </div>
+                                    )}
+                                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                                        <h2 className={`${sectionTitle} [text-wrap:balance]`}>
+                                            {describing
+                                                ? "From your description"
+                                                : describeGrid({
+                                                      decade,
+                                                      genre,
+                                                      kind,
+                                                      length,
+                                                      minRating,
+                                                      query: debouncedQuery,
+                                                      sort,
+                                                  })}
+                                        </h2>
+                                        {debouncedQuery &&
+                                            !isTV &&
+                                            (describing ? (
+                                                <button
+                                                    className="font-medium text-sm"
+                                                    onClick={() => {
+                                                        setDescribeResults(null);
+                                                        setDescribeError(null);
+                                                    }}
+                                                    style={{ color: "var(--color-primary)" }}
+                                                    type="button"
+                                                >
+                                                    Back to title matches
+                                                </button>
+                                            ) : (
+                                                <button
+                                                    className="inline-flex items-center gap-1 font-medium text-sm"
+                                                    onClick={() => {
+                                                        void runDescribe();
+                                                    }}
+                                                    style={{ color: "var(--color-primary)" }}
+                                                    title="Describe a plot you half-remember - results are checked against TMDb, never invented"
+                                                    type="button"
+                                                >
+                                                    <SparklesIcon className="h-4 w-4" />
+                                                    Not it? Describe it instead
+                                                </button>
+                                            ))}
+                                    </div>
+                                    <p className="mt-1 mb-4 text-[13px] text-muted">
+                                        {[
+                                            describing
+                                                ? "Every one checked against TMDb, so nothing invented shows up"
+                                                : debouncedQuery
+                                                  ? ""
+                                                  : sortInfo.about,
+                                            watchedNote,
+                                        ]
+                                            .filter(Boolean)
+                                            .join(" · ")}
+                                    </p>
+                                    {describing ? (
+                                        describeBusy ? (
+                                            <p className="py-8 text-center text-muted text-sm">
+                                                Working out what that could be…
+                                            </p>
+                                        ) : describeError ? (
+                                            <p className="mx-auto max-w-lg py-8 text-center text-muted text-sm">
+                                                {describeError}
+                                            </p>
+                                        ) : (
+                                            <div className={GRID}>
+                                                {keepByWatched(describeResults ?? []).map((item) =>
+                                                    card(item, `desc:${item.id}`)
+                                                )}
+                                            </div>
+                                        )
+                                    ) : isLoading ? (
+                                        spinner
+                                    ) : shownItems.length === 0 ? (
+                                        emptyNote(
+                                            filterCount > 0
+                                                ? "Nothing here with these filters."
+                                                : "No results found."
+                                        )
+                                    ) : (
+                                        <>
+                                            {/* The one unbounded grid here - windowed, so only rows near the screen are real. */}
+                                            <VirtualPosterGrid
+                                                disabled={isTV}
+                                                getKey={(item) => item.id}
+                                                gridClassName={GRID}
+                                                items={shownItems}
+                                                renderItem={(item) => card(item, `grid:${item.id}`)}
+                                            />
+                                            {!debouncedQuery && (
+                                                <div className="mt-8 flex flex-col items-center justify-center gap-3 py-6">
+                                                    {isLoadingMore && (
+                                                        <div className="flex items-center gap-2 text-muted text-sm">
+                                                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                                                            Loading more…
+                                                        </div>
+                                                    )}
+                                                    {!hasMore && shownItems.length >= 40 && (
+                                                        <p className="text-muted text-xs">
+                                                            That’s everything this list has here.
+                                                        </p>
+                                                    )}
+                                                    <div
+                                                        aria-hidden
+                                                        className="h-px w-full"
+                                                        ref={sentinelRef}
+                                                    />
                                                 </div>
                                             )}
-                                            {!hasMore && shownItems.length >= 40 && (
-                                                <p className="text-muted text-xs">
-                                                    That’s everything this list has here.
-                                                </p>
-                                            )}
-                                            <div
-                                                aria-hidden
-                                                className="h-px w-full"
-                                                ref={sentinelRef}
-                                            />
-                                        </div>
+                                        </>
                                     )}
                                 </>
                             )}
@@ -1496,9 +2275,7 @@ export default function DiscoverPage() {
                                                 <img
                                                     alt={person.person.name}
                                                     className="h-[104px] w-[104px] shrink-0 rounded-full object-cover sm:h-[132px] sm:w-[132px]"
-                                                    height={104}
                                                     src={person.person.profile}
-                                                    width={104}
                                                 />
                                             ) : (
                                                 <div
@@ -1565,6 +2342,48 @@ export default function DiscoverPage() {
                                                         {person.person.bio}
                                                     </p>
                                                 )}
+                                                {(() => {
+                                                    // Where the facts came from, and a way to read more: nothing
+                                                    // when TMDb had it all and there is no IMDb page to offer. The
+                                                    // IMDb link leaves the app, so it is not on TV.
+                                                    const said =
+                                                        person.person.factsFrom === "wikipedia"
+                                                            ? wikipediaLine(
+                                                                  person.person.factsFilled
+                                                              )
+                                                            : null;
+                                                    const none =
+                                                        !person.person.bio &&
+                                                        person.source !== "lumiere"
+                                                            ? "No biography yet on TMDb or Wikipedia."
+                                                            : null;
+                                                    const note =
+                                                        said && none
+                                                            ? `${said}. ${none}`
+                                                            : said || none;
+                                                    const imdb =
+                                                        !isTV && person.person.imdbId
+                                                            ? `https://www.imdb.com/name/${person.person.imdbId}/`
+                                                            : null;
+                                                    if (!(note || imdb)) {
+                                                        return null;
+                                                    }
+                                                    return (
+                                                        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5 text-[14px] text-muted">
+                                                            {note && <span>{note}</span>}
+                                                            {imdb && (
+                                                                <a
+                                                                    className="inline-flex items-center gap-1.5 rounded-full border border-default px-3 py-[5px] font-semibold text-default no-underline hover:opacity-80"
+                                                                    href={imdb}
+                                                                    rel="noopener noreferrer"
+                                                                    target="_blank"
+                                                                >
+                                                                    IMDb page ↗
+                                                                </a>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })()}
                                             </div>
                                             <div className="flex shrink-0 flex-col items-center gap-3 sm:items-end">
                                                 <span className="font-semibold text-[17px] text-default">
@@ -1666,10 +2485,8 @@ export default function DiscoverPage() {
                                                                         <img
                                                                             alt={r.title}
                                                                             className="h-full w-full object-cover transition-transform group-hover/pr:scale-105"
-                                                                            height={450}
                                                                             loading="lazy"
                                                                             src={r.poster}
-                                                                            width={300}
                                                                         />
                                                                     ) : (
                                                                         <div className="flex h-full w-full items-center justify-center p-2 text-center text-muted text-xs">
@@ -1681,7 +2498,6 @@ export default function DiscoverPage() {
                                                                             <span
                                                                                 aria-label="Watched"
                                                                                 className="absolute top-2 right-2 flex h-6 w-6 items-center justify-center rounded-full"
-                                                                                role="img"
                                                                                 style={{
                                                                                     background:
                                                                                         "var(--color-success)",
@@ -1756,26 +2572,33 @@ export default function DiscoverPage() {
                                             </Pill>
                                         ))
                                     ) : (
-                                        <select
-                                            aria-label={
-                                                recMode === "personal"
-                                                    ? "Show recommendations for"
-                                                    : "First person"
-                                            }
-                                            className="h-8 cursor-pointer rounded-full border-0 bg-surface-hover px-3 font-medium text-[13px] text-default"
-                                            onChange={(e) => setRecUserId(e.target.value)}
-                                            value={recUserId}
-                                        >
-                                            {recUsers.map((u) => (
-                                                <option key={u.id} value={u.id}>
-                                                    {u.name || u.username}
-                                                </option>
-                                            ))}
-                                        </select>
+                                        <label className={v2 ? "v2-btn" : undefined}>
+                                            {v2 && <span className="text-muted">For</span>}
+                                            <select
+                                                aria-label={
+                                                    recMode === "personal"
+                                                        ? "Show recommendations for"
+                                                        : "First person"
+                                                }
+                                                className={
+                                                    v2
+                                                        ? "cursor-pointer border-0 bg-transparent font-medium text-default outline-none"
+                                                        : "h-8 cursor-pointer rounded-full border-0 bg-surface-hover px-3 font-medium text-[13px] text-default"
+                                                }
+                                                onChange={(e) => setRecUserId(e.target.value)}
+                                                value={recUserId}
+                                            >
+                                                {recUsers.map((u) => (
+                                                    <option key={u.id} value={u.id}>
+                                                        {u.name || u.username}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </label>
                                     )}
                                     {recMode === "shared" && (
                                         <>
-                                            <span className="text-muted text-sm">and</span>
+                                            {!v2 && <span className="text-muted text-sm">and</span>}
                                             {isTV ? (
                                                 recUsers
                                                     .filter((u) => u.id !== recUserId)
@@ -1790,143 +2613,185 @@ export default function DiscoverPage() {
                                                         </Pill>
                                                     ))
                                             ) : (
-                                                <select
-                                                    aria-label="Second person"
-                                                    className="h-8 cursor-pointer rounded-full border-0 bg-surface-hover px-3 font-medium text-[13px] text-default"
-                                                    onChange={(e) => setRecUserId2(e.target.value)}
-                                                    value={recUserId2}
-                                                >
-                                                    {recUsers
-                                                        .filter((u) => u.id !== recUserId)
-                                                        .map((u) => (
-                                                            <option key={u.id} value={u.id}>
-                                                                {u.name || u.username}
-                                                            </option>
-                                                        ))}
-                                                </select>
+                                                <label className={v2 ? "v2-btn" : undefined}>
+                                                    {v2 && <span className="text-muted">and</span>}
+                                                    <select
+                                                        aria-label="Second person"
+                                                        className={
+                                                            v2
+                                                                ? "cursor-pointer border-0 bg-transparent font-medium text-default outline-none"
+                                                                : "h-8 cursor-pointer rounded-full border-0 bg-surface-hover px-3 font-medium text-[13px] text-default"
+                                                        }
+                                                        onChange={(e) =>
+                                                            setRecUserId2(e.target.value)
+                                                        }
+                                                        value={recUserId2}
+                                                    >
+                                                        {recUsers
+                                                            .filter((u) => u.id !== recUserId)
+                                                            .map((u) => (
+                                                                <option key={u.id} value={u.id}>
+                                                                    {u.name || u.username}
+                                                                </option>
+                                                            ))}
+                                                    </select>
+                                                </label>
                                             )}
                                         </>
                                     )}
                                 </div>
                             )}
 
-                            {seasonalAnime.length === 0 && seasonalUnavailable && (
-                                <div className="mb-6">
-                                    {rowHeading("Airing this season")}
-                                    <p className="-mt-2 text-muted text-xs">
-                                        {seasonalUnavailable}
-                                    </p>
-                                </div>
-                            )}
-                            {seasonalAnime.length > 0 && (
-                                <div className="mb-8">
-                                    {rowHeading(
-                                        "Airing this season",
-                                        <span className="text-muted text-xs">
-                                            Anime airing now, newest episodes first
-                                        </span>
-                                    )}
-                                    <ScrollRow className="-mx-1 flex gap-3 px-1 pb-2">
-                                        {seasonalAnime.map((a) => (
-                                            <button
-                                                className="group w-32 shrink-0 text-left sm:w-36"
-                                                key={a.anilistId}
-                                                onClick={() => {
-                                                    setSearchQuery(a.name);
-                                                    setLens("titles");
-                                                }}
-                                                title={`Search Discover for ${a.name}`}
-                                                type="button"
-                                            >
-                                                <div className="relative aspect-[2/3] overflow-hidden rounded-xl bg-surface-hover shadow-xl">
-                                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                    {a.poster ? (
-                                                        <img
-                                                            alt={a.name}
-                                                            className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                                                            decoding="async"
-                                                            height={450}
-                                                            loading="lazy"
-                                                            src={a.poster}
-                                                            width={300}
-                                                        />
-                                                    ) : (
-                                                        <div className="flex h-full w-full items-center justify-center text-subtle text-xs">
-                                                            No art
+                            {rowsArrange.shown
+                                .filter((id) => !id.startsWith("rec-"))
+                                .map((id) => {
+                                    if (id === "airing") {
+                                        if (!(airingOn || arranging)) {
+                                            return null;
+                                        }
+                                        return seasonalAnime.length === 0
+                                            ? row(
+                                                  id,
+                                                  "Airing this season",
+                                                  null,
+                                                  <p className="text-muted text-xs">
+                                                      {seasonalUnavailable}
+                                                  </p>,
+                                                  {
+                                                      empty: "Airing this season · shows when something is airing",
+                                                      mb: "mb-6",
+                                                  }
+                                              )
+                                            : row(
+                                                  id,
+                                                  "Airing this season",
+                                                  <span className="text-muted text-xs">
+                                                      Anime airing now, newest episodes first
+                                                  </span>,
+                                                  <ScrollRow className="-mx-1 flex gap-3 px-1 pb-2">
+                                                      {seasonalAnime.map((a) => (
+                                                          <button
+                                                              className="group w-32 shrink-0 text-left sm:w-36"
+                                                              key={a.anilistId}
+                                                              onClick={() => {
+                                                                  setSearchQuery(a.name);
+                                                                  setLens("titles");
+                                                              }}
+                                                              title={`Search Discover for ${a.name}`}
+                                                              type="button"
+                                                          >
+                                                              <div className="relative aspect-[2/3] overflow-hidden rounded-xl bg-surface-hover shadow-xl">
+                                                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                                  {a.poster ? (
+                                                                      <img
+                                                                          alt={a.name}
+                                                                          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                                                                          decoding="async"
+                                                                          loading="lazy"
+                                                                          src={a.poster}
+                                                                      />
+                                                                  ) : (
+                                                                      <div className="flex h-full w-full items-center justify-center text-subtle text-xs">
+                                                                          No art
+                                                                      </div>
+                                                                  )}
+                                                                  {a.nextEpisode && (
+                                                                      <span
+                                                                          className="absolute right-1 bottom-1 left-1 truncate rounded-md px-1.5 py-0.5 text-center font-medium text-[10px]"
+                                                                          style={{
+                                                                              background:
+                                                                                  "rgba(0,0,0,0.72)",
+                                                                              color: "#fff",
+                                                                          }}
+                                                                      >
+                                                                          Ep {a.nextEpisode.episode}{" "}
+                                                                          in {a.nextEpisode.label}
+                                                                      </span>
+                                                                  )}
+                                                              </div>
+                                                              <p className="mt-1.5 truncate text-default text-xs">
+                                                                  {a.name}
+                                                              </p>
+                                                              <p className="truncate text-[11px] text-muted">
+                                                                  {a.episodes
+                                                                      ? `${a.episodes} eps`
+                                                                      : a.format || ""}
+                                                                  {a.score ? ` · ${a.score}%` : ""}
+                                                              </p>
+                                                          </button>
+                                                      ))}
+                                                  </ScrollRow>,
+                                                  {
+                                                      empty: "Airing this season · shows when something is airing",
+                                                  }
+                                              );
+                                    }
+                                    if (id === "trending") {
+                                        return row(
+                                            id,
+                                            "Trending on SIMKL",
+                                            null,
+                                            <ScrollRow className="-mx-1 flex gap-3 px-1 pb-2">
+                                                {keepByWatched(simklTrending).map((item) => (
+                                                    <div
+                                                        className="w-32 shrink-0 sm:w-36"
+                                                        key={item.id}
+                                                    >
+                                                        {card(item, `trend:${item.id}`)}
+                                                    </div>
+                                                ))}
+                                            </ScrollRow>,
+                                            {
+                                                empty: "Trending on SIMKL · shows when there is something trending",
+                                            }
+                                        );
+                                    }
+                                    if (id === "sagas") {
+                                        return row(
+                                            id,
+                                            "Finish the saga",
+                                            null,
+                                            <div className="space-y-8">
+                                                {sagas.map((saga) => (
+                                                    <div key={saga.collectionId}>
+                                                        {rowHeading(
+                                                            v2
+                                                                ? saga.name
+                                                                : `Finish the saga: ${saga.name}`,
+                                                            <span className="text-muted text-xs">
+                                                                · watched {saga.watchedCount} of{" "}
+                                                                {saga.total}
+                                                                {saga.unwatched.length === 1
+                                                                    ? " - one to go"
+                                                                    : ""}
+                                                            </span>
+                                                        )}
+                                                        <div className={v2 ? gridCls : GRID}>
+                                                            {saga.unwatched.map((part) =>
+                                                                card(
+                                                                    {
+                                                                        id: part.id,
+                                                                        name: part.title,
+                                                                        poster: part.poster,
+                                                                        releaseInfo:
+                                                                            part.releaseYear,
+                                                                        type: "movie",
+                                                                    },
+                                                                    `saga:${part.id}`
+                                                                )
+                                                            )}
                                                         </div>
-                                                    )}
-                                                    {a.nextEpisode && (
-                                                        <span
-                                                            className="absolute right-1 bottom-1 left-1 truncate rounded-md px-1.5 py-0.5 text-center font-medium text-[10px]"
-                                                            style={{
-                                                                background: "rgba(0,0,0,0.72)",
-                                                                color: "#fff",
-                                                            }}
-                                                        >
-                                                            Ep {a.nextEpisode.episode} in{" "}
-                                                            {a.nextEpisode.label}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <p className="mt-1.5 truncate text-default text-xs">
-                                                    {a.name}
-                                                </p>
-                                                <p className="truncate text-[11px] text-muted">
-                                                    {a.episodes
-                                                        ? `${a.episodes} eps`
-                                                        : a.format || ""}
-                                                    {a.score ? ` · ${a.score}%` : ""}
-                                                </p>
-                                            </button>
-                                        ))}
-                                    </ScrollRow>
-                                </div>
-                            )}
-
-                            {keepByWatched(simklTrending).length > 0 && (
-                                <div className="mb-8">
-                                    {rowHeading("Trending on SIMKL")}
-                                    <ScrollRow className="-mx-1 flex gap-3 px-1 pb-2">
-                                        {keepByWatched(simklTrending).map((item) => (
-                                            <div className="w-32 shrink-0 sm:w-36" key={item.id}>
-                                                {card(item, `trend:${item.id}`)}
-                                            </div>
-                                        ))}
-                                    </ScrollRow>
-                                </div>
-                            )}
-
-                            {kind !== "series" && sagas.length > 0 && (
-                                <div className="mb-8 space-y-8">
-                                    {sagas.map((saga) => (
-                                        <div key={saga.collectionId}>
-                                            {rowHeading(
-                                                `Finish the saga: ${saga.name}`,
-                                                <span className="text-muted text-xs">
-                                                    · watched {saga.watchedCount} of {saga.total}
-                                                    {saga.unwatched.length === 1
-                                                        ? " - one to go"
-                                                        : ""}
-                                                </span>
-                                            )}
-                                            <div className={GRID}>
-                                                {saga.unwatched.map((part) =>
-                                                    card(
-                                                        {
-                                                            id: part.id,
-                                                            name: part.title,
-                                                            poster: part.poster,
-                                                            releaseInfo: part.releaseYear,
-                                                            type: "movie",
-                                                        },
-                                                        `saga:${part.id}`
-                                                    )
-                                                )}
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
+                                                    </div>
+                                                ))}
+                                            </div>,
+                                            {
+                                                cards: false,
+                                                empty: "Finish the saga · shows when a collection is partly watched",
+                                            }
+                                        );
+                                    }
+                                    return null;
+                                })}
 
                             {recsLoaded ? (
                                 recRows.length === 0 ? (
@@ -1937,40 +2802,50 @@ export default function DiscoverPage() {
                                         </p>
                                     </div>
                                 ) : (
-                                    <div className="space-y-8">
-                                        {recRows.map((row, ri) => {
-                                            const visible = keepByWatched(row.items);
-                                            if (visible.length === 0) {
+                                    <div className={v2 ? "" : "space-y-8"}>
+                                        {recRows.map((r, ri) => {
+                                            const id = `rec-${ri}`;
+                                            if (!rowsArrange.shown.includes(id)) {
                                                 return null;
                                             }
-                                            return (
-                                                <div key={`${row.seedId}-${ri}`}>
-                                                    {rowHeading(
-                                                        row.reason,
-                                                        <>
-                                                            {row.hasRealSignal && (
-                                                                <Badge
-                                                                    icon={
-                                                                        <SparklesIcon className="h-3 w-3" />
-                                                                    }
-                                                                    size="sm"
-                                                                    title="Backed by real watch-time overlap in your household, not just this title's own score"
-                                                                    variant="primary"
-                                                                >
-                                                                    Real match
-                                                                </Badge>
-                                                            )}
-                                                            <span className="text-muted text-xs">
-                                                                · Top rated {row.genre}
-                                                            </span>
-                                                        </>
+                                            const visible = keepByWatched(r.items);
+                                            if (visible.length === 0 && !arranging) {
+                                                return null;
+                                            }
+                                            return row(
+                                                id,
+                                                r.reason,
+                                                <>
+                                                    {r.hasRealSignal && (
+                                                        <Badge
+                                                            icon={
+                                                                <SparklesIcon className="h-3 w-3" />
+                                                            }
+                                                            size="sm"
+                                                            title="Backed by real watch-time overlap in your household, not just this title's own score"
+                                                            variant="primary"
+                                                        >
+                                                            Real match
+                                                        </Badge>
                                                     )}
-                                                    <div className={GRID}>
-                                                        {visible.map((item) =>
-                                                            card(item, `rec:${ri}:${item.id}`, true)
-                                                        )}
-                                                    </div>
-                                                </div>
+                                                    <span className="text-muted text-xs">
+                                                        · Top rated {r.genre}
+                                                    </span>
+                                                </>,
+                                                <div
+                                                    className={v2 ? gridCls : GRID}
+                                                    {...gridAttrs(id)}
+                                                >
+                                                    {visible.map((item) =>
+                                                        card(item, `rec:${ri}:${item.id}`, true)
+                                                    )}
+                                                    {gridHandle(id, "these titles")}
+                                                </div>,
+                                                {
+                                                    cards: true,
+                                                    empty: `${r.reason} · nothing left to show here`,
+                                                    mb: "",
+                                                }
                                             );
                                         })}
                                         <p className="pt-2 text-center text-muted text-xs italic">
@@ -2000,10 +2875,51 @@ export default function DiscoverPage() {
                                             seen.
                                         </p>
                                     </div>
+                                ) : v2 ? (
+                                    rowsArrange.shown.map(
+                                        (id) =>
+                                            id === "house" &&
+                                            row(
+                                                id,
+                                                "Nobody here has seen these",
+                                                <>
+                                                    {householdPicks.sharedAppeal &&
+                                                        householdPicks.memberCount > 1 && (
+                                                            <Badge
+                                                                icon={
+                                                                    <SparklesIcon className="h-3 w-3" />
+                                                                }
+                                                                size="sm"
+                                                                title="In genres several people here like"
+                                                                variant="primary"
+                                                            >
+                                                                House pick
+                                                            </Badge>
+                                                        )}
+                                                </>,
+                                                <>
+                                                    <p className="mb-3 text-[13px] text-muted">
+                                                        {householdPicks.genres.join(", ")}, the
+                                                        genres the house likes
+                                                    </p>
+                                                    <div
+                                                        className={gridCls}
+                                                        {...gridAttrs("house")}
+                                                    >
+                                                        {keepByWatched(householdPicks.items).map(
+                                                            (item) =>
+                                                                card(item, `house:${item.id}`, true)
+                                                        )}
+                                                        {gridHandle("house", "For the household")}
+                                                    </div>
+                                                </>,
+                                                { cards: true }
+                                            )
+                                    )
                                 ) : (
                                     <>
                                         <div className="mb-1 flex flex-wrap items-baseline gap-2">
-                                            <h2 className="font-display font-semibold text-default text-lg sm:text-xl">
+                                            <h2 className={sectionTitle}>
                                                 Nobody here has seen these
                                             </h2>
                                             {householdPicks.sharedAppeal &&
@@ -2045,11 +2961,39 @@ export default function DiscoverPage() {
                                     )
                                 ) : shownWatchlist.length === 0 ? (
                                     emptyNote("Nothing on your watchlist matches this view.")
+                                ) : v2 ? (
+                                    rowsArrange.shown.map(
+                                        (id) =>
+                                            id === "watchlist" &&
+                                            row(
+                                                id,
+                                                "Your watchlist",
+                                                null,
+                                                <>
+                                                    <p className="mb-3 text-[13px] text-muted">
+                                                        {[
+                                                            `${shownWatchlist.length} title${shownWatchlist.length === 1 ? "" : "s"}`,
+                                                            watchedNote,
+                                                        ]
+                                                            .filter(Boolean)
+                                                            .join(" · ")}
+                                                    </p>
+                                                    <div
+                                                        className={gridCls}
+                                                        {...gridAttrs("watchlist")}
+                                                    >
+                                                        {shownWatchlist.map((item) =>
+                                                            card(item, `wl:${item.id}`)
+                                                        )}
+                                                        {gridHandle("watchlist", "Watchlist")}
+                                                    </div>
+                                                </>,
+                                                { cards: true }
+                                            )
+                                    )
                                 ) : (
                                     <>
-                                        <h2 className="font-display font-semibold text-default text-lg sm:text-xl">
-                                            Your watchlist
-                                        </h2>
+                                        <h2 className={sectionTitle}>Your watchlist</h2>
                                         <p className="mt-1 mb-4 text-[13px] text-muted">
                                             {[
                                                 `${shownWatchlist.length} title${shownWatchlist.length === 1 ? "" : "s"}`,
@@ -2069,6 +3013,17 @@ export default function DiscoverPage() {
                                 spinner
                             )}
                         </section>
+                    )}
+                    {v2 && (
+                        <HiddenTray
+                            arrange={arrangeAll}
+                            extra={lensArrange.hidden.map((k) => ({
+                                id: `lens-${k}`,
+                                label: lensesAvail.find((l) => l.key === k)?.label || k,
+                                show: () => lensArrange.show(k),
+                            }))}
+                            labelOf={(id) => rowLabels[id] || id}
+                        />
                     )}
                 </div>
             </div>

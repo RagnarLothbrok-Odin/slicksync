@@ -101,12 +101,12 @@ export function CastMenu({
     }, [onClose]);
 
     const item =
-        "w-full flex items-center gap-3 px-3.5 py-2.5 text-[15px] text-left text-default hover:bg-surface-hover transition-colors";
+        "w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-[15px] text-left text-default hover:bg-surface-hover transition-colors";
     const icon = "w-[18px] h-[18px] shrink-0 text-muted";
 
     return createPortal(
         <div
-            className="fixed z-[10000] w-[min(300px,calc(100vw-1.5rem))] select-none rounded-2xl border border-default bg-surface py-1.5 shadow-2xl"
+            className="popup-panel fixed z-[10000] w-[min(300px,calc(100vw-1.5rem))] select-none rounded-2xl p-1.5"
             onContextMenu={(e) => e.preventDefault()}
             ref={ref}
             role="menu"
@@ -118,7 +118,7 @@ export function CastMenu({
         >
             <span
                 aria-hidden
-                className="absolute h-3.5 w-3.5 border-default bg-surface"
+                className="popup-caret absolute h-3.5 w-3.5 bg-surface"
                 style={
                     place?.below
                         ? {

@@ -393,3 +393,173 @@ test("unchanged checkpoints expire after five minutes and newer provider saves r
     await processUserSessions(prisma, "default", "u1", [advanced], new Date(now + 2 * MIN));
     assert.equal(prisma.rows()[0].isActive, true);
 });
+
+// One real afternoon: a film left at 59:08 the day before. A second device,
+// open and paused at 36:39, saved that spot; fifteen minutes later the film
+// was back at its real place, was watched from there, and the credits were
+// skipped. The card read 56m for about 28 minutes of viewing.
+test("ground already covered and a skip ahead are not viewing", async () => {
+    const S = 1000;
+    const RUNTIME = 5583 * S;
+    const yesterday = DAY - 24 * 60 * MIN;
+    const prisma = fakePrisma([
+        {
+            accountId: "default",
+            durationSeconds: 3548,
+            endTime: new Date(yesterday + 40 * MIN),
+            episode: null,
+            id: "s1",
+            isActive: false,
+            itemId: "tt31192372",
+            itemName: "Fall 2: Deadpoint",
+            itemType: "movie",
+            lastPosition: 3548 * S,
+            poster: null,
+            season: null,
+            startPosition: 1836 * S,
+            startTime: new Date(yesterday),
+            totalDuration: RUNTIME,
+            userId: "u1",
+            videoId: null,
+        },
+    ]);
+    const at = (minutes, seconds) =>
+        run(prisma, DAY + minutes * MIN, {
+            ...film(DAY + minutes * MIN, { lastWatchedAgo: 0, position: seconds * S }),
+            state: {
+                duration: RUNTIME,
+                lastWatched: new Date(DAY + minutes * MIN).toISOString(),
+                timeOffset: seconds * S,
+            },
+        });
+    await at(0, 2199); // the older spot
+    assert.equal(prisma.rows()[0].durationSeconds, 0);
+    await at(15, 3553); // back where the film stood: 5 seconds of new ground
+    assert.equal(prisma.rows()[0].durationSeconds, 5);
+    await at(21, 3847);
+    await at(33, 4594);
+    await at(42, 4852);
+    assert.equal(prisma.rows()[0].durationSeconds, 5 + 294 + 747 + 258);
+    await at(48, 5583); // 12 minutes of film in 6 minutes: the credits were skipped
+    const [row] = prisma.rows();
+    assert.equal(row.isActive, false);
+    assert.equal(row.durationSeconds, 5 + 294 + 747 + 258 + 6 * 60 + 60);
+});
+
+test("going back and watching on counts only what is new, and a film played again after its end counts in full", async () => {
+    const prisma = fakePrisma();
+    await run(prisma, DAY, film(DAY, { lastWatchedAgo: 0, position: 20 * MIN }));
+    await run(
+        prisma,
+        DAY + 10 * MIN,
+        film(DAY + 10 * MIN, { lastWatchedAgo: 0, position: 30 * MIN })
+    );
+    // Back ten minutes, then on to 35: five minutes are new.
+    await run(
+        prisma,
+        DAY + 11 * MIN,
+        film(DAY + 11 * MIN, { lastWatchedAgo: 0, position: 20 * MIN })
+    );
+    await run(
+        prisma,
+        DAY + 26 * MIN,
+        film(DAY + 26 * MIN, { lastWatchedAgo: 0, position: 35 * MIN })
+    );
+    assert.equal(prisma.rows()[0].durationSeconds, 35 * 60);
+    // To the end, closed; two days on it is played again from the start.
+    await run(prisma, DAY + 89 * MIN, film(DAY + 89 * MIN, { lastWatchedAgo: 0, position: FILM }));
+    await run(
+        prisma,
+        DAY + 90 * MIN,
+        film(DAY + 90 * MIN, { lastWatchedAgo: 1 * MIN, position: FILM })
+    );
+    assert.equal(prisma.rows()[0].isActive, false);
+    const later = DAY + 2 * 24 * 60 * MIN;
+    await run(prisma, later, film(later, { lastWatchedAgo: 0, position: 1 * MIN }));
+    await run(
+        prisma,
+        later + 30 * MIN,
+        film(later + 30 * MIN, { lastWatchedAgo: 0, position: 31 * MIN })
+    );
+    assert.equal(prisma.rows()[0].durationSeconds, 30 * 60);
+});
+
+test("coming back to a title further on than real time allows is a skip", async () => {
+    const prisma = fakePrisma();
+    await run(prisma, DAY, film(DAY, { position: 30 * MIN }));
+    await run(prisma, DAY + 10 * MIN, film(DAY + 10 * MIN, { position: 40 * MIN }));
+    // Quiet past the freshness window: closed at the 40-minute save.
+    await run(
+        prisma,
+        DAY + 40 * MIN,
+        film(DAY + 40 * MIN, { lastWatchedAgo: 30 * MIN, position: 40 * MIN })
+    );
+    assert.equal(prisma.rows()[0].durationSeconds, 40 * 60);
+    // Thirty-five minutes after that save it stands at 90:00.
+    await run(prisma, DAY + 45 * MIN, film(DAY + 45 * MIN, { position: 90 * MIN }));
+    assert.equal(prisma.rows()[0].durationSeconds, 40 * 60 + 35 * 60 + 60);
+});
+
+// AIOStreams knows when the stream opened; Nuvio only says where playback
+// stood at the pause (streamStart.js).
+test("opening a film, skipping ahead and pausing counts the time its stream was open, not the skip", async (t) => {
+    const monitor = require("../server/utils/proxyStreamMonitor");
+    const realFetch = global.fetch;
+    t.after(() => {
+        global.fetch = realFetch;
+        monitor._test.reset();
+    });
+    monitor._test.setMonitored("default");
+    monitor._test.setHistorySource("https://aiostreams.example.com", "session=test");
+    global.fetch = async () =>
+        new Response(JSON.stringify({ data: { entries: [], total: 0 }, success: true }), {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+        });
+
+    const yesterday = DAY - 24 * 60 * MIN;
+    const prisma = fakePrisma([
+        {
+            accountId: "default",
+            durationSeconds: 29 * 60,
+            endTime: new Date(yesterday + 40 * MIN),
+            episode: null,
+            id: "s1",
+            isActive: false,
+            itemId: "tt31192372",
+            itemName: "Fall 2: Deadpoint",
+            itemType: "movie",
+            lastPosition: 59 * MIN,
+            poster: null,
+            season: null,
+            startPosition: 30 * MIN,
+            startTime: new Date(yesterday),
+            totalDuration: FILM,
+            userId: "u1",
+            videoId: null,
+        },
+    ]);
+    prisma.proxyStreamSession = {
+        findMany: async () => [
+            {
+                aiostreamsUser: "sam",
+                displayName: "Fall 2: Deadpoint (2026)",
+                filename: null,
+                lastSeenAt: new Date(DAY),
+                metadataName: null,
+                startTime: new Date(DAY - MIN),
+                url: "usenet:abc:0:",
+            },
+        ],
+    };
+    const users = [{ email: null, id: "u1", username: "sam" }];
+    await processUserSessions(
+        prisma,
+        "default",
+        "u1",
+        [film(DAY, { position: 80 * MIN })],
+        new Date(DAY),
+        users
+    );
+    assert.equal(prisma.rows()[0].durationSeconds, 60 + 60);
+});

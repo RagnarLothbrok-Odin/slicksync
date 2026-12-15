@@ -1,14 +1,16 @@
 "use client";
 
 import { CheckCircleIcon, ExclamationTriangleIcon } from "@heroicons/react/24/outline";
-import { type ReactNode, useEffect, useId, useState } from "react";
-import { Button, Card, ToggleSwitch } from "@/components/ui";
+import { type InputHTMLAttributes, type ReactNode, useEffect, useId, useState } from "react";
+import { BackgroundJobs } from "@/components/settings/BackgroundJobs";
+import { Button, Card, PasswordToggleButton, ToggleSwitch } from "@/components/ui";
 import { toast } from "@/components/ui/Toast";
 import {
     api,
     type BackupTargets,
     type DataBackupSettings,
     type DbMaintenanceSettings,
+    type SyncSettings,
     type UpdateCapability,
 } from "@/lib/api";
 import { TrashPanel } from "./TrashPanel";
@@ -38,12 +40,73 @@ function relative(iso: string | null | undefined): string {
     return "just now";
 }
 
+/** The zone the update hour is read in: "America/New_York" → "New York time", UTC → "UTC", none (the server clock) → ''. */
+function zoneLabel(zone: string | null | undefined): string {
+    if (!zone) {
+        return "";
+    }
+    if (/^(Etc\/)?(UTC|GMT|UCT|Universal|Zulu)$/i.test(zone)) {
+        return "UTC";
+    }
+    const last = zone.split("/").pop() || zone;
+    return `${last.replace(/_/g, " ")} time`;
+}
+
+/** When the next nightly look is: "tonight at 04:00", "today at 14:00" or "tomorrow at 14:00", the hour read in that zone. */
+function nextLook(hour: number, zone: string | null | undefined, now = new Date()): string {
+    let current = now.getHours();
+    if (zone) {
+        try {
+            current =
+                Number(
+                    new Intl.DateTimeFormat("en-US", {
+                        hour: "numeric",
+                        hourCycle: "h23",
+                        timeZone: zone,
+                    }).format(now)
+                ) % 24;
+        } catch {
+            /* a zone this browser does not know: its own clock */
+        }
+    }
+    const at = `at ${String(hour).padStart(2, "0")}:00`;
+    if (hour < 6) {
+        return `tonight ${at}`;
+    }
+    if (hour > current) {
+        return `${hour >= 18 ? "tonight" : "today"} ${at}`;
+    }
+    return `tomorrow ${at}`;
+}
+
+const isPublicInstance = (process.env.NEXT_PUBLIC_INSTANCE_TYPE || "private") === "public";
+
 const inputClass =
     "w-full px-3 py-2 rounded-lg text-sm border border-transparent focus:border-primary focus:outline-none";
 const inputStyle = {
     background: "var(--color-surface-hover)",
     color: "var(--color-text)",
 } as const;
+
+// A hidden field with the eye to show what is in it.
+function SecretInput(props: InputHTMLAttributes<HTMLInputElement>) {
+    const [visible, setVisible] = useState(false);
+    return (
+        <div className="relative">
+            <input
+                {...props}
+                className={`${inputClass} pr-10`}
+                style={inputStyle}
+                type={visible ? "text" : "password"}
+            />
+            <PasswordToggleButton
+                onToggle={() => setVisible((v) => !v)}
+                size="sm"
+                visible={visible}
+            />
+        </div>
+    );
+}
 
 export function MaintenancePanel() {
     const repeatedFieldId1 = useId();
@@ -84,21 +147,56 @@ export function MaintenancePanel() {
     const [capability, setCapability] = useState<UpdateCapability | null>(null);
     const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(false);
     const [autoUpdateHour, setAutoUpdateHour] = useState(4);
+    const [autoUpdateZone, setAutoUpdateZone] = useState<string | null>(null);
+    const [autoUpdateStatus, setAutoUpdateStatus] =
+        useState<SyncSettings["autoUpdateStatus"]>(null);
+    const [autoRestartEnabled, setAutoRestartEnabled] = useState(true);
+    const saveAutoRestart = async (enabled: boolean) => {
+        setAutoRestartEnabled(enabled);
+        try {
+            await api.updateSyncSettings({ autoRestartEnabled: enabled });
+            toast.success(enabled ? "Restarts itself if it freezes" : "Will not restart itself");
+        } catch (e) {
+            setAutoRestartEnabled(!enabled);
+            toast.error(e instanceof Error ? e.message : "Failed to save");
+        }
+    };
     const saveAutoUpdate = async (enabled: boolean, hour: number) => {
         setAutoUpdateEnabled(enabled);
         setAutoUpdateHour(hour);
         try {
             await api.updateSyncSettings({ autoUpdateEnabled: enabled, autoUpdateHour: hour });
-            toast.success(
-                enabled
-                    ? `Automatic updates on - daily at ${String(hour).padStart(2, "0")}:00`
-                    : "Automatic updates off"
-            );
+            if (enabled) {
+                toast.success("Automatic updates on", {
+                    line: `Daily at ${String(hour).padStart(2, "0")}:00.`,
+                });
+            } else {
+                toast.success("Automatic updates off");
+            }
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Failed to save");
         }
     };
     const [busy, setBusy] = useState<string | null>(null);
+    // The freeze watchdog lives in the container's start script, so the switch
+    // means something only on a private instance (public saves per account).
+    const restartRow = isPublicInstance ? null : (
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-surface-hover p-3">
+            <div className="min-w-0">
+                <p className="font-medium text-default text-sm">Restart itself if it freezes</p>
+                <p className="mt-0.5 text-muted text-xs">
+                    If the health check keeps failing for about five minutes, or the app stops,
+                    SlickSync restarts itself and leaves a note in the bell. It waits during
+                    updates.
+                </p>
+            </div>
+            <ToggleSwitch
+                checked={autoRestartEnabled}
+                onChange={() => saveAutoRestart(!autoRestartEnabled)}
+                title="Toggle restarting when frozen"
+            />
+        </div>
+    );
 
     useEffect(() => {
         const id = setTimeout(() => {
@@ -120,6 +218,9 @@ export function MaintenancePanel() {
                     if (Number.isInteger(ss.autoUpdateHour)) {
                         setAutoUpdateHour(ss.autoUpdateHour as number);
                     }
+                    setAutoUpdateZone(ss.autoUpdateTimezone || null);
+                    setAutoUpdateStatus(ss.autoUpdateStatus || null);
+                    setAutoRestartEnabled(ss.autoRestartEnabled !== false);
                 })
                 .catch(() => undefined);
         }, 0);
@@ -157,17 +258,22 @@ export function MaintenancePanel() {
         try {
             const r = await api.runDataBackup();
             const mb = (r.sizeBytes / 1_048_576).toFixed(1);
-            const verified =
-                r.verified === true
-                    ? ", verified readable"
-                    : r.verified === false
-                      ? " - WARNING: failed verification"
-                      : "";
-            toast.success(
-                `Snapshot written (${mb}MB${r.encrypted ? ", encrypted" : ""}${verified})`
-            );
+            const details = [
+                `${mb}MB`,
+                r.encrypted ? "encrypted" : "",
+                r.verified === true ? "verified readable" : "",
+            ]
+                .filter(Boolean)
+                .join(", ");
+            if (r.verified === false) {
+                toast.warning("Snapshot written, but it failed verification", {
+                    line: `${details}.`,
+                });
+            } else {
+                toast.success("Snapshot written", { line: `${details}.` });
+            }
             if (r.upload?.skipped) {
-                toast.error(`Off-site copy skipped: ${r.upload.skipped}`);
+                toast.warning("Off-site copy skipped", { line: r.upload.skipped });
             }
             setDataBackup(await api.getDataBackup());
         } catch (e) {
@@ -193,23 +299,27 @@ export function MaintenancePanel() {
             if (action === "integrity") {
                 const ok = (result as { ok?: boolean }).ok;
                 if (ok) {
-                    toast.success("Database integrity verified - no problems found");
+                    toast.success("Database checked", { line: "No problems found." });
                 } else {
-                    toast.error("Integrity check found problems - restore from a backup");
+                    toast.error("Integrity check found problems", {
+                        line: "Restore from a backup.",
+                    });
                 }
             } else if (action === "prune") {
                 const r = result as {
                     healthHistoryDeleted?: number;
                     automationRunsDeleted?: number;
                 };
-                toast.success(
-                    `Pruned ${(r.healthHistoryDeleted || 0) + (r.automationRunsDeleted || 0)} old log rows`
-                );
+                const pruned = (r.healthHistoryDeleted || 0) + (r.automationRunsDeleted || 0);
+                toast.success("Old logs pruned", {
+                    line: `${pruned} row${pruned === 1 ? "" : "s"} removed.`,
+                });
             } else if (action === "pruneNotifications") {
                 const r = result as { notificationsDeleted?: number; days?: number };
-                toast.success(
-                    `Cleared ${r.notificationsDeleted || 0} read notifications older than ${r.days} days`
-                );
+                const cleared = r.notificationsDeleted || 0;
+                toast.success("Old notifications cleared", {
+                    line: `${cleared} read notification${cleared === 1 ? "" : "s"} older than ${r.days} days.`,
+                });
             } else {
                 toast.success("Database compacted");
             }
@@ -322,6 +432,9 @@ export function MaintenancePanel() {
 
             {/* --- Recently deleted --- */}
             <TrashPanel />
+
+            {/* --- Background jobs (folded) --- */}
+            <BackgroundJobs />
 
             {/* --- Database upkeep --- */}
             <Card padding="lg">
@@ -456,7 +569,13 @@ export function MaintenancePanel() {
                                                     {String(h).padStart(2, "0")}:00
                                                 </option>
                                             ))}
-                                        </select>{" "}
+                                        </select>
+                                        {zoneLabel(autoUpdateZone) && (
+                                            <span className="text-default">
+                                                {" "}
+                                                {zoneLabel(autoUpdateZone)}
+                                            </span>
+                                        )}{" "}
                                         and applies new releases on its own - backup first, watchdog
                                         rollback if the new version fails its health check.
                                     </p>
@@ -469,6 +588,38 @@ export function MaintenancePanel() {
                                     title="Toggle automatic updates"
                                 />
                             </div>
+                            {(autoUpdateStatus?.line || autoUpdateEnabled) && (
+                                <p className="-mt-1 flex items-center gap-1.5 px-3 text-muted text-xs">
+                                    {autoUpdateStatus?.line && (
+                                        <span
+                                            aria-hidden
+                                            className="h-[7px] w-[7px] shrink-0 rounded-full"
+                                            style={{
+                                                background:
+                                                    autoUpdateStatus.kind === "updated" ||
+                                                    autoUpdateStatus.kind === "upToDate"
+                                                        ? "var(--color-success, #22c55e)"
+                                                        : "var(--color-warning, #f59e0b)",
+                                            }}
+                                        />
+                                    )}
+                                    <span>
+                                        {autoUpdateStatus?.line && (
+                                            <span className="text-default">
+                                                {autoUpdateStatus.line}
+                                            </span>
+                                        )}
+                                        {autoUpdateStatus?.kind === "held" &&
+                                            autoUpdateStatus.heldNights > 0 &&
+                                            ` (${autoUpdateStatus.heldNights} of 3 nights)`}
+                                        {autoUpdateEnabled &&
+                                            (autoUpdateStatus?.line
+                                                ? ` · next look ${nextLook(autoUpdateHour, autoUpdateZone)}`
+                                                : `First look ${nextLook(autoUpdateHour, autoUpdateZone)}`)}
+                                    </span>
+                                </p>
+                            )}
+                            {restartRow}
                             <Button
                                 disabled={busy === "rollback"}
                                 onClick={async () => {
@@ -512,6 +663,7 @@ export function MaintenancePanel() {
                                 container, which grants it full control of the host&apos;s Docker -
                                 a deliberate trade, so it is never enabled for you.
                             </p>
+                            {restartRow && <div className="pt-1">{restartRow}</div>}
                         </div>
                     )
                 ) : (
@@ -595,24 +747,40 @@ export function MaintenancePanel() {
                                         >
                                             {label}
                                         </label>
-                                        <input
-                                            className={inputClass}
-                                            defaultValue={targets.s3[key]}
-                                            id={`${repeatedFieldId1}-2-${key}`}
-                                            onBlur={(e) => {
-                                                if (e.target.value !== targets.s3[key]) {
-                                                    saveTargets({
-                                                        s3: {
-                                                            ...targets.s3,
-                                                            [key]: e.target.value,
-                                                        },
-                                                    });
-                                                }
-                                            }}
-                                            spellCheck={false}
-                                            style={inputStyle}
-                                            type={key === "secretAccessKey" ? "password" : "text"}
-                                        />
+                                        {key === "secretAccessKey" ? (
+                                            <SecretInput
+                                                defaultValue={targets.s3[key]}
+                                                onBlur={(e) => {
+                                                    if (e.target.value !== targets.s3[key]) {
+                                                        saveTargets({
+                                                            s3: {
+                                                                ...targets.s3,
+                                                                [key]: e.target.value,
+                                                            },
+                                                        });
+                                                    }
+                                                }}
+                                                spellCheck={false}
+                                            />
+                                        ) : (
+                                            <input
+                                                className={inputClass}
+                                                defaultValue={targets.s3[key]}
+                                                onBlur={(e) => {
+                                                    if (e.target.value !== targets.s3[key]) {
+                                                        saveTargets({
+                                                            s3: {
+                                                                ...targets.s3,
+                                                                [key]: e.target.value,
+                                                            },
+                                                        });
+                                                    }
+                                                }}
+                                                spellCheck={false}
+                                                style={inputStyle}
+                                                type="text"
+                                            />
+                                        )}
                                     </div>
                                 ))}
                             </div>
@@ -634,24 +802,40 @@ export function MaintenancePanel() {
                                         >
                                             {label}
                                         </label>
-                                        <input
-                                            className={inputClass}
-                                            defaultValue={targets.webdav[key]}
-                                            id={`${repeatedFieldId1}-3-${key}`}
-                                            onBlur={(e) => {
-                                                if (e.target.value !== targets.webdav[key]) {
-                                                    saveTargets({
-                                                        webdav: {
-                                                            ...targets.webdav,
-                                                            [key]: e.target.value,
-                                                        },
-                                                    });
-                                                }
-                                            }}
-                                            spellCheck={false}
-                                            style={inputStyle}
-                                            type={key === "password" ? "password" : "text"}
-                                        />
+                                        {key === "password" ? (
+                                            <SecretInput
+                                                defaultValue={targets.webdav[key]}
+                                                onBlur={(e) => {
+                                                    if (e.target.value !== targets.webdav[key]) {
+                                                        saveTargets({
+                                                            webdav: {
+                                                                ...targets.webdav,
+                                                                [key]: e.target.value,
+                                                            },
+                                                        });
+                                                    }
+                                                }}
+                                                spellCheck={false}
+                                            />
+                                        ) : (
+                                            <input
+                                                className={inputClass}
+                                                defaultValue={targets.webdav[key]}
+                                                onBlur={(e) => {
+                                                    if (e.target.value !== targets.webdav[key]) {
+                                                        saveTargets({
+                                                            webdav: {
+                                                                ...targets.webdav,
+                                                                [key]: e.target.value,
+                                                            },
+                                                        });
+                                                    }
+                                                }}
+                                                spellCheck={false}
+                                                style={inputStyle}
+                                                type="text"
+                                            />
+                                        )}
                                     </div>
                                 ))}
                             </div>
@@ -666,8 +850,7 @@ export function MaintenancePanel() {
                                     Encryption passphrase{" "}
                                     <span className="text-subtle">(optional)</span>
                                 </label>
-                                <input
-                                    className={inputClass}
+                                <SecretInput
                                     defaultValue={targets.encryptPassphrase || ""}
                                     id={`${fieldId1}-6`}
                                     onBlur={(e) => {
@@ -677,8 +860,6 @@ export function MaintenancePanel() {
                                     }}
                                     placeholder="Leave empty to upload plain JSON"
                                     spellCheck={false}
-                                    style={inputStyle}
-                                    type="password"
                                 />
                                 <p className="mt-1 text-[11px] text-subtle">
                                     With a passphrase set, uploads are encrypted (.enc) so a leaked
@@ -704,9 +885,9 @@ export function MaintenancePanel() {
                                         try {
                                             const r = await api.testBackupTarget();
                                             if (r.ok) {
-                                                toast.success(
-                                                    "Target reachable - test file uploaded"
-                                                );
+                                                toast.success("Target reachable", {
+                                                    line: "A test file was uploaded.",
+                                                });
                                             } else {
                                                 toast.error(r.error || "Target test failed");
                                             }

@@ -26,6 +26,14 @@ model User {
   // syncs. Defaults to 1, which is what every existing user is, and is
   // ignored entirely for Stremio users.
   nuvioProfileId     Int       @default(1)
+  // Stremio profiles (utils/stremioProfiles.js). Every profile on a Stremio
+  // account is a sign-in of its own; stremioAccountId is Stremio's id for
+  // the account they all belong to, and ties the people here on it together.
+  // stremioProfileId is set on a person made for a profile other than the
+  // main one; that person's nuvioProfileId holds the profile's slot here
+  // (StremioProfile.slot), so the same email can be on several rows.
+  stremioAccountId   String?
+  stremioProfileId   String?
   // Their Jellyfin / AIOStreams / AIOMetadata sign-in is kept in their Nuvio
   // profile's server list (utils/nuvioMediaServers.js). Off by default.
   nuvioMediaServers  Boolean   @default(false)
@@ -86,6 +94,7 @@ model User {
   excludeFromHouseholdStats Boolean @default(false)
   // Which SlickTrax rows this person gets, and in what order: JSON { order: [key], hidden: [key] }.
   traxRowsJson       String?
+  homeArrangeJson    String? // How this person arranged their own Home: section order, folded and hidden (JSON, client-owned shape)
   watchStateEnabled  Boolean  @default(false)
   // JSON { viewerId: userId | null }. AIOStreams names each household profile
   // on every request; this records which SlickSync user each one is. null
@@ -148,6 +157,7 @@ model Group {
   // Relationships
   addons GroupAddon[]
 
+  @@index([accountId])
   @@map("groups")
 }
 
@@ -210,6 +220,7 @@ model Addon {
   @@unique([name, accountId])
   @@index([manifestUrlHash])
   @@index([manifestHash])
+  @@index([accountId])
   @@map("addons")
 }
 
@@ -262,6 +273,11 @@ model AppAccount {
   // operator-only cross-account visibility/moderation for public mode.
   createdAt   DateTime  @default(now())
   lastLoginAt DateTime?
+  // The last day (YYYY-MM-DD, server time zone) the account was used after the
+  // day it signed up - any sign-in, or opening SlickSync while signed in.
+  // Day only on purpose: the Superadmin panel never learns when anyone uses
+  // their own account (see server/utils/lastUsed.js).
+  lastActiveDay String?
   disabled    Boolean   @default(false) // login blocked when true; data untouched
   // Self-service - the account holder names themselves (Settings), NOT
   // something an operator assigns. Superadmin's account list displays it
@@ -308,6 +324,59 @@ model SuperadminAuditLog {
 
   @@index([createdAt])
   @@map("superadmin_audit_log")
+}
+
+// Superadmin panel switches and small state, one JSON value per key ('alerts':
+// which alerts are on; 'growthBaseline': each account's setup-record count at
+// the start of the day, counts only). See server/utils/superadminAlerts.js.
+model SuperadminSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@map("superadmin_settings")
+}
+
+// An alert raised for the operator: counts and a short account id only, never
+// a name, email or anything from inside an account.
+model SuperadminAlert {
+  id        String   @id @default(cuid())
+  type      String // 'signupSurge' | 'fastGrowth' | 'wrongPasswords'
+  count     Int
+  shortId   String? // fastGrowth: first 8 characters of the account id
+  address   String? // wrongPasswords: the shortened address, when they all came from one
+  day       String // YYYY-MM-DD, server time zone
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("superadmin_alerts")
+}
+
+// Sign-ins to the Superadmin page. A run of wrong passwords from one address
+// and browser within 15 minutes is one row with a count. The address is cut
+// short before it is saved and only the browser family is kept.
+model SuperadminSignin {
+  id      String   @id @default(cuid())
+  ok      Boolean
+  count   Int      @default(1)
+  address String
+  browser String
+  firstAt DateTime @default(now())
+  lastAt  DateTime @default(now())
+
+  @@index([lastAt])
+  @@map("superadmin_signins")
+}
+
+// Browsers that asked for Superadmin alerts as push notifications.
+model SuperadminPushSubscription {
+  id        String   @id @default(cuid())
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+
+  @@map("superadmin_push_subscriptions")
 }
 
 // Automation rules - see schema.sqlite.prisma for the full comment.
@@ -361,6 +430,7 @@ model Invitation {
   membershipDurationDays Int? // Membership duration in days, applied from user join time
   isActive               Boolean   @default(true)
   syncOnJoin             Boolean   @default(false) // Automatically sync user addons when they join
+  autoApprove            Boolean   @default(false) // Approve a sign-in at once; only allowed with a use limit or an end date
   createdAt              DateTime  @default(now())
 
   // Relationships
@@ -438,6 +508,7 @@ model VaultEntry {
   dashboardUrl     String?
   cost             Float? // see schema.sqlite.prisma comment
   costCycle        String    @default("monthly")
+  autoRenew        Boolean   @default(false) // see schema.sqlite.prisma comment
   expiresAt        DateTime?
   notifyDaysBefore Int       @default(3)
   lastCheckedAt    DateTime?
@@ -481,7 +552,8 @@ model WatchSnapshot {
   date               DateTime  @db.Date // Date of snapshot (YYYY-MM-DD)
   overallTimeWatched BigInt? // Total watch time in milliseconds
   timeOffset         BigInt? // Current time offset in milliseconds
-  videoId            String? // For series: which episode this snapshot's overallTimeWatched/timeOffset actually describes (e.g. "tt123456:1:5") - see getMaxOverallTimeWatched's comment for why this matters
+  timeWatched        BigInt? // Stremio: time played in this video (videoId) in milliseconds, the counter its watch time is read from
+  videoId            String? // For series: which episode this snapshot's overallTimeWatched/timeOffset actually describes (e.g. "tt123456:1:5") - see getMaxSeen's comment for why this matters
   lastWatched        DateTime? // Last watched timestamp
   mtime              DateTime? // Library item modification time
   createdAt          DateTime  @default(now())
@@ -727,6 +799,7 @@ model WatchSession {
   @@index([accountId, startTime]) // account-wide windows: stats, Now/Recently watched
   @@index([accountId, userId, isActive])
   @@index([accountId, isActive])
+  @@index([isActive]) // the open-viewings read spans accounts
   @@map("watch_sessions")
 }
 
@@ -791,6 +864,27 @@ model WatchStateCursor {
 
   @@unique([accountId, userId, videoId])
   @@map("watch_state_cursors")
+}
+
+/// A resume point someone cleared in an AIOStreams app ("remove from Continue
+/// Watching"). That video is not resumed anywhere SlickSync shows Continue
+/// Watching, nor handed back to AIOStreams, until a viewing of it starts after
+/// this (utils/watchState.js, utils/continueWatching.js).
+model ResumeDismissal {
+  id        String   @id @default(cuid())
+  accountId String   @default("default")
+  userId    String
+  itemId    String
+  videoId   String
+  season    Int?
+  episode   Int?
+  at        DateTime
+  position  Int? // The viewing's position (ms) when it was cleared; a later move is a new viewing
+  createdAt DateTime @default(now())
+
+  @@unique([accountId, userId, videoId])
+  @@index([accountId, userId])
+  @@map("resume_dismissals")
 }
 
 /// Who a Nuvio profile's viewing counts for, when that is not the default.
@@ -1028,12 +1122,12 @@ model PersonPushSubscription {
   auth       String
   userAgent  String?
   lastSeenAt DateTime?
+  label      String? // Their own name for this device ("Kitchen tablet"), set from the portal; unset falls back to a guess from the browser
   createdAt  DateTime  @default(now())
 
   @@unique([userId, endpoint])
   @@index([accountId, userId])
   @@map("person_push_subscriptions")
-  label String? // Name chosen by the owner for this notification device
 
 }
 
@@ -1147,11 +1241,27 @@ model Notification {
   dedupeKey String?
   read      Boolean   @default(false)
   readAt    DateTime?
+  // Cleared from the bell but kept, for a row a timed check owns (dedupeKey):
+  // the check still sees it and doesn't raise it again (utils/bellState.js).
+  dismissedAt DateTime?
   createdAt DateTime  @default(now())
 
   @@unique([accountId, dedupeKey])
   @@index([accountId, createdAt])
   @@map("notifications")
+}
+
+// The bell's state per account, the same on every device: when it was last
+// cleared, and the rows dismissed or read one by one (JSON arrays of the
+// bell's row ids). See utils/bellState.js.
+model BellState {
+  accountId     String    @id
+  clearedBefore DateTime?
+  dismissed     String    @default("[]")
+  readIds       String    @default("[]")
+  updatedAt     DateTime  @updatedAt
+
+  @@map("bell_state")
 }
 
 model NotificationDigestEntry {
@@ -1197,6 +1307,11 @@ model UserProviderCredential {
   jellyfinToken      String? // Encrypted, same scheme as User.jellyfinToken
   donorId           String?
   mergeArchivePath  String?
+  // Set when the sign-in was made for a Jellyfin server added on the Addons
+  // page ("jellyfin-server:<id>", utils/jellyfinHouseholdServers.js) rather
+  // than absorbed by a merge. Merges and Undo merge only ever look at rows
+  // where this is empty.
+  origin            String?
   createdAt         DateTime @default(now())
 
   @@unique([userId, providerType])
@@ -1480,4 +1595,71 @@ model TrackingConnection {
   @@unique([accountId, userId, provider])
   @@unique([accountId, provider, externalUserId])
   @@map("tracking_connections")
+}
+
+
+// One line of a person's Sync history: a sync that changed their addons, or
+// one that failed (a failure that repeats is counted on the same line, not
+// added again). Syncs that found nothing to change are not kept. Written by
+// utils/syncLog.js; kept 90 days.
+model SyncLog {
+  id        String   @id @default(cuid())
+  accountId String   @default("default")
+  userId    String
+  provider  String // which of their sign-ins: stremio | nuvio
+  source    String // what started it - see utils/syncLog.js SOURCES
+  groupName String?
+  ok        Boolean
+  added     String? // JSON array of addon names
+  removed   String?
+  updated   String?
+  reordered Boolean  @default(false)
+  total     Int? // addons on the account afterwards
+  error     String?
+  repeats   Int      @default(1)
+  at        DateTime @default(now())
+  lastAt    DateTime @default(now())
+
+  @@index([userId, lastAt])
+  @@index([accountId, lastAt])
+  @@map("sync_logs")
+}
+
+// Each time a Vault key was shown, copied, changed or added - the key's own
+// History. Written by utils/vaultAccess.js; kept a year, and cleared with
+// the entry once it leaves the Trash for good.
+model VaultAccessLog {
+  id        String   @id @default(cuid())
+  accountId String   @default("default")
+  entryId   String
+  action    String // shown | copied | moved | changed | added
+  device    String? // "Chrome on Windows"
+  ip        String?
+  at        DateTime @default(now())
+
+  @@index([entryId, at])
+  @@index([accountId, at])
+  @@map("vault_access_logs")
+}
+
+/// One profile of a Stremio account, as last read from Stremio. Each profile
+/// signs in with a key of its own, kept here so its viewing can be read
+/// while it has no person of its own. slot 1 is the main profile.
+model StremioProfile {
+  id               String   @id @default(cuid())
+  accountId        String   @default("default")
+  stremioAccountId String
+  profileId        String
+  slot             Int
+  name             String?
+  hasPin           Boolean  @default(false)
+  canManageAddons  Boolean  @default(true)
+  authKey          String? // Encrypted; null until the profile is unlocked
+  pin              String? // Encrypted; kept so a lost key can be asked for again
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([accountId, stremioAccountId, profileId])
+  @@index([accountId, stremioAccountId])
+  @@map("stremio_profiles")
 }

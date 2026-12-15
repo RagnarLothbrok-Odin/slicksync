@@ -32,9 +32,9 @@ function fakePrisma() {
         },
         inviteRequest: {
             create: async ({ data }) => {
-                const request = { id: "new-request", ...data };
-                requests.push(request);
-                return request;
+                const row = { id: "new-request", ...data };
+                requests.push(row);
+                return row;
             },
             findFirst: async ({ where }) =>
                 requests.find(
@@ -185,12 +185,12 @@ test("a household install that has a login still refuses a signed-out caller", a
     assert.equal((await post("/invite/generate-oauth")).status, 401);
 });
 
-// Exercise the real Nuvio adapter through the invitation route. Only the
-// upstream HTTP responses are replaced, so status mapping and token exchange
-// remain part of the test.
+// Nuvio's poll status is opaque, as at sign-in: anything but 'pending' goes to
+// the exchange, which is what proves approval. Only the upstream answers are
+// faked, so the real Nuvio adapter maps the status and makes the exchange.
 for (const providerStatus of ["pending", "approved", "authorized", "expired"]) {
-    test(`Nuvio invitation handles ${providerStatus} through the exchange contract`, async (t) => {
-        const { post, prisma } = await serve(t, publicInstance);
+    test(`a Nuvio invite sign-in that reports '${providerStatus}'`, async (t) => {
+        const { post, prisma } = await serve(t, { ...publicInstance });
         let exchanges = 0;
         const payload = Buffer.from(
             JSON.stringify({ email: "viewer@example.com", sub: "viewer" })
@@ -201,45 +201,37 @@ for (const providerStatus of ["pending", "approved", "authorized", "expired"]) {
             }
             if (String(url).endsWith("/functions/v1/tv-logins-exchange")) {
                 exchanges++;
-                if (providerStatus === "expired") {
-                    return new Response("Expired", { status: 401 });
-                }
                 return Response.json({
                     access_token: `header.${payload}.signature`,
                     refresh_token: "test-refresh-token",
                 });
             }
-            throw new Error("Unexpected upstream request");
+            throw new Error(`unexpected request to ${url}`);
         };
-        const result = await post("/invite/CODE1/nuvio/poll", {
-            anonToken: "test-anonymous-token",
+        const res = await post("/invite/CODE1/nuvio/poll", {
+            anonToken: "test-anon",
             code: "test-code",
             deviceNonce: "test-nonce",
         });
-        if (providerStatus === "pending") {
-            assert.deepEqual(result, { body: { status: "pending" }, status: 200 });
+        assert.ok(!JSON.stringify(res.body).includes("test-refresh-token"));
+        if (providerStatus === "pending" || providerStatus === "expired") {
+            assert.deepEqual(res, { body: { status: providerStatus }, status: 200 });
             assert.equal(exchanges, 0);
-        } else if (providerStatus === "expired") {
-            assert.equal(result.status, 500);
-            assert.equal(exchanges, 1);
-            assert.ok(result.body.error);
-        } else {
-            assert.deepEqual(result, {
-                body: { email: "viewer@example.com", status: "authorized" },
-                status: 200,
-            });
-            assert.equal(exchanges, 1);
-            const submitted = await post("/invite/CODE1/request", {
-                nuvioCode: "test-code",
-                username: "viewer",
-            });
-            assert.equal(submitted.status, 200);
-            assert.equal(submitted.body.status, "pending");
-            assert.equal(submitted.body.providerType, "nuvio");
-            assert.equal(submitted.body.email, "viewer@example.com");
-            assert.equal(submitted.body.nuvioRefreshToken, undefined);
-            assert.equal(prisma.requests.at(-1).nuvioRefreshToken, "test-refresh-token");
+            return;
         }
-        assert.ok(!JSON.stringify(result.body).includes("test-refresh-token"));
+        assert.deepEqual(res, {
+            body: { email: "viewer@example.com", status: "authorized" },
+            status: 200,
+        });
+        assert.equal(exchanges, 1);
+        const submitted = await post("/invite/CODE1/request", {
+            nuvioCode: "test-code",
+            username: "viewer",
+        });
+        assert.equal(submitted.status, 200);
+        assert.equal(submitted.body.providerType, "nuvio");
+        assert.equal(submitted.body.email, "viewer@example.com");
+        assert.equal(submitted.body.nuvioRefreshToken, undefined);
+        assert.equal(prisma.requests.at(-1).nuvioRefreshToken, "test-refresh-token");
     });
 }

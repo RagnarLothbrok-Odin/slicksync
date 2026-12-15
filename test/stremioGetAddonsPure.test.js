@@ -119,3 +119,69 @@ test("through a provider, getUserAddons returns what the provider read", async (
     );
     assert.deepEqual(result, { addons: { addons: [] }, error: null, success: true });
 });
+
+// Stremio's API has no call that adds one addon: addonCollectionAdd answers
+// with no result and changes nothing (seen on a real account, Dec 2026), so a
+// person's "Add addon" never reached Stremio. Adding is a read and a write of
+// the whole list, the way Stremio's own apps do it.
+test("adding an addon writes the whole list with the new one at the end", async () => {
+    answers = {
+        addonCollectionAdd: () => {
+            throw new Error("response has no result");
+        },
+        addonCollectionGet: {
+            addons: [
+                {
+                    flags: { official: true, protected: true },
+                    manifest: { id: "a", name: "A" },
+                    transportName: "",
+                    transportUrl: "https://a.example/manifest.json",
+                },
+            ],
+        },
+        addonCollectionSet: {},
+    };
+    const manifest = { id: "b", name: "B" };
+    await createStremioProvider({ authKey: "key" }).addAddon(
+        "https://b.example/manifest.json",
+        manifest
+    );
+    assert.deepEqual(methods(), ["addonCollectionGet", "addonCollectionSet"]);
+    assert.deepEqual(requests.at(-1).params.addons, [
+        {
+            flags: { official: true, protected: true },
+            manifest: { id: "a", name: "A" },
+            transportName: "",
+            transportUrl: "https://a.example/manifest.json",
+        },
+        { flags: {}, manifest, transportName: "", transportUrl: "https://b.example/manifest.json" },
+    ]);
+});
+
+test("adding an addon that is already there updates it where it is", async () => {
+    answers = {
+        addonCollectionGet: {
+            addons: [
+                {
+                    manifest: { id: "a", name: "A old" },
+                    transportName: "",
+                    transportUrl: "https://a.example/manifest.json",
+                },
+                {
+                    manifest: { id: "c", name: "C" },
+                    transportName: "",
+                    transportUrl: "https://c.example/manifest.json",
+                },
+            ],
+        },
+        addonCollectionSet: {},
+    };
+    await createStremioProvider({ authKey: "key" }).addAddon("https://a.example/manifest.json", {
+        id: "a",
+        name: "A new",
+    });
+    assert.deepEqual(
+        requests.at(-1).params.addons.map((a) => a.manifest.name),
+        ["A new", "C"]
+    );
+});

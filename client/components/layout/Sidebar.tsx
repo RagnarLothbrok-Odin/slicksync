@@ -346,3 +346,172 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
         </>
     );
 }
+
+export function SidebarFrame({
+    sections,
+    homeHref,
+    isOpen = false,
+    onClose,
+    isItemActive,
+    account,
+}: {
+    sections: {
+        id: string;
+        label: string;
+        items: { name: string; href: string; icon: React.ComponentType<{ className?: string }> }[];
+    }[];
+    homeHref: string;
+    isOpen?: boolean;
+    onClose?: () => void;
+    isItemActive: (href: string) => boolean;
+    account: React.ReactNode;
+}) {
+    const handleNavigate = () => {
+        if (onClose) {
+            onClose();
+        }
+    };
+
+    let globalIndex = 0;
+
+    return (
+        <>
+            {/* Mobile Backdrop */}
+            <AnimatePresence>
+                {isOpen && (
+                    <motion.div
+                        animate={{ opacity: 1 }}
+                        className="fixed inset-0 z-40 bg-black/50 md:hidden"
+                        exit={{ opacity: 0 }}
+                        initial={{ opacity: 0 }}
+                        onClick={onClose}
+                        transition={{ duration: 0.2 }}
+                    />
+                )}
+            </AnimatePresence>
+
+            {/* Sidebar */}
+            <motion.aside
+                animate={{ x: 0 }}
+                className={`fixed top-0 bottom-0 left-0 z-50 flex w-60 flex-col md:z-40 md:flex md:translate-x-0 ${isOpen ? "translate-x-0" : "-translate-x-full"}
+        `}
+                initial={{ x: -280 }}
+                style={{
+                    background:
+                        "linear-gradient(180deg, var(--color-surface) 0%, var(--color-bg) 100%)",
+                    borderRight: "1px solid var(--color-surface-border)",
+                    boxShadow: "4px 0 24px -12px rgba(0,0,0,0.5)",
+                }}
+                transition={{ damping: 30, stiffness: 300, type: "spring" }}
+            >
+                {/* Mobile Close Button */}
+                <div className="flex items-center justify-between p-4 md:hidden">
+                    <span className="font-medium text-muted text-sm">Menu</span>
+                    <button
+                        aria-label="Close menu"
+                        className="rounded-lg p-2 transition-colors hover:bg-surface-hover"
+                        onClick={onClose}
+                    >
+                        <XMarkIcon className="h-5 w-5 text-muted" />
+                    </button>
+                </div>
+
+                {/* Logo */}
+                <div
+                    className="hidden p-5 md:block"
+                    style={{ borderBottom: "1px solid var(--color-surface-border)" }}
+                >
+                    <Link className="flex items-center gap-3" href={homeHref}>
+                        <motion.div
+                            className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-xl"
+                            data-fx-logo=""
+                            style={{
+                                background:
+                                    "linear-gradient(135deg, var(--color-primary) 0%, var(--color-secondary) 100%)",
+                                boxShadow: "0 8px 24px -6px var(--color-primary)",
+                            }}
+                            transition={{ duration: 0.2 }}
+                            whileHover={{ rotate: 3, scale: 1.08 }}
+                        >
+                            <SlickSyncLogo className="h-10 w-10" />
+                        </motion.div>
+                        <div>
+                            <h1
+                                className="font-bold font-display text-2xl tracking-tight"
+                                style={{
+                                    background:
+                                        "linear-gradient(135deg, var(--color-text) 0%, var(--color-primary) 100%)",
+                                    backgroundClip: "text",
+                                    WebkitBackgroundClip: "text",
+                                    WebkitTextFillColor: "transparent",
+                                }}
+                            >
+                                SlickSync
+                            </h1>
+                        </div>
+                    </Link>
+                </div>
+
+                {/* Navigation Sections. overscroll-contain stops scroll chaining -
+            without it, dragging past this list's own top/bottom edge (or
+            even a small drag when there's barely anything to scroll)
+            hands the gesture off to whatever scrollable ancestor is next,
+            which on mobile meant the page underneath took over mid-drag
+            even with the body-scroll lock in place (that lock stops the
+            page from scrolling on its own, but doesn't stop an in-progress
+            touch gesture from chaining into it once this list runs out of
+            room to move). Confirmed live: touching over the nav and
+            dragging moved the page instead once the list had little/no
+            room left to scroll in that direction. */}
+                <nav className="custom-scrollbar flex-1 space-y-5 overflow-y-auto overscroll-contain p-3">
+                    {sections.map((section, sectionIndex) => (
+                        <NavSection
+                            delay={sectionIndex * 0.1}
+                            key={section.id}
+                            label={section.label}
+                        >
+                            {section.items.map((item) => {
+                                const itemIndex = globalIndex++;
+                                return (
+                                    <NavItem
+                                        href={item.href}
+                                        icon={item.icon}
+                                        index={itemIndex}
+                                        isActive={isItemActive(item.href)}
+                                        key={item.href}
+                                        name={item.name}
+                                        onNavigate={handleNavigate}
+                                    />
+                                );
+                            })}
+                        </NavSection>
+                    ))}
+                </nav>
+
+                {/* Version */}
+                <div
+                    className="mt-auto flex items-center justify-center px-4 py-2"
+                    style={{ borderTop: "1px solid var(--color-surface-border)" }}
+                >
+                    <span
+                        className="font-medium text-[10px] tracking-wide"
+                        style={{ color: "var(--color-text-subtle)" }}
+                    >
+                        v{(process.env.NEXT_PUBLIC_APP_VERSION as string) || "dev"}
+                    </span>
+                </div>
+
+                {/* Panel Switcher - TorBox referral moved into its dropdown (System
+            group, alongside Tasks/Settings/Themes/Changelog) instead of
+            floating here as its own badge - one stable spot instead of a
+            positioning pass on every layout. */}
+                <div
+                    className="flex flex-col items-start gap-2 p-3"
+                    style={{ borderTop: "1px solid var(--color-surface-border)" }}
+                >
+                    <div className="w-full min-w-0">{account}</div>
+                </div>
+            </motion.aside>
+        </>
+    );
+}

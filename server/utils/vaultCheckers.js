@@ -1,7 +1,20 @@
 // Vault entry "active" checkers. Each returns { ok: boolean, message: string, expiresAt?: Date }
 // testConfig is a parsed JSON object stored per-entry; shape varies by testType.
 
+const { readBounded } = require("./boundedBody");
+
+// A check only needs the start of a response; reading it whole would let a
+// hostile or broken endpoint hold the process's memory or the check open.
+async function readText(res, maxBytes = 1024 * 1024) {
+    try {
+        return (await readBounded(res, { maxBytes, timeoutMs: 15_000 })).toString("utf8");
+    } catch {
+        return "";
+    }
+}
+
 const net = require("node:net");
+const tls = require("node:tls");
 const dns = require("node:dns").promises;
 const {
     assertSafeUrl,
@@ -137,7 +150,7 @@ async function checkGenericHttp(secret, config = {}) {
 
     try {
         const res = await fetchWithRetry(finalUrl, { headers, method }, { checked: true });
-        const text = await res.text().catch(() => "");
+        const text = await readText(res);
         const statusOk = Array.isArray(expectStatus)
             ? expectStatus.includes(res.status)
             : res.status === expectStatus;
@@ -152,6 +165,19 @@ async function checkGenericHttp(secret, config = {}) {
         return { message: describeRequestError(err), ok: false };
     }
 }
+
+// "Dec 31, 2026" - read in UTC so a midnight-UTC date never shows as the day
+// before. Built by hand, not toLocaleDateString, so it reads the same under
+// any runtime locale.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function formatDay(d) {
+    return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+}
+function unixDate(secs) {
+    const n = Number(secs);
+    return Number.isFinite(n) && n > 0 ? new Date(n * 1000) : undefined;
+}
+const expiresText = (expiresAt) => (expiresAt ? `, expires ${formatDay(expiresAt)}` : "");
 
 // Real-Debrid: /user also reports premium expiration, which we surface back
 // so the vault entry's expiresAt can auto-update from the source of truth.
@@ -169,15 +195,20 @@ async function checkRealDebrid(secret) {
         if (type !== "premium") {
             return { expiresAt, message: `Account type is "${type}", not premium`, ok: false };
         }
-        return {
-            expiresAt,
-            message: `Premium active${expiresAt ? `, expires ${expiresAt.toISOString().split("T")[0]}` : ""}`,
-            ok: true,
-        };
+        return { expiresAt, message: `Premium${expiresText(expiresAt)}`, ok: true };
     } catch (err) {
         return { message: describeRequestError(err), ok: false };
     }
 }
+
+// TorBox's /user/me `plan` number. The prices are TorBox's monthly list
+// prices in US dollars, only ever offered as a one-tap suggestion for an
+// empty Cost field - never written on their own.
+const TORBOX_PLANS = {
+    1: { monthlyUsd: 3, name: "Essential" },
+    2: { monthlyUsd: 10, name: "Pro" },
+    3: { monthlyUsd: 5, name: "Standard" },
+};
 
 // TorBox: /user/me reports plan and premium_expires_at
 async function checkTorBox(secret) {
@@ -195,11 +226,85 @@ async function checkTorBox(secret) {
         if (plan === 0 || plan === undefined) {
             return { expiresAt, message: "No active TorBox plan", ok: false };
         }
+        const name = TORBOX_PLANS[plan]?.name;
         return {
             expiresAt,
-            message: `Plan active${expiresAt ? `, expires ${expiresAt.toISOString().split("T")[0]}` : ""}`,
+            message: `${name ? `${name} plan` : "Plan active"}${expiresText(expiresAt)}`,
             ok: true,
         };
+    } catch (err) {
+        return { message: describeRequestError(err), ok: false };
+    }
+}
+
+// AllDebrid: /v4/user -> data.user.isPremium + premiumUntil (unix seconds).
+async function checkAllDebrid(secret) {
+    try {
+        const res = await fetchWithRetry("https://api.alldebrid.com/v4/user?agent=slicksync", {
+            headers: { Authorization: `Bearer ${secret}` },
+        });
+        if (!res.ok) {
+            return { message: `AllDebrid returned ${res.status}`, ok: false };
+        }
+        const data = await res.json();
+        if (data?.status !== "success") {
+            return { message: data?.error?.message || "AllDebrid turned the key down", ok: false };
+        }
+        const user = data?.data?.user || {};
+        const expiresAt = unixDate(user.premiumUntil);
+        if (!user.isPremium) {
+            return { expiresAt, message: "No active AllDebrid premium", ok: false };
+        }
+        return { expiresAt, message: `Premium${expiresText(expiresAt)}`, ok: true };
+    } catch (err) {
+        return { message: describeRequestError(err), ok: false };
+    }
+}
+
+// Premiumize: /api/account/info -> premium_until (unix seconds, or false).
+async function checkPremiumize(secret) {
+    try {
+        const res = await fetchWithRetry(
+            `https://www.premiumize.me/api/account/info?apikey=${encodeURIComponent(secret)}`,
+            {}
+        );
+        if (!res.ok) {
+            return { message: `Premiumize returned ${res.status}`, ok: false };
+        }
+        const data = await res.json();
+        if (data?.status !== "success") {
+            return { message: data?.message || "Premiumize turned the key down", ok: false };
+        }
+        const expiresAt = unixDate(data.premium_until);
+        if (!expiresAt || expiresAt.getTime() <= Date.now()) {
+            return { expiresAt, message: "No active Premiumize premium", ok: false };
+        }
+        return { expiresAt, message: `Premium${expiresText(expiresAt)}`, ok: true };
+    } catch (err) {
+        return { message: describeRequestError(err), ok: false };
+    }
+}
+
+// Debrid-Link: /api/v2/account/infos -> value.premiumLeft (seconds left).
+async function checkDebridLink(secret) {
+    try {
+        const res = await fetchWithRetry("https://debrid-link.com/api/v2/account/infos", {
+            headers: { Authorization: `Bearer ${secret}` },
+        });
+        if (!res.ok) {
+            return { message: `Debrid-Link returned ${res.status}`, ok: false };
+        }
+        const data = await res.json();
+        if (data?.success !== true) {
+            return { message: "Debrid-Link turned the key down", ok: false };
+        }
+        const left = Number(data?.value?.premiumLeft);
+        const expiresAt =
+            Number.isFinite(left) && left > 0 ? new Date(Date.now() + left * 1000) : undefined;
+        if (!expiresAt) {
+            return { message: "No active Debrid-Link premium", ok: false };
+        }
+        return { expiresAt, message: `Premium${expiresText(expiresAt)}`, ok: true };
     } catch (err) {
         return { message: describeRequestError(err), ok: false };
     }
@@ -266,7 +371,7 @@ async function checkNewznabCaps(secret, config = {}) {
         if (!res.ok) {
             return { message: `Indexer returned ${res.status}`, ok: false };
         }
-        const text = await res.text();
+        const text = await readText(res);
         if (/error/i.test(text) && /apikey|api key|invalid/i.test(text)) {
             return { message: "API key rejected", ok: false };
         }
@@ -372,6 +477,361 @@ async function checkTcpReachability(_secret, config = {}) {
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// Usenet provider sign-in (NNTP). The conversation itself is a pure function
+// over a line-based connection ({ readLine(): Promise<string>, writeLine(s) }),
+// so a test can drive it with no network; checkNntpAuth below wires it to a
+// real socket. Neither the user name nor the password ever appears in a
+// message the check returns.
+const NNTP_DEADLINE_MS = 10_000;
+const NNTP_BUSY_RE =
+    /too many|max(imum)? (number of )?connections|connection limit|limit (reached|exceeded)|try again|busy|temporar|overload/i;
+
+const nntpCode = (line) => {
+    const m = /^(\d{3})\b/.exec(String(line || ""));
+    return m ? Number(m[1]) : 0;
+};
+const NNTP_REFUSED = { message: "The server turned the username or password down", ok: false };
+const NNTP_BUSY = { message: "The server is busy; try again later", ok: null, transient: true };
+
+// What a non-success reply means: busy (400, or 502 that talks about
+// connections), turned down (481, 482, any other 502), or unexpected.
+function nntpTroubleOf(line) {
+    const code = nntpCode(line);
+    if (code === 400) {
+        return { ...NNTP_BUSY };
+    }
+    if (code === 502) {
+        return NNTP_BUSY_RE.test(String(line)) ? { ...NNTP_BUSY } : { ...NNTP_REFUSED };
+    }
+    if (code === 481 || code === 482) {
+        return { ...NNTP_REFUSED };
+    }
+    return { message: "The server did not answer like a Usenet server", ok: false };
+}
+
+async function nntpConversation(conn, { host, username, password }) {
+    try {
+        const greeting = await conn.readLine();
+        const greetCode = nntpCode(greeting);
+        if (greetCode !== 200 && greetCode !== 201) {
+            if (greetCode === 400 || greetCode === 502) {
+                return nntpTroubleOf(greeting);
+            }
+            return { message: "The server did not answer like a Usenet server", ok: false };
+        }
+        await conn.writeLine(`AUTHINFO USER ${username}`);
+        const userReply = await conn.readLine();
+        const userCode = nntpCode(userReply);
+        if (userCode === 281) {
+            return { message: `Signed in to ${host}`, ok: true };
+        }
+        if (userCode !== 381) {
+            return nntpTroubleOf(userReply);
+        }
+        await conn.writeLine(`AUTHINFO PASS ${password}`);
+        const passReply = await conn.readLine();
+        if (nntpCode(passReply) === 281) {
+            return { message: `Signed in to ${host}`, ok: true };
+        }
+        return nntpTroubleOf(passReply);
+    } finally {
+        try {
+            await conn.writeLine("QUIT");
+        } catch {
+            /* the connection may already be gone */
+        }
+    }
+}
+
+// The login a Usenet provider entry stores: a JSON { username, password }.
+function nntpLogin(secret) {
+    try {
+        const parsed = JSON.parse(String(secret || ""));
+        if (
+            parsed &&
+            typeof parsed.username === "string" &&
+            typeof parsed.password === "string" &&
+            parsed.username &&
+            parsed.password
+        ) {
+            return { password: parsed.password, username: parsed.username };
+        }
+    } catch {
+        /* not a login */
+    }
+    return null;
+}
+
+function openNntpSocket(address, port, tlsOn, servername, timeoutMs) {
+    return new Promise((resolve, reject) => {
+        const socket = tlsOn
+            ? tls.connect({
+                  host: address,
+                  port: Number(port),
+                  servername: net.isIP(servername) ? undefined : servername,
+              })
+            : net.createConnection({ host: address, port: Number(port) });
+        const timer = setTimeout(
+            () => {
+                socket.destroy();
+                reject(new Error("Connection timed out"));
+            },
+            Math.max(1, timeoutMs)
+        );
+        const onError = (err) => {
+            clearTimeout(timer);
+            socket.destroy();
+            reject(new Error(err?.message || "Connection failed"));
+        };
+        socket.once("error", onError);
+        socket.once(tlsOn ? "secureConnect" : "connect", () => {
+            clearTimeout(timer);
+            socket.removeListener("error", onError);
+            resolve(socket);
+        });
+    });
+}
+
+// Lines in, lines out, over a connected socket; a read fails when the
+// connection ends or the shared deadline passes.
+function nntpLineConnection(socket, deadlineMs) {
+    let buffer = "";
+    let failure = null;
+    const lines = [];
+    const waiting = [];
+    const fail = (err) => {
+        if (failure) {
+            return;
+        }
+        failure = err;
+        while (waiting.length) {
+            waiting.shift().reject(err);
+        }
+    };
+    const timer = setTimeout(
+        () => {
+            fail(new Error("Connection timed out"));
+            socket.destroy();
+        },
+        Math.max(1, deadlineMs)
+    );
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+        buffer += chunk;
+        let i;
+        while ((i = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, i).replace(/\r$/, "");
+            buffer = buffer.slice(i + 1);
+            if (waiting.length) {
+                waiting.shift().resolve(line);
+            } else {
+                lines.push(line);
+            }
+        }
+    });
+    socket.on("error", (err) => fail(new Error(err?.message || "Connection failed")));
+    socket.on("close", () => fail(new Error("The server closed the connection")));
+    return {
+        done: () => clearTimeout(timer),
+        readLine: () => {
+            if (lines.length) {
+                return Promise.resolve(lines.shift());
+            }
+            if (failure) {
+                return Promise.reject(failure);
+            }
+            return new Promise((resolve, reject) => waiting.push({ reject, resolve }));
+        },
+        writeLine: (text) =>
+            new Promise((resolve, reject) => {
+                if (failure || socket.destroyed) {
+                    return reject(failure || new Error("Connection closed"));
+                }
+                socket.write(`${text}\r\n`, (err) => (err ? reject(err) : resolve()));
+            }),
+    };
+}
+
+async function checkNntpAuth(secret, config = {}) {
+    const login = nntpLogin(secret);
+    // No login on file: all that can be said is whether the server answers.
+    if (!login) {
+        return checkTcpReachability(secret, config);
+    }
+    const { host, port } = config;
+    if (!(host && port)) {
+        return { message: "No host/port configured", ok: false };
+    }
+    let addresses;
+    try {
+        addresses = await vettedTcpAddresses(host);
+    } catch (err) {
+        return { message: describeRequestError(err), ok: false };
+    }
+    const deadline = Date.now() + NNTP_DEADLINE_MS;
+    const tlsOn = config.ssl !== false;
+    let socket = null;
+    let lastError = null;
+    for (const address of addresses) {
+        const left = deadline - Date.now();
+        if (left <= 0) {
+            break;
+        }
+        try {
+            socket = await openNntpSocket(
+                address,
+                port,
+                tlsOn,
+                String(host).trim(),
+                Math.min(left, 8000)
+            );
+            break;
+        } catch (err) {
+            lastError = err;
+        }
+    }
+    if (!socket) {
+        return { message: lastError?.message || "Connection timed out", ok: false };
+    }
+    const conn = nntpLineConnection(socket, deadline - Date.now());
+    try {
+        return await nntpConversation(conn, { host, ...login });
+    } catch (err) {
+        return {
+            message:
+                err?.message === "Connection timed out"
+                    ? "Connection timed out"
+                    : "The server stopped answering",
+            ok: false,
+        };
+    } finally {
+        conn.done();
+        socket.destroy();
+    }
+}
+
+// Jellyfin (or the Jellyfin side of an AIOStreams setup): sign in with the
+// user name and password. The sign-in uses a device of its own - a server
+// retires a user's earlier session for the same device, and SlickSync's own
+// stored session must not be the one that gets retired.
+async function checkJellyfinAuth(secret, config = {}) {
+    const jf = require("../providers/jellyfinAuth");
+    const base = jf.normalizeServerUrl(config.url);
+    if (!base) {
+        return { message: "No server address on file for this entry", ok: false };
+    }
+    const username = config.identifier;
+    if (!username) {
+        return { message: "No user name on file for this entry", ok: false };
+    }
+    if (!secret) {
+        return { message: "No password on file for this entry", ok: false };
+    }
+    try {
+        const res = await safeFetch(
+            `${base}/Users/AuthenticateByName`,
+            {
+                body: JSON.stringify({ Pw: String(secret), Username: String(username) }),
+                headers: {
+                    Accept: "application/json",
+                    Authorization: jf.authorizationHeader({
+                        deviceId: jf.deviceIdFor("vault-check", base, username),
+                        deviceName: "SlickSync Vault check",
+                    }),
+                    "Content-Type": "application/json",
+                },
+                method: "POST",
+                signal: AbortSignal.timeout(10_000),
+            },
+            instancePolicy()
+        );
+        let token = null;
+        if (res.ok) {
+            try {
+                token = JSON.parse(await readText(res))?.AccessToken || null;
+            } catch {
+                token = null;
+            }
+        } else {
+            try {
+                res.body?.cancel?.();
+            } catch {
+                /* nothing to drop */
+            }
+        }
+        if (res.status === 401 || res.status === 403) {
+            return { message: "The server turned the username or password down", ok: false };
+        }
+        if (res.status === 429 || res.status >= 500) {
+            return { message: "The server is busy; try again later", ok: null, transient: true };
+        }
+        if (!res.ok) {
+            return { message: `The server returned ${res.status}`, ok: false };
+        }
+        if (!token) {
+            return { message: "That address did not answer like a Jellyfin server", ok: false };
+        }
+        // Leave no extra sign-in behind on the server's device list.
+        await jf
+            .signOut(base, token, { deviceId: jf.deviceIdFor("vault-check", base, username) })
+            .catch(() => {});
+        return { message: "Signed in", ok: true };
+    } catch (err) {
+        if (err?.name === "TimeoutError") {
+            return { message: "Timed out", ok: false };
+        }
+        return { message: describeRequestError(err), ok: false };
+    }
+}
+
+// An AIOStreams configuration: its UUID and password open the configuration
+// the same way SlickSync reads a person's setup (utils/aiostreamsConfig.js).
+async function checkAiostreamsConfig(secret, config = {}) {
+    if (!config.url) {
+        return { message: "No AIOStreams address on file for this entry", ok: false };
+    }
+    if (!config.uuid) {
+        return { message: "No configuration UUID on file for this entry", ok: false };
+    }
+    if (!secret) {
+        return { message: "No configuration password on file for this entry", ok: false };
+    }
+    try {
+        const { readConfig } = require("./aiostreamsConfig");
+        await readConfig({
+            account: String(config.uuid).trim(),
+            password: secret,
+            serverUrl: config.url,
+        });
+        return { message: "Configuration opens with this password", ok: true };
+    } catch (err) {
+        if (err?.status === 401 || err?.status === 403) {
+            return { message: "AIOStreams turned the UUID or password down", ok: false };
+        }
+        if (err?.status === 429 || err?.status >= 500) {
+            return { message: "AIOStreams is busy; try again later", ok: null, transient: true };
+        }
+        return { message: err?.message || "Could not open the configuration", ok: false };
+    }
+}
+
+// TMDb / OMDb / MDBList / RPDB keys: the checks Settings already runs
+// (metadataKeyHealth.js), mapped to this shape. A rate limit says nothing
+// about the key itself, so it is left as "unknown" and not raised.
+function metadataKeyChecker(name) {
+    return async (secret) => {
+        if (!secret) {
+            return { message: "No API key on file for this entry", ok: false };
+        }
+        const r = await require("./metadataKeyHealth")[name](String(secret).trim());
+        if (r.rateLimited) {
+            return { message: r.message, ok: null, transient: true };
+        }
+        return { message: r.message, ok: !!r.ok };
+    };
+}
+
 // Stremio account credentials: config.identifier is the email/username (stored in
 // the entry's `provider` field), secret is the password. Confirms Stremio actually
 // accepts the login, not just that some server responded.
@@ -435,11 +895,12 @@ async function checkStremioAuth(secret, config = {}) {
 
         logDebug({
             event: "stremio_raw_login_response",
-            identifier,
+            // Never the response itself: a successful one carries the sign-in key.
+            gotAuthKey: !!rawResult?.authKey,
             rawErrBody: rawErr?.body || rawErr?.response,
             rawErrMessage: rawErr?.message,
+            rawError: rawResult?.error || rawResult?.message,
             rawErrStatus: rawErr?.status || rawErr?.statusCode,
-            rawResult,
         });
 
         if (rawErr) {
@@ -472,16 +933,12 @@ async function checkStremioAuth(secret, config = {}) {
             return {
                 message:
                     "Stremio rate-limited this login attempt - try again later, not necessarily a bad password",
-                ok: false,
+                ok: null,
+                transient: true,
             };
         }
-        logDebug({
-            event: "stremio_auth_threw",
-            identifier,
-            message: err?.message,
-            stack: err?.stack,
-        });
-        console.warn("[VaultCheck] Stremio auth threw for", identifier, err);
+        logDebug({ event: "stremio_auth_threw", message: err?.message, stack: err?.stack });
+        console.warn("[VaultCheck] Stremio auth threw:", err?.message);
         return { message: err?.message || "Stremio login failed", ok: false };
     }
 }
@@ -501,6 +958,16 @@ async function checkNuvioAuth(secret, config = {}) {
         await validateNuvioCredentials(identifier, secret);
         return { message: "Nuvio login succeeded", ok: true };
     } catch (err) {
+        // Turned away for being busy (rate limit) or down: no answer about the
+        // password, so not a failure (transient: the monitor keeps the last one).
+        if (err?.status === 429 || err?.status >= 500) {
+            return {
+                message:
+                    "Nuvio was too busy to check this login - try again later, not necessarily a bad password",
+                ok: null,
+                transient: true,
+            };
+        }
         return { message: err?.message || "Nuvio login failed", ok: false };
     }
 }
@@ -577,22 +1044,287 @@ async function checkOpenAiCompatible(secret, config = {}) {
     }
 }
 
+// IPTV (Xtream) login: the server's own player_api answers with the account,
+// its status and when it runs out - the same sign-in AIOStreams' IPTV
+// option makes. The address is one the account chose, so it is fetched
+// through the safe-address rule like any other check address.
+function xtreamBase(server) {
+    const trimmed = String(server || "").trim();
+    if (!trimmed) {
+        return null;
+    }
+    let url;
+    try {
+        url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`);
+    } catch {
+        return null;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+        return null;
+    }
+    const path = url.pathname.replace(/\/(player_api|get|xmltv)\.php$/i, "").replace(/\/+$/, "");
+    return `${url.origin}${path}`;
+}
+
+async function checkXtreamAuth(secret, config = {}) {
+    const base = xtreamBase(config.url);
+    if (!base) {
+        return { message: "No IPTV server address on file for this entry", ok: false };
+    }
+    const username = config.identifier;
+    if (!username) {
+        return { message: "No IPTV username on file for this entry", ok: false };
+    }
+    if (!secret) {
+        return { message: "No IPTV password on file for this entry", ok: false };
+    }
+    try {
+        const url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(secret)}`;
+        const res = await fetchWithRetry(
+            url,
+            {
+                headers: {
+                    "User-Agent":
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                },
+            },
+            { checked: true }
+        );
+        if (res.status === 401 || res.status === 403) {
+            return { message: "The IPTV server turned the login down", ok: false };
+        }
+        if (!res.ok) {
+            return { message: `The IPTV server returned ${res.status}`, ok: false };
+        }
+        let data;
+        try {
+            data = JSON.parse(await readText(res));
+        } catch {
+            return { message: "That address did not answer like an IPTV server", ok: false };
+        }
+        const info = data && typeof data === "object" ? data.user_info : null;
+        if (!info || typeof info !== "object") {
+            return { message: "That address did not answer like an IPTV server", ok: false };
+        }
+        if (Number(info.auth) !== 1) {
+            return { message: "The IPTV server turned the login down", ok: false };
+        }
+        const expiresAt = unixDate(info.exp_date);
+        const status = String(info.status || "").trim();
+        if (status && status.toLowerCase() !== "active") {
+            return {
+                expiresAt,
+                message: `Login works, but the account is ${status.toLowerCase()}`,
+                ok: false,
+            };
+        }
+        return { expiresAt, message: `Login works${expiresText(expiresAt)}`, ok: true };
+    } catch (err) {
+        return { message: describeRequestError(err), ok: false };
+    }
+}
+
+// Live TV playlist (M3U), the kind AIOStreams' M3U option takes. The address
+// is the secret: it usually carries the login. A playlist can be many
+// megabytes, so only its start is read - enough to see that it is a playlist
+// and that it lists channels - and the rest is dropped. An address in the
+// Xtream shape (get.php with a username and password) also says when the
+// login runs out, through the same server's player_api.
+const M3U_PEEK_BYTES = 256 * 1024;
+async function readStart(res, maxBytes) {
+    const reader = res?.body?.getReader?.();
+    if (!reader) {
+        return "";
+    }
+    const chunks = [];
+    let total = 0;
+    let timer;
+    const deadline = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ done: true, late: true }), 15_000);
+    });
+    try {
+        while (total < maxBytes) {
+            const { done, value } = await Promise.race([reader.read(), deadline]);
+            if (done) {
+                break;
+            }
+            total += value.byteLength;
+            chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        }
+    } catch {
+        /* what arrived is what is judged */
+    }
+    clearTimeout(timer);
+    reader.cancel().catch(() => {});
+    return Buffer.concat(chunks).toString("utf8");
+}
+
+function m3uXtreamLogin(address) {
+    let url;
+    try {
+        url = new URL(address);
+    } catch {
+        return null;
+    }
+    const username = url.searchParams.get("username");
+    const password = url.searchParams.get("password");
+    if (!(/\/get\.php$/i.test(url.pathname) && username && password)) {
+        return null;
+    }
+    return {
+        password,
+        server: `${url.origin}${url.pathname.replace(/\/get\.php$/i, "")}`,
+        username,
+    };
+}
+
+async function checkM3uPlaylist(secret, config = {}) {
+    const address = String(secret || config.url || "").trim();
+    if (!address) {
+        return { message: "No playlist address on file for this entry", ok: false };
+    }
+    let parsed;
+    try {
+        parsed = new URL(address);
+    } catch {
+        return { message: "That is not a web address", ok: false };
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return { message: "That is not a web address", ok: false };
+    }
+    try {
+        const res = await fetchWithRetry(
+            address,
+            {
+                headers: {
+                    "User-Agent":
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                },
+            },
+            { checked: true, timeoutMs: 15_000 }
+        );
+        if (res.status === 401 || res.status === 403) {
+            try {
+                res.body?.cancel?.();
+            } catch {}
+            return { message: "The server turned the playlist address down", ok: false };
+        }
+        if (!res.ok) {
+            try {
+                res.body?.cancel?.();
+            } catch {}
+            return { message: `The playlist server returned ${res.status}`, ok: false };
+        }
+        const start = (await readStart(res, M3U_PEEK_BYTES)).replace(/^\uFEFF/, "");
+        if (!/^\s*#EXTM3U/i.test(start)) {
+            return { message: "That address did not answer with a playlist", ok: false };
+        }
+        const channels = (start.match(/^#EXTINF/gim) || []).length;
+        if (!channels) {
+            return { message: "The playlist loads, but lists no channels", ok: false };
+        }
+        // Its end date, when the address is an Xtream one. Not knowing it is no failure.
+        let expiresAt;
+        const login = m3uXtreamLogin(address);
+        if (login) {
+            try {
+                const r = await checkXtreamAuth(login.password, {
+                    identifier: login.username,
+                    url: login.server,
+                });
+                expiresAt = r.expiresAt;
+                if (!r.ok && /account is/.test(r.message)) {
+                    return {
+                        expiresAt,
+                        message: r.message.replace("Login works", "The playlist loads"),
+                        ok: false,
+                    };
+                }
+            } catch {
+                /* the playlist itself loaded */
+            }
+        }
+        return {
+            message: `Playlist loads${expiresText(expiresAt)}`,
+            ok: true,
+            ...(expiresAt ? { expiresAt } : {}),
+        };
+    } catch (err) {
+        return { message: describeRequestError(err), ok: false };
+    }
+}
+
 const CHECKERS = {
+    aiostreams_config: checkAiostreamsConfig,
+    alldebrid: checkAllDebrid,
+    debrid_link: checkDebridLink,
     generic_http: checkGenericHttp,
+    jellyfin_auth: checkJellyfinAuth,
+    m3u_playlist: checkM3uPlaylist,
+    mdblist_key: metadataKeyChecker("checkMdblist"),
     newznab_caps: checkNewznabCaps,
+    nntp_auth: checkNntpAuth,
     nuvio_auth: checkNuvioAuth,
+    omdb_key: metadataKeyChecker("checkOmdb"),
     openai_compatible: checkOpenAiCompatible,
+    premiumize: checkPremiumize,
     real_debrid: checkRealDebrid,
+    rpdb_key: metadataKeyChecker("checkRpdb"),
     stremio_auth: checkStremioAuth,
     tcp_reachability: checkTcpReachability,
+    tmdb_key: metadataKeyChecker("checkTmdb"),
     torbox: checkTorBox,
+    xtream_auth: checkXtreamAuth,
 };
+
+// Checks that read the end date from the service itself: what the service says
+// is the truth, so a hand-moved date is overwritten by the next check, and
+// "I renewed it" has nothing to move.
+const END_DATE_FROM_SERVICE = new Set([
+    "real_debrid",
+    "torbox",
+    "alldebrid",
+    "premiumize",
+    "debrid_link",
+    "xtream_auth",
+    "m3u_playlist",
+]);
+
+// The check an entry is really run with - one rule for the Test button and the
+// scheduled monitor. Entries made before a check existed carry 'manual' (AI
+// Services) or the connectivity-only 'tcp_reachability' (Usenet providers); both
+// now get the real check without anyone re-saving the key.
+function effectiveTestType(entry) {
+    const { category, testType } = entry || {};
+    if (category === "note") {
+        return "manual";
+    }
+    if (category === "ai" && testType === "manual") {
+        return "openai_compatible";
+    }
+    if (category === "usenet_provider" && testType === "tcp_reachability") {
+        return "nntp_auth";
+    }
+    return testType;
+}
+
+// The end date a check found, if it may be stored: an entry paid once or free
+// has no end date, whatever a service says.
+function storableExpiry(entry, result) {
+    if (entry?.costCycle === "once" || entry?.costCycle === "free") {
+        return;
+    }
+    return result?.expiresAt instanceof Date && !isNaN(result.expiresAt)
+        ? result.expiresAt
+        : undefined;
+}
 
 async function runCheck(testType, secret, config) {
     if (!testType || testType === "manual") {
         return { message: "Manual entry — no automated check configured", ok: null };
     }
-    const checker = CHECKERS[testType];
+    // Own keys only: CHECKERS['constructor'] is Object itself.
+    const checker = Object.hasOwn(CHECKERS, testType) ? CHECKERS[testType] : null;
     if (!checker) {
         return { message: `Unknown test type: ${testType}`, ok: false };
     }
@@ -603,4 +1335,16 @@ async function runCheck(testType, secret, config) {
     }
 }
 
-module.exports = { CHECKERS, fetchAiModels, runCheck };
+module.exports = {
+    CHECKERS,
+    END_DATE_FROM_SERVICE,
+    effectiveTestType,
+    fetchAiModels,
+    m3uXtreamLogin,
+    nntpConversation,
+    nntpLogin,
+    runCheck,
+    storableExpiry,
+    TORBOX_PLANS,
+    xtreamBase,
+};

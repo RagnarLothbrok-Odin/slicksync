@@ -1,14 +1,13 @@
 "use client";
 
-import { FocusContext, init, useFocusable } from "@noriginmedia/norigin-spatial-navigation";
+import {
+    doesFocusableExist,
+    FocusContext,
+    setFocus,
+    useFocusable,
+} from "@noriginmedia/norigin-spatial-navigation";
 import { type ReactNode, useEffect, useRef } from "react";
-
-// init() wires up the library's own global keydown listener (arrow keys +
-// Enter) - called once per app lifetime, guarded here since a page using
-// TVPageProvider can mount/unmount as you navigate. Only ever imported by
-// components already gated behind useIsTV(), so this never runs (and the
-// library never attaches a listener) on PC/mobile.
-let initialized = false;
+import { initSpatialNav } from "./spatialInit";
 
 // Root focus scope for a TV-mode page - establishes the FocusContext every
 // TVFocusable descendant on the page navigates within. One of these per
@@ -85,20 +84,31 @@ function useTVScrollPadding(active: boolean) {
     }, [active]);
 }
 
-export function TVPageProvider({ children }: { children: ReactNode }) {
+export function TVPageProvider({
+    children,
+    initialFocusKey,
+}: {
+    children: ReactNode;
+    /** The remote stop to start on (its TVFocusable's focusKey), instead of the
+     *  first one on the page - without moving anything around on the page. */
+    initialFocusKey?: string;
+}) {
+    // Started while this first renders, not in an effect: a page that knows it
+    // is on a TV from its first render (useIsTV's remembered answer) mounts its
+    // TVFocusables at once, and React runs their effects before this one's -
+    // each one measured itself against a library not started yet and threw
+    // ("reading 'measureLayout'"), a dozen times per page.
+    initSpatialNav();
     useTVViewport(true);
     useTVScrollPadding(true);
 
-    useEffect(() => {
-        if (initialized) {
-            return;
-        }
-        initialized = true;
-        init({ debug: false, distanceCalculationMethod: "center", visualDebug: false });
-    }, []);
-
+    // Focusable, so Down from the top menu can land back in the page: a container
+    // marked unfocusable is skipped by the spatial search, and focus stayed stuck
+    // in the menu. Landing on it hands focus to the button last used in the page.
     const { ref, focusKey, focusSelf, hasFocusedChild } = useFocusable<object, HTMLDivElement>({
-        focusable: false,
+        focusable: true,
+        preferredChildFocusKey: initialFocusKey,
+        saveLastFocusedChild: true,
         trackChildren: true,
     });
 
@@ -111,8 +121,22 @@ export function TVPageProvider({ children }: { children: ReactNode }) {
     }, [hasFocusedChild]);
 
     useEffect(() => {
+        // A page that names where to start keeps trying for that stop (it may
+        // only appear once the page's data has loaded), until the person
+        // presses a key themselves.
+        let pressed = false;
+        let landed = false;
+        const onKey = () => {
+            pressed = true;
+        };
+        window.addEventListener("keydown", onKey, true);
         const timers = RETRY_DELAYS_MS.map((delay) =>
             setTimeout(() => {
+                if (initialFocusKey && !landed && !pressed && doesFocusableExist(initialFocusKey)) {
+                    landed = true;
+                    setFocus(initialFocusKey);
+                    return;
+                }
                 // Stop once something already has focus - either an earlier retry
                 // succeeded, or the user already moved focus themselves.
                 if (!hasFocusedChildRef.current) {
@@ -120,7 +144,10 @@ export function TVPageProvider({ children }: { children: ReactNode }) {
                 }
             }, delay)
         );
-        return () => timers.forEach(clearTimeout);
+        return () => {
+            timers.forEach(clearTimeout);
+            window.removeEventListener("keydown", onKey, true);
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 

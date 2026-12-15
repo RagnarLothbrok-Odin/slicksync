@@ -5,11 +5,16 @@ import { InviteJellyfinAccountPicker } from "@/components/jellyfin/InviteJellyfi
 import { Button, Input, Select } from "@/components/ui";
 import { toast } from "@/components/ui/Toast";
 import { api, type Group } from "@/lib/api";
+import { autoApproveNote } from "@/lib/inviteAutoApprove";
 
 /** What the edit form needs from an invitation - shared by the Invitations
  *  list and an invitation's own page, so both edit it the same way. */
 export interface EditableInvitation {
+    /** Lets people in right away; needs a use limit or an end date. */
+    autoApprove?: boolean;
     code: string;
+    /** Its end date - this form does not change it, but the switch depends on it. */
+    expiresAt?: string;
     groupId?: string;
     /** The group it names - shown when that group no longer exists. */
     groupName?: string;
@@ -33,6 +38,7 @@ export function EditInvitationForm({
 }) {
     const [isLoading, setIsLoading] = useState(false);
     const [formData, setFormData] = useState({
+        autoApprove: invitation.autoApprove === true,
         groupId: invitation.groupId || "",
         maxUses: invitation.maxUses?.toString() || "",
         membershipDuration: invitation.membershipDuration?.toString() || "",
@@ -43,6 +49,12 @@ export function EditInvitationForm({
         invitation.jellyfinServerKey || null
     );
 
+    const note = autoApproveNote(
+        Number.parseInt(formData.maxUses, 10) || undefined,
+        invitation.expiresAt
+    );
+    const needsLimit = formData.autoApprove && note.warn;
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setIsLoading(true);
@@ -50,6 +62,7 @@ export function EditInvitationForm({
         try {
             const selectedGroup = groups.find((g) => g.id === formData.groupId);
             await api.updateInvitation(invitation.id, {
+                autoApprove: formData.autoApprove,
                 groupId: formData.groupId || undefined,
                 groupName: selectedGroup?.name || undefined,
                 jellyfinServerKey,
@@ -143,6 +156,33 @@ export function EditInvitationForm({
                 </div>
             </label>
 
+            <label className="flex cursor-pointer items-center gap-3">
+                <input
+                    checked={formData.autoApprove}
+                    className="h-5 w-5 rounded border-default bg-subtle accent-primary"
+                    onChange={(e) => setFormData({ ...formData, autoApprove: e.target.checked })}
+                    type="checkbox"
+                />
+                <div>
+                    <p className="font-medium text-default">Let people in right away</p>
+                    <p className="text-muted text-sm">
+                        No Approve needed: they get their group and end date as soon as they sign in
+                    </p>
+                </div>
+            </label>
+            {formData.autoApprove && (
+                <p
+                    className="-mt-4 px-1 text-xs"
+                    style={{
+                        color: note.warn
+                            ? "var(--color-warning,#f59e0b)"
+                            : "var(--color-text-muted)",
+                    }}
+                >
+                    {note.text}
+                </p>
+            )}
+
             <InviteJellyfinAccountPicker
                 onChange={setJellyfinServerKey}
                 value={jellyfinServerKey}
@@ -152,7 +192,7 @@ export function EditInvitationForm({
                 <Button onClick={onClose} type="button" variant="secondary">
                     Cancel
                 </Button>
-                <Button isLoading={isLoading} type="submit" variant="primary">
+                <Button disabled={needsLimit} isLoading={isLoading} type="submit" variant="primary">
                     Save Changes
                 </Button>
             </div>

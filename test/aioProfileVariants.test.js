@@ -131,7 +131,7 @@ test("refuses clearly when it cannot be done", async () => {
     );
     await assert.rejects(
         setProfileVariant(prisma, decrypt, owner, { id: "p", name: "Nobody" }, true),
-        /isn't a household user/
+        /isn't a profile/
     );
     const noLink = baseConfig();
     noLink.presets = noLink.presets.filter((p) => p.instanceId !== "slk");

@@ -1,0 +1,903 @@
+"use client";
+
+// Adding a Jellyfin server on the Addons page, and changing one later. The
+// server is given to groups like an addon: when a group syncs, everyone in it
+// gets their own account on it (server/utils/jellyfinHouseholdServers.js).
+// SlickSync needs an administrator's say-so to make accounts - Quick Connect,
+// an API key from the server's dashboard, or a username (password optional,
+// as a Jellyfin account may have none). Servers people here already sign in
+// with are offered at the top; where one of them is an administrator there,
+// SlickSync connects with their sign-in and nothing is typed.
+
+import {
+    ArrowPathIcon,
+    CheckCircleIcon,
+    EyeIcon,
+    EyeSlashIcon,
+    TrashIcon,
+} from "@heroicons/react/24/outline";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { JellyfinLogo } from "@/components/jellyfin/JellyfinLogo";
+import { Button, ConfirmModal, Modal } from "@/components/ui";
+import { toast } from "@/components/ui/Toast";
+import {
+    api,
+    type HouseholdServer,
+    type HouseholdServerChange,
+    type KnownHouseholdServer,
+} from "@/lib/api";
+
+type Method = "quickconnect" | "apikey" | "username" | "person";
+interface Group {
+    color?: string;
+    description?: string;
+    id: string;
+    name: string;
+}
+
+const field =
+    "w-full px-4 py-3 rounded-xl text-sm bg-[var(--color-bg)] border border-default text-default placeholder:text-subtle";
+const label = "block text-sm font-medium mb-2 text-default";
+const hint = "text-xs mt-2 text-muted";
+
+/** "Made an account for Sarah · linked Gary" - what a sync did, in a sentence. */
+export function describeChanges(changes: HouseholdServerChange[]) {
+    const names = (action: HouseholdServerChange["action"]) =>
+        changes.filter((c) => c.action === action).map((c) => c.name);
+    const list = (xs: string[]) =>
+        xs.length <= 2 ? xs.join(" and ") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`;
+    const parts: string[] = [];
+    const made = names("made");
+    const linked = names("linked");
+    const on = names("on");
+    const off = names("off");
+    if (made.length) {
+        parts.push(`made an account for ${list(made)}`);
+    }
+    if (linked.length) {
+        parts.push(`linked ${list(linked)}'s own account${linked.length > 1 ? "s" : ""}`);
+    }
+    if (on.length) {
+        parts.push(`switched ${list(on)} back on`);
+    }
+    if (off.length) {
+        parts.push(`switched ${list(off)} off`);
+    }
+    const text = parts.join(" · ");
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+}
+
+function GroupPicker({
+    groups,
+    selected,
+    onChange,
+}: {
+    groups: Group[];
+    selected: Set<string>;
+    onChange: (next: Set<string>) => void;
+}) {
+    if (!groups.length) {
+        return (
+            <p className="text-muted text-sm">
+                No groups yet - make one on the Groups page, then give the server to it here.
+            </p>
+        );
+    }
+    return (
+        <div className="max-h-48 space-y-2 overflow-y-auto p-1">
+            {groups.map((group) => {
+                const on = selected.has(group.id);
+                return (
+                    <button
+                        className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors ${on ? "sync-chip-on" : "sync-chip-off"}`}
+                        key={group.id}
+                        onClick={() => {
+                            const next = new Set(selected);
+                            if (on) {
+                                next.delete(group.id);
+                            } else {
+                                next.add(group.id);
+                            }
+                            onChange(next);
+                        }}
+                        type="button"
+                    >
+                        <span
+                            className="h-3 w-3 shrink-0 rounded-full"
+                            style={{ background: group.color || "var(--color-primary)" }}
+                        />
+                        <span className="min-w-0 flex-1 truncate font-medium text-default">
+                            {group.name}
+                        </span>
+                        <span
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${on ? "border-primary-solid bg-primary-solid" : "border-default"}`}
+                        >
+                            {on && <span className="h-2 w-2 rounded-full bg-white" />}
+                        </span>
+                    </button>
+                );
+            })}
+        </div>
+    );
+}
+
+export function JellyfinServerModal({
+    isOpen,
+    onClose,
+    groups,
+    server,
+    onSaved,
+}: {
+    isOpen: boolean;
+    onClose: () => void;
+    groups: Group[];
+    /** Changing one already added; adding a new one without. */
+    server?: HouseholdServer | null;
+    onSaved: () => void;
+}) {
+    const editing = !!server;
+    const [address, setAddress] = useState("");
+    const [checked, setChecked] = useState<{
+        serverUrl: string;
+        display: string;
+        quickConnect: boolean;
+    } | null>(null);
+    const [checking, setChecking] = useState(false);
+    const [name, setName] = useState("");
+    const [method, setMethod] = useState<Method>("username");
+    const [username, setUsername] = useState("");
+    const [password, setPassword] = useState("");
+    const [showPassword, setShowPassword] = useState(false);
+    const [showApiKey, setShowApiKey] = useState(false);
+    const [apiKey, setApiKey] = useState("");
+    const [selected, setSelected] = useState<Set<string>>(new Set());
+    const [error, setError] = useState<string | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [syncing, setSyncing] = useState(false);
+    const [confirmRemove, setConfirmRemove] = useState(false);
+    const [quick, setQuick] = useState<{
+        code: string;
+        secret: string;
+        device: string;
+        serverUrl: string;
+    } | null>(null);
+    const [quickState, setQuickState] = useState<
+        "idle" | "starting" | "waiting" | "approved" | "expired"
+    >("idle");
+    const [known, setKnown] = useState<KnownHouseholdServer[] | null>(null);
+    // The address is AIOStreams or AIOMetadata: already an addon here, its people on the Users page.
+    const [otherKind, setOtherKind] = useState<string | null>(null);
+    const [picked, setPicked] = useState<KnownHouseholdServer | null>(null);
+    const poll = useRef<ReturnType<typeof setInterval> | null>(null);
+    const stopPoll = () => {
+        if (poll.current) {
+            clearInterval(poll.current);
+        }
+        poll.current = null;
+    };
+
+    useEffect(() => {
+        if (!isOpen) {
+            stopPoll();
+            return;
+        }
+        setAddress("");
+        setChecked(null);
+        setName(server?.name || "");
+        setMethod("username");
+        setUsername("");
+        setPassword("");
+        setShowPassword(false);
+        setApiKey("");
+        setSelected(new Set(server?.groupIds || []));
+        setError(null);
+        setQuick(null);
+        setQuickState("idle");
+        setSaving(false);
+        setSyncing(false);
+        setPicked(null);
+        setKnown(null);
+        setOtherKind(null);
+        if (!server) {
+            api.householdServersKnown()
+                .then((r) => setKnown(r.servers || []))
+                .catch(() => setKnown([]));
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, server?.id]);
+    useEffect(() => () => stopPoll(), []);
+
+    const check = async (typed?: string) => {
+        const value = (typed ?? address).trim();
+        if (!value) {
+            setError("Enter the server address");
+            return null;
+        }
+        if (checked && (value === checked.serverUrl || value === checked.display)) {
+            return checked;
+        }
+        setChecking(true);
+        setError(null);
+        try {
+            const info = await api.checkHouseholdServer(value);
+            if (info.kind !== "jellyfin") {
+                setOtherKind(info.kindLabel);
+                setChecked(null);
+                return null;
+            }
+            setOtherKind(null);
+            const next = {
+                display: info.display,
+                quickConnect: info.quickConnect,
+                serverUrl: info.serverUrl,
+            };
+            setChecked(next);
+            setAddress(info.serverUrl);
+            if (!name.trim()) {
+                setName(info.suggestedName || info.display);
+            }
+            return next;
+        } catch (e) {
+            setChecked(null);
+            setError((e as Error)?.message || "Could not reach the server");
+            return null;
+        } finally {
+            setChecking(false);
+        }
+    };
+
+    const finish = async (body: Parameters<typeof api.addHouseholdServer>[0]) => {
+        setSaving(true);
+        setError(null);
+        try {
+            const result = await api.addHouseholdServer(body);
+            const said = describeChanges(result.changes || []);
+            toast.success(said ? `${result.name} added · ${said}` : `${result.name} added`);
+            onSaved();
+            onClose();
+        } catch (e) {
+            setError((e as Error)?.message || "Could not add the server");
+            if (method === "quickconnect") {
+                setQuickState("expired");
+            }
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const startQuick = async () => {
+        const at = await check();
+        if (!at) {
+            return;
+        }
+        if (!at.quickConnect) {
+            setError("Quick Connect is turned off on this server - use an API key or a username");
+            return;
+        }
+        stopPoll();
+        setQuickState("starting");
+        setError(null);
+        try {
+            const started = await api.householdServerQuickConnect(at.serverUrl);
+            setQuick(started);
+            setQuickState("waiting");
+            poll.current = setInterval(async () => {
+                try {
+                    const status = await api.householdServerQuickConnectStatus({
+                        device: started.device,
+                        secret: started.secret,
+                        serverUrl: started.serverUrl,
+                    });
+                    if (status.expired) {
+                        stopPoll();
+                        setQuickState("expired");
+                        return;
+                    }
+                    if (!status.authenticated) {
+                        return;
+                    }
+                    stopPoll();
+                    setQuickState("approved");
+                    await finish({
+                        device: started.device,
+                        groupIds: [...selected],
+                        method: "quickconnect",
+                        name: name.trim(),
+                        secret: started.secret,
+                        serverUrl: started.serverUrl,
+                    });
+                } catch {
+                    /* a blip isn't a failure; keep waiting */
+                }
+            }, 3000);
+        } catch (e) {
+            setQuickState("idle");
+            setError((e as Error)?.message || "Could not start Quick Connect");
+        }
+    };
+
+    // One of the servers people already use: address and name filled in, and
+    // their administrator's sign-in when there is one.
+    const pickKnown = (k: KnownHouseholdServer) => {
+        if (picked?.url === k.url) {
+            setPicked(null);
+            setAddress("");
+            setChecked(null);
+            setName("");
+            setMethod("username");
+            return;
+        }
+        stopPoll();
+        setQuick(null);
+        setQuickState("idle");
+        setError(null);
+        setPicked(k);
+        setAddress(k.url);
+        setChecked(null);
+        setName(k.name);
+        setMethod(k.admin ? "person" : "username");
+        check(k.url);
+    };
+
+    const pick = (next: Method) => {
+        setMethod(next);
+        setError(null);
+        if (next !== "quickconnect") {
+            stopPoll();
+            setQuick(null);
+            setQuickState("idle");
+        }
+    };
+
+    const submit = async () => {
+        if (editing && server) {
+            setSaving(true);
+            setError(null);
+            try {
+                await api.updateHouseholdServer(server.id, {
+                    groupIds: [...selected],
+                    name: name.trim(),
+                });
+                toast.success("Saved", { line: "Sync a group to give its people their accounts." });
+                onSaved();
+                onClose();
+            } catch (e) {
+                setError((e as Error)?.message || "Could not save");
+            } finally {
+                setSaving(false);
+            }
+            return;
+        }
+        if (!revealed) {
+            await check();
+            return;
+        }
+        if (method === "person" && picked?.admin) {
+            await finish({
+                groupIds: [...selected],
+                method: "person",
+                name: name.trim(),
+                personId: picked.admin.id,
+                serverUrl: picked.url,
+            });
+            return;
+        }
+        if (method === "quickconnect") {
+            startQuick();
+            return;
+        }
+        const at = await check();
+        if (!at) {
+            return;
+        }
+        if (method === "apikey" && !apiKey.trim()) {
+            setError("Paste the API key");
+            return;
+        }
+        if (method === "username" && !username.trim()) {
+            setError("Enter the administrator’s username");
+            return;
+        }
+        await finish({
+            groupIds: [...selected],
+            method,
+            name: name.trim(),
+            serverUrl: at.serverUrl,
+            ...(method === "apikey"
+                ? { apiKey: apiKey.trim() }
+                : { password, username: username.trim() }),
+        });
+    };
+
+    const syncNow = async () => {
+        if (!server) {
+            return;
+        }
+        setSyncing(true);
+        try {
+            const { changes } = await api.syncHouseholdServer(server.id);
+            const failed = changes.filter((c) => c.action === "failed");
+            const said = describeChanges(changes);
+            if (failed.length) {
+                toast.error(
+                    failed[0].detail
+                        ? `${failed[0].name}: ${failed[0].detail}`
+                        : `Couldn't finish for ${failed.map((f) => f.name).join(", ")}`
+                );
+            } else {
+                toast.success(said || "Everyone already has their account");
+            }
+            onSaved();
+        } catch (e) {
+            toast.error((e as Error)?.message || "Could not sync");
+        } finally {
+            setSyncing(false);
+        }
+    };
+
+    const remove = async () => {
+        if (!server) {
+            return;
+        }
+        try {
+            await api.removeHouseholdServer(server.id);
+            toast.success(`${server.name} removed`);
+            onSaved();
+            onClose();
+        } catch (e) {
+            toast.error((e as Error)?.message || "Could not remove it");
+        }
+    };
+
+    // With servers to offer, the form opens with just them and an address;
+    // the rest follows once one is picked or an address is found.
+    const offering = !editing && !!known?.length;
+    const revealed = !otherKind && (editing || !offering || !!picked || !!checked);
+
+    const seg = (m: Method, text: string) => (
+        <button
+            className={`min-w-0 flex-1 whitespace-nowrap rounded-xl border px-1 py-2 font-medium text-[13px] transition-colors ${method === m ? "sync-chip-on text-default" : "sync-chip-off text-muted"}`}
+            onClick={() => pick(m)}
+            type="button"
+        >
+            {text}
+        </button>
+    );
+
+    return (
+        <>
+            <Modal
+                isOpen={isOpen}
+                onClose={() => {
+                    stopPoll();
+                    onClose();
+                }}
+                size="md"
+            >
+                <div className="space-y-4">
+                    <div>
+                        <h2 className="flex items-center gap-2.5 font-bold text-default text-xl">
+                            <JellyfinLogo size={24} />{" "}
+                            {editing ? server?.name : "Add a Jellyfin server"}
+                        </h2>
+                        <p className="mt-1 text-muted text-sm">
+                            {editing
+                                ? `${server?.address} · everyone in the groups it's given to gets their own account on it, for any Jellyfin app.`
+                                : "Everyone in the groups you give it to gets their own account on it, for any Jellyfin app."}
+                        </p>
+                    </div>
+
+                    {offering && (
+                        <div>
+                            <span className={label}>Already in SlickSync</span>
+                            <div className="space-y-2">
+                                {known!.map((k) => {
+                                    const on = picked?.url === k.url;
+                                    const who =
+                                        k.people.length <= 2
+                                            ? k.people.join(" and ")
+                                            : `${k.people.slice(0, 2).join(", ")} and ${k.people.length - 2} more`;
+                                    return (
+                                        <button
+                                            aria-pressed={on}
+                                            className={`flex w-full flex-wrap items-center gap-x-3 gap-y-1.5 rounded-2xl border p-3 text-left transition-colors sm:flex-nowrap ${on ? "sync-chip-on" : "sync-chip-off"}`}
+                                            key={k.url}
+                                            onClick={() => pickKnown(k)}
+                                            type="button"
+                                        >
+                                            <span
+                                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px]"
+                                                style={{
+                                                    background: "#000b25",
+                                                    border: "1px solid rgba(120,130,220,.35)",
+                                                }}
+                                            >
+                                                <JellyfinLogo size={22} />
+                                            </span>
+                                            <span className="min-w-0 flex-1 basis-[calc(100%-3.25rem)] sm:basis-auto">
+                                                <span className="block truncate font-semibold text-default">
+                                                    {k.name}
+                                                </span>
+                                                <span className="block text-[12.5px] text-muted">
+                                                    {k.address === k.name ? "" : `${k.address} · `}
+                                                    {who} sign{k.people.length === 1 ? "s" : ""} in
+                                                    here
+                                                </span>
+                                            </span>
+                                            <span
+                                                className={`ml-[3.25rem] shrink-0 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11.5px] sm:ml-auto ${k.admin ? "quick-approved border-[rgba(63,185,80,.35)]" : "border-default text-muted"}`}
+                                            >
+                                                {k.admin
+                                                    ? `${k.admin.name} is an admin`
+                                                    : "No admin here"}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            {!picked && (
+                                <div className="mt-4 flex items-center gap-2.5 text-[12.5px] text-muted before:h-px before:flex-1 before:bg-[var(--color-surface-border)] before:content-[''] after:h-px after:flex-1 after:bg-[var(--color-surface-border)] after:content-['']">
+                                    or type another one
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {!(editing || picked) && (
+                        <div>
+                            <label className={label} htmlFor="jf-server-address">
+                                Server address
+                            </label>
+                            <input
+                                autoComplete="url"
+                                className={field}
+                                id="jf-server-address"
+                                inputMode="url"
+                                onBlur={() => {
+                                    if (address.trim() && !checked) {
+                                        check();
+                                    }
+                                }}
+                                onChange={(e) => {
+                                    setAddress(e.target.value);
+                                    setChecked(null);
+                                    setOtherKind(null);
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        check();
+                                    }
+                                }}
+                                placeholder="jellyfin.example.com"
+                                type="text"
+                                value={address}
+                            />
+                            {checking && <p className={hint}>Checking…</p>}
+                            {checked && !checking && (
+                                <p className="quick-approved mt-2 flex items-center gap-1 text-xs">
+                                    <CheckCircleIcon className="h-4 w-4" /> Found it
+                                </p>
+                            )}
+                            {otherKind && !checking && (
+                                <div className="mt-3 rounded-xl border border-default bg-surface-hover p-3 text-default text-sm">
+                                    <p className="font-semibold">That&apos;s {otherKind}.</p>
+                                    <p className="mt-1 text-muted">
+                                        It&apos;s a Jellyfin server and an addon in one, so
+                                        it&apos;s added on this page as an addon, and its card says
+                                        it&apos;s a Jellyfin server too. Its people are profiles of
+                                        the configuration, on the{" "}
+                                        <b className="text-default">Users</b> page - add one there
+                                        with + Add.
+                                    </p>
+                                    <Link
+                                        className="mt-2 inline-block font-medium text-primary text-sm"
+                                        href="/users"
+                                        onClick={onClose}
+                                    >
+                                        Open Users →
+                                    </Link>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {revealed && (
+                        <div>
+                            <label className={label} htmlFor="jf-server-name">
+                                Display name
+                            </label>
+                            <input
+                                className={field}
+                                id="jf-server-name"
+                                maxLength={80}
+                                onChange={(e) => setName(e.target.value)}
+                                placeholder="Home Jellyfin"
+                                type="text"
+                                value={name}
+                            />
+                            <p className={hint}>
+                                What people see in SlickSync.
+                                {editing || picked ? "" : " Filled in from the server’s own name."}
+                            </p>
+                        </div>
+                    )}
+
+                    {revealed && !editing && method === "person" && picked?.admin && (
+                        <div>
+                            <span className={label}>Connect as an administrator</span>
+                            <div className="sync-chip-on flex items-center gap-3 rounded-xl border p-3">
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-hover font-bold text-default text-sm">
+                                    {picked.admin.name.charAt(0).toUpperCase()}
+                                </span>
+                                <span className="min-w-0">
+                                    <span className="block font-semibold text-default">
+                                        With {picked.admin.name}&apos;s sign-in
+                                    </span>
+                                    <span className="block text-[12.5px] text-muted">
+                                        {picked.admin.name} is an administrator on this server -
+                                        nothing to type
+                                    </span>
+                                </span>
+                            </div>
+                            <button
+                                className="mt-2.5 text-[12.5px] text-muted underline underline-offset-4"
+                                onClick={() => pick("username")}
+                                type="button"
+                            >
+                                Use Quick Connect, an API key or a username instead
+                            </button>
+                        </div>
+                    )}
+
+                    {revealed && !editing && method !== "person" && (
+                        <div>
+                            <span className={label}>Connect as an administrator</span>
+                            {picked?.admin && (
+                                <button
+                                    className="mb-2.5 block text-[12.5px] text-muted underline underline-offset-4"
+                                    onClick={() => pick("person")}
+                                    type="button"
+                                >
+                                    Connect with {picked.admin.name}&apos;s sign-in instead
+                                </button>
+                            )}
+                            <div className="flex gap-1.5">
+                                {seg("quickconnect", "Quick Connect")}
+                                {seg("apikey", "API key")}
+                                {seg("username", "Username")}
+                            </div>
+                            {method === "username" && (
+                                <div className="mt-3 space-y-3">
+                                    <div>
+                                        <label className={label} htmlFor="jf-admin-user">
+                                            Username
+                                        </label>
+                                        <input
+                                            autoComplete="off"
+                                            className={field}
+                                            id="jf-admin-user"
+                                            onChange={(e) => setUsername(e.target.value)}
+                                            type="text"
+                                            value={username}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className={label} htmlFor="jf-admin-pw">
+                                            Password{" "}
+                                            <span className="font-normal text-muted">
+                                                (optional)
+                                            </span>
+                                        </label>
+                                        <div className="relative">
+                                            <input
+                                                autoComplete="off"
+                                                className={`${field} pr-12`}
+                                                id="jf-admin-pw"
+                                                onChange={(e) => setPassword(e.target.value)}
+                                                placeholder="Empty if it has none"
+                                                type={showPassword ? "text" : "password"}
+                                                value={password}
+                                            />
+                                            <button
+                                                aria-label={
+                                                    showPassword ? "Hide password" : "Show password"
+                                                }
+                                                className="absolute top-1/2 right-3 -translate-y-1/2 p-1 text-muted"
+                                                onClick={() => setShowPassword((v) => !v)}
+                                                type="button"
+                                            >
+                                                {showPassword ? (
+                                                    <EyeSlashIcon className="h-5 w-5" />
+                                                ) : (
+                                                    <EyeIcon className="h-5 w-5" />
+                                                )}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                            {method === "apikey" && (
+                                <div className="mt-3">
+                                    <div className="relative">
+                                        <input
+                                            aria-label="API key"
+                                            autoComplete="off"
+                                            className={`${field} pr-12`}
+                                            onChange={(e) => setApiKey(e.target.value)}
+                                            placeholder="API key"
+                                            type={showApiKey ? "text" : "password"}
+                                            value={apiKey}
+                                        />
+                                        <button
+                                            aria-label={
+                                                showApiKey ? "Hide API key" : "Show API key"
+                                            }
+                                            className="absolute top-1/2 right-3 -translate-y-1/2 p-1 text-muted"
+                                            onClick={() => setShowApiKey((v) => !v)}
+                                            type="button"
+                                        >
+                                            {showApiKey ? (
+                                                <EyeSlashIcon className="h-5 w-5" />
+                                            ) : (
+                                                <EyeIcon className="h-5 w-5" />
+                                            )}
+                                        </button>
+                                    </div>
+                                    <p className={hint}>
+                                        Dashboard → API Keys on the server, then + to make one.
+                                    </p>
+                                </div>
+                            )}
+                            {method === "quickconnect" && (
+                                <div className="mt-3 space-y-2 text-center">
+                                    {quickState === "idle" && (
+                                        <p className="text-left text-muted text-sm">
+                                            You&apos;ll get a code to approve in a Jellyfin app
+                                            signed in as an administrator.
+                                        </p>
+                                    )}
+                                    {quickState === "starting" && (
+                                        <div className="flex justify-center py-4">
+                                            <span className="h-6 w-6 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
+                                        </div>
+                                    )}
+                                    {(quickState === "waiting" || quickState === "approved") &&
+                                        quick && (
+                                            <>
+                                                <div className="rounded-2xl border border-default bg-surface-hover py-3">
+                                                    <div className="font-bold font-mono text-3xl text-default tracking-[0.3em]">
+                                                        {quick.code}
+                                                    </div>
+                                                </div>
+                                                <p className="text-muted text-sm">
+                                                    In a Jellyfin app signed in as an administrator:
+                                                    Settings, then Quick Connect.
+                                                </p>
+                                                <div
+                                                    className={`flex items-center justify-center gap-2 text-sm ${quickState === "approved" ? "quick-approved" : "text-muted"}`}
+                                                >
+                                                    {quickState === "approved" ? (
+                                                        <>
+                                                            <CheckCircleIcon className="h-5 w-5" />{" "}
+                                                            Approved, adding…
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />{" "}
+                                                            Waiting for approval
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </>
+                                        )}
+                                    {quickState === "expired" && (
+                                        <Button
+                                            leftIcon={<ArrowPathIcon className="h-4 w-4" />}
+                                            onClick={startQuick}
+                                            variant="secondary"
+                                        >
+                                            Get a new code
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
+                            <p className={hint}>
+                                Jellyfin only lets administrators make accounts, so SlickSync makes
+                                each person&apos;s with this.
+                            </p>
+                        </div>
+                    )}
+
+                    {revealed && (
+                        <div>
+                            <span className={label}>Give it to groups</span>
+                            <GroupPicker
+                                groups={groups}
+                                onChange={setSelected}
+                                selected={selected}
+                            />
+                        </div>
+                    )}
+
+                    {error && <p className="text-error text-sm">{error}</p>}
+
+                    {editing && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                            <Button
+                                isLoading={syncing}
+                                leftIcon={
+                                    <ArrowPathIcon
+                                        className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`}
+                                    />
+                                }
+                                onClick={syncNow}
+                                size="sm"
+                                variant="secondary"
+                            >
+                                Sync now
+                            </Button>
+                            <Button
+                                leftIcon={<TrashIcon className="h-4 w-4" />}
+                                onClick={() => setConfirmRemove(true)}
+                                size="sm"
+                                variant="ghost"
+                            >
+                                Remove
+                            </Button>
+                        </div>
+                    )}
+
+                    <div className="flex gap-3 pt-1">
+                        <Button
+                            className="flex-1"
+                            onClick={() => {
+                                stopPoll();
+                                onClose();
+                            }}
+                            variant="secondary"
+                        >
+                            Cancel
+                        </Button>
+                        <Button
+                            className="flex-1"
+                            disabled={
+                                checking ||
+                                !!otherKind ||
+                                (!editing &&
+                                    method === "quickconnect" &&
+                                    (quickState === "waiting" ||
+                                        quickState === "starting" ||
+                                        quickState === "approved"))
+                            }
+                            isLoading={saving}
+                            onClick={submit}
+                            variant="primary"
+                        >
+                            {editing
+                                ? "Save"
+                                : revealed
+                                  ? method === "quickconnect" && quickState === "idle"
+                                      ? "Get a code"
+                                      : "Add server"
+                                  : "Continue"}
+                        </Button>
+                    </div>
+                </div>
+            </Modal>
+            <ConfirmModal
+                confirmText="Remove"
+                description="SlickSync stops managing it. The accounts on the server stay as they are - nobody is signed out of their apps - but SlickSync stops tracking what's watched through them."
+                isOpen={confirmRemove}
+                onClose={() => setConfirmRemove(false)}
+                onConfirm={() => {
+                    setConfirmRemove(false);
+                    remove();
+                }}
+                title={`Remove ${server?.name || "this server"}?`}
+                variant="danger"
+            />
+        </>
+    );
+}

@@ -316,7 +316,12 @@ const stremio = {
         for (let i = 0; i < changes.length; i += 50) {
             await provider.addLibraryItem(changes.slice(i, i + 50));
         }
-        return { failed, undo: { items: undo, kind: "stremio" }, written: undo.length };
+        return {
+            failed,
+            own: undo.map((u) => ({ id: u.id, mtime: u.mtime })),
+            undo: { items: undo, kind: "stremio" },
+            written: undo.length,
+        };
     },
 };
 
@@ -546,6 +551,12 @@ const nuvio = {
                 undo.library.push({ content_id: item.id, content_type: ctype });
             }
         }
+        // What the tracker could read as playing: each resume point as written.
+        const own = progress.map((p) => ({
+            id: p.content_id,
+            lastWatched: p.last_watched,
+            position: p.position,
+        }));
         for (let i = 0; i < watched.length; i += 500) {
             await provider.pushWatchedItems(profileId, watched.slice(i, i + 500));
         }
@@ -565,6 +576,12 @@ const nuvio = {
             const refused = progress
                 .filter((p) => !landed.has(p.progress_key))
                 .map((p) => ({ ...p, last_watched: now }));
+            for (const p of refused) {
+                const o = own.find((x) => x.id === p.content_id && x.position === p.position);
+                if (o) {
+                    o.lastWatched = now;
+                }
+            }
             for (let i = 0; i < refused.length; i += 200) {
                 await provider.pushWatchProgress(profileId, refused.slice(i, i + 200));
             }
@@ -573,20 +590,30 @@ const nuvio = {
             await provider.pushLibraryItems(profileId, library.slice(i, i + 200));
         }
         undo.at = deps.now || Date.now();
-        return { failed: [], undo, written: items.length };
+        return { failed: [], own, undo, written: items.length };
     },
 };
 
 // ---------------------------------------------------------------- Jellyfin
 
 const jellyfin = {
-    /** For a real Jellyfin: which source titles its library has. */
+    /**
+     * For a real Jellyfin: which source titles its library has. Remux also
+     * finds titles it hasn't saved yet by IMDb id, so those aren't missing;
+     * write() looks them up one by one.
+     */
     async presence(provider) {
         const index = await provider.titleIndex();
         if (!index) {
             return null;
         }
-        return { index, isPresent: (t) => index.has(t.id) };
+        const unseen =
+            typeof provider.findsUnseenTitles === "function" &&
+            (await provider.findsUnseenTitles().catch(() => false)) === true;
+        return {
+            index,
+            isPresent: (t) => index.has(t.id) || (unseen && /^tt\d+$/.test(t.id || "")),
+        };
     },
     async read(provider, profile) {
         const rows = await provider.watchState(profile || null);
@@ -657,6 +684,8 @@ const jellyfin = {
         const nowById = new Map((rows || []).map((r) => [r.itemId, r]));
         let kept = 0;
         let restored = 0;
+        // What the server refused stays in `remaining`, so Undo can be tried again.
+        const remaining = { played: [], positions: [] };
         await mapLimit(record.played || [], 4, async (id) => {
             const cur = nowById.get(id);
             if (cur && changedSince(cur.playedAt, record.at)) {
@@ -667,7 +696,7 @@ const jellyfin = {
                 await provider.setPlayed(id, false, record.profile);
                 restored++;
             } catch {
-                // Optional remote data does not prevent the current operation from completing.
+                remaining.played.push(id);
             }
         });
         await mapLimit(record.positions || [], 4, async (p) => {
@@ -684,10 +713,15 @@ const jellyfin = {
                 await provider.setPosition(p.itemId, p.before || 0, record.profile);
                 restored++;
             } catch {
-                // Optional remote data does not prevent the current operation from completing.
+                remaining.positions.push(p);
             }
         });
-        return { kept, restored };
+        return {
+            failed: remaining.played.length + remaining.positions.length,
+            kept,
+            remaining,
+            restored,
+        };
     },
 
     async write(provider, read, items, deps = {}) {
@@ -702,8 +736,19 @@ const jellyfin = {
         };
         const before = (itemId) => read.positions?.get(itemId) || 0;
         const failed = [];
-        const itemFor = async (id, type) =>
-            index ? index.get(id)?.itemId || null : await provider.findItem(id, type);
+        const itemFor = async (id, type) => {
+            if (!index) {
+                return provider.findItem(id, type);
+            }
+            const known = index.get(id)?.itemId;
+            if (known) {
+                return known;
+            }
+            // Remux: a title it hasn't saved yet (null on any other server).
+            return typeof provider.openUnseenTitle === "function"
+                ? provider.openUnseenTitle(id, type)
+                : null;
+        };
         // AIOStreams ignores a date on "mark played" but keeps one on a playback
         // stop - a dated stop at the very end is "finished then". AIOMetadata
         // keeps no date either way (and a stop at the end stays a resume point

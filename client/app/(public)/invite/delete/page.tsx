@@ -1,11 +1,12 @@
 "use client";
 
-import { ExclamationTriangleIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { motion } from "framer-motion";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { InviteLayout } from "@/components/invite/InviteLayout";
 import { StatusCard } from "@/components/invite/StatusCard";
 import { StremioOAuthCard } from "@/components/invite/StremioOAuthCard";
+import { PubButton, PubCard, PubHeading } from "@/components/v2/PublicV2";
 import { InviteApiError, inviteApi } from "@/lib/invite-api";
 
 type DeleteState = "confirm" | "oauth" | "success" | "error" | "not-found";
@@ -16,6 +17,7 @@ type DeleteState = "confirm" | "oauth" | "success" | "error" | "not-found";
  * Allows users to delete their own account by authenticating with Stremio.
  */
 export default function DeleteAccountPage() {
+    const router = useRouter();
     const [state, setState] = useState<DeleteState>("confirm");
     const [isDeleting, setIsDeleting] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -70,107 +72,35 @@ export default function DeleteAccountPage() {
                 return (
                     <motion.div
                         animate={{ opacity: 1, scale: 1 }}
-                        className="overflow-hidden rounded-2xl"
                         initial={{ opacity: 0, scale: 0.98 }}
-                        style={{
-                            backgroundColor: "var(--color-surface)",
-                            border: "1px solid var(--color-surface-border)",
-                        }}
                         transition={{ duration: 0.3 }}
                     >
-                        {/* Warning accent */}
-                        <div className="h-1" style={{ backgroundColor: "var(--color-error)" }} />
-
-                        <div className="p-8">
-                            {/* Icon */}
-                            <motion.div
-                                animate={{ opacity: 1, scale: 1 }}
-                                className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl"
-                                initial={{ opacity: 0, scale: 0.8 }}
-                                style={{ backgroundColor: "var(--color-error-muted)" }}
-                                transition={{ delay: 0.1, duration: 0.4 }}
+                        <PubCard>
+                            <PubHeading
+                                line="Your SlickSync account and what it knows about your watching are removed. This can’t be undone, and you’ll need to ask for access again if you want to rejoin."
+                                title="Leave this household"
+                            />
+                            <div className="grid gap-2">
+                                <PubButton danger onClick={handleStartDelete}>
+                                    Sign in to confirm
+                                </PubButton>
+                                <PubButton onClick={() => router.push("/user")}>
+                                    Keep my account
+                                </PubButton>
+                            </div>
+                            <p
+                                className="mt-4 text-center text-xs"
+                                style={{ color: "var(--color-text-subtle)" }}
                             >
-                                <TrashIcon
-                                    className="h-8 w-8"
-                                    style={{ color: "var(--color-error)" }}
-                                />
-                            </motion.div>
-
-                            {/* Title */}
-                            <motion.h1
-                                animate={{ opacity: 1, y: 0 }}
-                                className="mb-4 text-center font-semibold text-2xl"
-                                initial={{ opacity: 0, y: 10 }}
-                                style={{ color: "var(--color-text)" }}
-                                transition={{ delay: 0.15, duration: 0.3 }}
-                            >
-                                Delete Your Account
-                            </motion.h1>
-
-                            {/* Warning */}
-                            <motion.div
-                                animate={{ opacity: 1, y: 0 }}
-                                className="mb-6 flex items-start gap-3 rounded-xl p-4"
-                                initial={{ opacity: 0, y: 10 }}
-                                style={{ backgroundColor: "var(--color-warning-muted)" }}
-                                transition={{ delay: 0.2, duration: 0.3 }}
-                            >
-                                <ExclamationTriangleIcon
-                                    className="mt-0.5 h-5 w-5 flex-shrink-0"
-                                    style={{ color: "var(--color-warning)" }}
-                                />
-                                <div
-                                    className="text-sm"
-                                    style={{ color: "var(--color-text-muted)" }}
-                                >
-                                    <p
-                                        className="font-medium"
-                                        style={{ color: "var(--color-warning)" }}
-                                    >
-                                        This action cannot be undone
-                                    </p>
-                                    <p className="mt-1">
-                                        Your account and all associated data will be permanently
-                                        deleted. You&apos;ll need to request access again if you
-                                        want to rejoin.
-                                    </p>
-                                </div>
-                            </motion.div>
-
-                            {/* Actions */}
-                            <motion.div
-                                animate={{ opacity: 1, y: 0 }}
-                                className="space-y-3"
-                                initial={{ opacity: 0, y: 10 }}
-                                transition={{ delay: 0.25, duration: 0.3 }}
-                            >
-                                <button
-                                    className="flex w-full items-center justify-center gap-2 rounded-xl py-3.5 font-medium transition-all"
-                                    onClick={handleStartDelete}
-                                    style={{
-                                        backgroundColor: "var(--color-error)",
-                                        color: "white",
-                                    }}
-                                    type="button"
-                                >
-                                    <TrashIcon className="h-5 w-5" />
-                                    <span>Delete My Account</span>
-                                </button>
-
-                                <p
-                                    className="text-center text-xs"
-                                    style={{ color: "var(--color-text-subtle)" }}
-                                >
-                                    You&apos;ll need to authenticate with Stremio to confirm
-                                </p>
-                            </motion.div>
-                        </div>
+                                You&rsquo;ll sign in with Stremio to confirm.
+                            </p>
+                        </PubCard>
                     </motion.div>
                 );
 
             case "oauth":
                 return (
-                    <div className="space-y-4">
+                    <PubCard>
                         <StremioOAuthCard
                             description="Sign in with Stremio to confirm account deletion."
                             isCompleting={isDeleting}
@@ -178,24 +108,10 @@ export default function DeleteAccountPage() {
                             onError={handleOAuthError}
                             title="Confirm Deletion"
                         />
-
-                        <motion.button
-                            animate={{ opacity: 1, y: 0 }}
-                            className="w-full rounded-xl py-3 font-medium transition-all"
-                            initial={{ opacity: 0, y: 10 }}
-                            onClick={handleCancel}
-                            style={{
-                                backgroundColor: "var(--color-surface)",
-                                border: "1px solid var(--color-surface-border)",
-                                color: "var(--color-text-muted)",
-                            }}
-                            transition={{ delay: 0.1, duration: 0.3 }}
-                            whileHover={{ scale: 1.01 }}
-                            whileTap={{ scale: 0.99 }}
-                        >
-                            Cancel
-                        </motion.button>
-                    </div>
+                        <div className="mt-4">
+                            <PubButton onClick={handleCancel}>Cancel</PubButton>
+                        </div>
+                    </PubCard>
                 );
 
             case "success":
@@ -229,19 +145,7 @@ export default function DeleteAccountPage() {
             case "error":
                 return (
                     <StatusCard
-                        footer={
-                            <button
-                                className="w-full rounded-xl py-3 font-medium transition-all"
-                                onClick={handleCancel}
-                                style={{
-                                    backgroundColor: "var(--color-surface-hover)",
-                                    color: "var(--color-text)",
-                                }}
-                                type="button"
-                            >
-                                Try Again
-                            </button>
-                        }
+                        footer={<PubButton onClick={handleCancel}>Try Again</PubButton>}
                         title="Deletion Failed"
                         type="error"
                     >
@@ -257,5 +161,5 @@ export default function DeleteAccountPage() {
         }
     };
 
-    return <InviteLayout>{renderContent()}</InviteLayout>;
+    return <InviteLayout subtitle="Removing your account">{renderContent()}</InviteLayout>;
 }

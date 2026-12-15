@@ -23,12 +23,14 @@ import {
 } from "@heroicons/react/24/outline";
 import { AnimatePresence, motion } from "framer-motion";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import { SmartRuleForm } from "@/components/catalogs/SmartRuleForm";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
 import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection } from "@/components/layout/PageContainer";
 import { AvatarPickerModal } from "@/components/modals/AvatarPickerModal";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Badge,
     Button,
@@ -51,6 +53,7 @@ import {
 import { avatarColorFill } from "@/components/ui/Avatar";
 import { ShareCodeDialog } from "@/components/ui/ShareCodeDialog";
 import { toast } from "@/components/ui/Toast";
+import { CatalogV2Head, CatalogV2Toolbar } from "@/components/v2/CatalogV2";
 import {
     api,
     type CatalogSuggestion,
@@ -59,19 +62,28 @@ import {
     type RatingsBatchEntry,
     type SmartCatalogRule,
 } from "@/lib/api";
+import { usePageDesign } from "@/lib/arrange";
 import { copyToClipboard } from "@/lib/clipboard";
 import { readErrorMessage } from "@/lib/errors";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
 import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
 import { useRatingsBatch } from "@/lib/hooks/useRatingsBatch";
 import { useWatchedStatusBatch } from "@/lib/hooks/useWatchedStatusBatch";
 import { useWatchlistState } from "@/lib/hooks/useWatchlistState";
 import { useLayoutMode } from "@/lib/layout-mode";
+import { usePageHeader } from "@/lib/pageHeader";
 import { encodeCatalogShareCode } from "@/lib/shareCodes";
 
 // Matches AvatarPickerModal's own color-swatch formula exactly (also used by
 // the Catalogs index card), so a catalog's solid-color cover looks identical
 // on both surfaces.
+// A catalog as the page uses it: lists it reads are always there, even if a
+// reply leaves one out, so one odd reply can't take the whole page down.
+function withDefaults(l: CustomList): CustomList {
+    return { ...l, items: l.items || [], keptRatings: l.keptRatings || [] };
+}
+
 function coverColorStyle(colorIndex: number): React.CSSProperties {
     return { background: avatarColorFill(colorIndex) };
 }
@@ -116,9 +128,11 @@ function MoreMenuItem({
     title?: string;
 }) {
     const tintVar = `var(--color-${tint})`;
-    return (
+    const isTV = useIsTV();
+    const btn = (
         <button
             className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left text-sm transition-colors enabled:hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
+            data-mh-item=""
             disabled={disabled}
             onClick={onClick}
             style={{ "--tint": tintVar } as React.CSSProperties}
@@ -135,6 +149,7 @@ function MoreMenuItem({
             </span>
         </button>
     );
+    return isTV && !disabled ? <TVFocusable onEnterPress={onClick}>{btn}</TVFocusable> : btn;
 }
 
 // PosterCard only needs this narrowed shape (see its own comment) - a
@@ -202,12 +217,13 @@ const CatalogGridCard = memo(function CatalogGridCardLocal({
     onToggleSelect: (id: string) => void;
     disabled: boolean;
 }) {
+    const isTV = useIsTV();
     const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
         disabled,
         id: item.id,
     });
     const style: React.CSSProperties = {
-        transform: CSS.Transform.toString(transform),
+        transform: CSS.Translate.toString(transform),
         transition: isDragging ? "none" : transition,
         zIndex: isDragging ? 50 : undefined,
     };
@@ -223,6 +239,7 @@ const CatalogGridCard = memo(function CatalogGridCardLocal({
             {...(disabled ? {} : { ...attributes, ...listeners })}
         >
             <PosterCard
+                focusable={isTV}
                 inWatchlist={inWatchlist}
                 isMenuOpen={isMenuOpen}
                 item={pcItem}
@@ -279,6 +296,20 @@ type SortKey = (typeof SORT_OPTIONS)[number]["key"];
 export default function ListDetailPage() {
     const fieldId1 = useId();
     const { layoutMode } = useLayoutMode();
+    // Compact page header on a phone: the buttons drop their small icons so
+    // all of them and the ... fit on one line (see editActions).
+    const { mode: headerMode } = usePageHeader();
+    const phoneRow = layoutMode === "nebula" && headerMode === "compact";
+    const rowIcon = phoneRow ? "w-4 h-4 max-sm:hidden" : "w-4 h-4";
+    // v2 page design (Themes → Layout → Page design); Classic stays as it is.
+    const { design } = usePageDesign();
+    const isTV = useIsTV();
+    const v2 = design === "v2" && !isTV;
+    const Wrapper = isTV ? TVPageProvider : Fragment;
+    // TV: one D-pad stop around a button / select; OK calls the same handler the click does.
+    const tv = (node: React.ReactNode, onEnter: () => void) =>
+        isTV ? <TVFocusable onEnterPress={onEnter}>{node}</TVFocusable> : node;
+    const [searchQuery, setSearchQuery] = useState("");
     const params = useParams();
     const router = useRouter();
     const searchParams = useSearchParams();
@@ -304,7 +335,7 @@ export default function ListDetailPage() {
         if (!found) {
             return;
         }
-        setList(found);
+        setList(withDefaults(found));
         setIsLoading(false);
     });
     const [detail, setDetail] = useState<CustomListItem | null>(null);
@@ -340,6 +371,7 @@ export default function ListDetailPage() {
     const [showMoreMenu, setShowMoreMenu] = useState(false);
     const moreMenuRef = useRef<HTMLDivElement | null>(null);
     const moreMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+    const sortSelectRef = useRef<HTMLSelectElement | null>(null);
     const [showExportConfirm, setShowExportConfirm] = useState(false);
     // Share-as-code (ShareCodeDialog) - explicit confirm, then the code.
     const [showShareCode, setShowShareCode] = useState(false);
@@ -394,7 +426,7 @@ export default function ListDetailPage() {
     );
 
     const ratingsById = useRatingsBatch((list?.items || []).map((i) => i.id));
-    const sortedItems = list
+    const sortedAll = list
         ? sortBy === "default"
             ? list.items
             : [...list.items].sort((a, b) => {
@@ -413,12 +445,19 @@ export default function ListDetailPage() {
               })
         : [];
 
+    // v2's "Find a title": filters by name only; empty query (always, in
+    // Classic) leaves the list untouched.
+    const searchTerm = v2 ? searchQuery.trim().toLowerCase() : "";
+    const sortedItems = searchTerm
+        ? sortedAll.filter((i) => i.name.toLowerCase().includes(searchTerm))
+        : sortedAll;
+
     const load = useCallback(() => {
         setIsLoading(true);
         api.getLists()
             .then((all) => {
                 const found = all.find((l) => l.id === listId) || null;
-                setList(found);
+                setList(found ? withDefaults(found) : null);
                 setNotFound(!found);
             })
             .catch(() => setNotFound(true))
@@ -505,16 +544,16 @@ export default function ListDetailPage() {
         try {
             await api.setSmartRule(list.id, clear ? null : (smartDraft as SmartCatalogRule));
             if (clear) {
-                toast.success(
-                    "Rule cleared - this is an ordinary catalog again, and keeps the titles it has"
-                );
+                toast.success("Rule cleared", {
+                    line: "It’s an ordinary catalog again and keeps its titles.",
+                });
             } else {
                 // Evaluate straight away: a rule you cannot see the result of is
                 // just a promise. Failure here leaves the catalog untouched.
                 const r = await api.refreshSmartCatalog(list.id);
-                toast.success(
-                    `Rule saved - ${r.count} title${r.count === 1 ? "" : "s"} match right now`
-                );
+                toast.success("Rule saved", {
+                    line: `${r.count} title${r.count === 1 ? "" : "s"} match right now.`,
+                });
             }
             setSmartOpen(false);
             await load();
@@ -535,7 +574,7 @@ export default function ListDetailPage() {
         }
         try {
             const updated = await api.updateList(list.id, { name });
-            setList(updated);
+            setList(withDefaults(updated));
             setRenaming(false);
             toast.success("Renamed");
         } catch {
@@ -568,7 +607,7 @@ export default function ListDetailPage() {
             patch.coverColorIndex = data.colorIndex ?? null;
         }
         const updated = await api.updateList(list.id, patch);
-        setList(updated);
+        setList(withDefaults(updated));
     };
 
     const handleExportToMdblist = async () => {
@@ -613,11 +652,11 @@ export default function ListDetailPage() {
             const result = await api.exportListToSimkl(list.id, exportSimklUserId);
             setShowExportSimkl(false);
             setExportSimklResult(result);
-            toast.success(
-                `Added ${result.added} title${result.added === 1 ? "" : "s"} to ${result.username}'s SIMKL Plan to Watch`
-            );
-        } catch (e) {
-            toast.error(readErrorMessage(e, "Failed to export to SIMKL"));
+            toast.success(`Added ${result.added} title${result.added === 1 ? "" : "s"} to SIMKL`, {
+                line: `They’re in ${result.username}’s Plan to Watch.`,
+            });
+        } catch (e: any) {
+            toast.error(e?.message || "Failed to export to SIMKL");
         } finally {
             setExportingSimkl(false);
         }
@@ -652,7 +691,7 @@ export default function ListDetailPage() {
         setApplyingRefresh(true);
         try {
             const updated = await api.refreshList(list.id, true);
-            setList(updated);
+            setList(withDefaults(updated));
             setRefreshDiff(null);
             toast.success(`Refreshed "${list.name}" from source`);
         } catch (e) {
@@ -671,15 +710,17 @@ export default function ListDetailPage() {
         setSavingAutoRefresh(true);
         try {
             const updated = await api.updateList(list.id, { autoRefresh: next });
-            setList(updated);
+            setList(withDefaults(updated));
             const freq = updated.autoRefreshFrequency === "weekly" ? "weekly" : "daily";
-            toast.success(
-                next
-                    ? `This catalog will now refresh from its source ${freq}`
-                    : "Auto-refresh turned off"
-            );
-        } catch (e) {
-            toast.error(readErrorMessage(e, "Failed to update auto-refresh"));
+            if (next) {
+                toast.success("Auto-refresh on", {
+                    line: `This catalog refreshes from its source ${freq}.`,
+                });
+            } else {
+                toast.success("Auto-refresh turned off");
+            }
+        } catch (e: any) {
+            toast.error(e?.message || "Failed to update auto-refresh");
         } finally {
             setSavingAutoRefresh(false);
         }
@@ -692,7 +733,7 @@ export default function ListDetailPage() {
         setSavingAutoRefresh(true);
         try {
             const updated = await api.updateList(list.id, { autoRefreshFrequency: frequency });
-            setList(updated);
+            setList(withDefaults(updated));
             toast.success(`Auto-refresh set to ${frequency}`);
         } catch (e) {
             toast.error(readErrorMessage(e, "Failed to update auto-refresh schedule"));
@@ -710,7 +751,7 @@ export default function ListDetailPage() {
         setSavingShared(true);
         try {
             const updated = await api.updateList(list.id, { shared: next });
-            setList(updated);
+            setList(withDefaults(updated));
             toast.success(
                 next
                     ? "This catalog is now visible (read-only) to other accounts on this instance"
@@ -777,7 +818,7 @@ export default function ListDetailPage() {
         try {
             const created = await api.publishCatalog(list.id);
             setShareLink(toShareUrl(created.path));
-            toast.success("New link issued - the previous one stopped working");
+            toast.success("New link issued", { line: "The previous one stopped working." });
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Failed to issue a new link");
         } finally {
@@ -796,9 +837,9 @@ export default function ListDetailPage() {
             setShareLink(null);
             setConfirmRevoke(false);
             setShowShareLink(false);
-            toast.success(
-                "Unpublished - no new pulls. Anyone already subscribed keeps what they have."
-            );
+            toast.success("Unpublished", {
+                line: "No new pulls. Anyone already subscribed keeps what they have.",
+            });
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Failed to unpublish");
         } finally {
@@ -816,7 +857,7 @@ export default function ListDetailPage() {
         } catch {
             // Clipboard is blocked on insecure origins and in some embedded
             // browsers - the field is selectable, so say so rather than failing mute.
-            toast.error("Could not copy automatically - select the link and copy it");
+            toast.error("Couldn’t copy the link", { line: "Select it and copy it by hand." });
         }
     };
 
@@ -916,18 +957,28 @@ export default function ListDetailPage() {
                 list.id,
                 draftRatings
             );
-            setList(updated);
+            setList(withDefaults(updated));
             setShowPolicyModal(false);
             setPreviewResult(null);
-            toast.success(
-                draftRatings.length === 0
-                    ? "Content rating policy cleared"
-                    : removedCount > 0
-                      ? `Removed ${removedCount} title${removedCount === 1 ? "" : "s"} - use "Restore last removal" to undo`
-                      : "Policy saved - nothing to remove"
-            );
-        } catch (e) {
-            toast.error(readErrorMessage(e, "Failed to apply content rating"));
+            if (draftRatings.length === 0) {
+                toast.success("Content rating policy cleared");
+            } else if (removedCount > 0) {
+                toast.success(`Removed ${removedCount} title${removedCount === 1 ? "" : "s"}`, {
+                    actions: [
+                        {
+                            label: "Undo",
+                            onClick: () => {
+                                void handleRestoreRemoval();
+                            },
+                        },
+                    ],
+                    line: "They didn’t fit the content rating policy.",
+                });
+            } else {
+                toast.success("Policy saved", { line: "Nothing needed removing." });
+            }
+        } catch (e: any) {
+            toast.error(e?.message || "Failed to apply content rating");
         } finally {
             setApplying(false);
         }
@@ -941,7 +992,7 @@ export default function ListDetailPage() {
         setRestoring(true);
         try {
             const updated = await api.restoreContentRatingRemoval(list.id);
-            setList(updated);
+            setList(withDefaults(updated));
             toast.success("Restored the last content-rating removal");
         } catch (e) {
             toast.error(readErrorMessage(e, "Failed to restore"));
@@ -961,7 +1012,7 @@ export default function ListDetailPage() {
                 return;
             }
             const updated = { ...current, items: current.items.filter((i) => i.id !== item.id) };
-            setList(updated);
+            setList(withDefaults(updated));
             try {
                 await api.removeFromList(current.id, item.id);
             } catch {
@@ -1021,7 +1072,11 @@ export default function ListDetailPage() {
     // "List order". Also off during select mode so a drag gesture can't
     // fight with tap-to-select.
     const canReorder =
-        sortBy === "default" && !selectMode && sortedItems.length > 1 && !!list?.isOwner;
+        sortBy === "default" &&
+        !selectMode &&
+        !searchTerm &&
+        sortedItems.length > 1 &&
+        !!list?.isOwner;
 
     const handleDragEnd = useCallback(
         async (event: DragEndEvent) => {
@@ -1106,13 +1161,13 @@ export default function ListDetailPage() {
         ? ""
         : notFound
           ? ""
-          : `${list?.items.length || 0} title${list?.items.length === 1 ? "" : "s"}`;
+          : `${list?.items?.length || 0} title${list?.items?.length === 1 ? "" : "s"}`;
 
     // Explicit navigation to /catalogs (not router.back()) - back should always
     // land on the Catalogs index in one hop, regardless of how this page was
     // reached, per feedback that clicking "Catalogs" in the nav to get back felt
     // like backtracking.
-    const backButton = (
+    const backButton = tv(
         <Button
             leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
             onClick={() => router.push("/catalogs")}
@@ -1120,7 +1175,8 @@ export default function ListDetailPage() {
             variant="ghost"
         >
             Back
-        </Button>
+        </Button>,
+        () => router.push("/catalogs")
     );
 
     // Nebula: Back sits alone in the heading's left column (see `leading`
@@ -1136,66 +1192,109 @@ export default function ListDetailPage() {
     // account, so gating this one variable (used by both the non-nebula
     // Header and NebulaPageHeading below) hides every header-level mutating
     // action at once instead of needing a per-button check.
+    // data-ph-keep: the buttons keep their words in the Compact header.
+    // phoneRow (Compact header on a phone): one line from the left edge to the
+    // ... above the bell, every gap 4px - the buttons widen to fill it, and wrap
+    // among themselves before ... would ever leave the line. Refresh moves into
+    // the ... menu there. Elsewhere PillWrap is a Fragment: nothing changes.
+    const PillWrap: React.ElementType = phoneRow ? "div" : Fragment;
+    const pillWrapProps = phoneRow
+        ? {
+              className:
+                  "contents max-sm:flex max-sm:flex-wrap max-sm:items-center max-sm:gap-x-1 max-sm:gap-y-1.5 max-sm:flex-1 max-sm:min-w-0",
+          }
+        : {};
+    const pill = phoneRow ? "max-sm:flex-auto max-sm:whitespace-nowrap max-sm:px-1.5" : undefined;
     const editActions =
         list && !isLoading && !notFound && list.isOwner ? (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button
-                    leftIcon={<ShieldExclamationIcon className="h-4 w-4" />}
-                    onClick={openPolicyModal}
-                    size="sm"
-                    title={
-                        list.keptRatings.length > 0
-                            ? `Keeping only: ${list.keptRatings.join(", ")}`
-                            : "Set a content rating policy for this catalog (e.g. a Kids catalog)"
-                    }
-                    variant={list.keptRatings.length > 0 ? "primary" : "secondary"}
-                >
-                    {list.keptRatings.length > 0
-                        ? `Content Rating (${list.keptRatings.length})`
-                        : "Content Rating"}
-                </Button>
-                <Button
-                    leftIcon={<SparklesIcon className="h-4 w-4" />}
-                    onClick={handleOpenSuggest}
-                    size="sm"
-                    variant="secondary"
-                >
-                    Suggest titles
-                </Button>
-                {/* Smart rule: criteria the catalog keeps re-evaluating, as opposed to
+            <div
+                className={
+                    phoneRow
+                        ? "flex flex-wrap items-center justify-end gap-2 max-sm:w-full max-sm:flex-nowrap max-sm:items-start max-sm:gap-1"
+                        : "flex flex-wrap items-center justify-end gap-2"
+                }
+                data-ph-keep
+            >
+                <PillWrap {...pillWrapProps}>
+                    {tv(
+                        <Button
+                            className={pill}
+                            leftIcon={<ShieldExclamationIcon className={rowIcon} />}
+                            onClick={openPolicyModal}
+                            size="sm"
+                            title={
+                                (list.keptRatings?.length ?? 0) > 0
+                                    ? `Keeping only: ${(list.keptRatings || []).join(",")}`
+                                    : "Set a content rating policy for this catalog (e.g. a Kids catalog)"
+                            }
+                            variant={(list.keptRatings?.length ?? 0) > 0 ? "primary" : "secondary"}
+                        >
+                            {(list.keptRatings?.length ?? 0) > 0
+                                ? `Content Rating (${list.keptRatings?.length ?? 0})`
+                                : "Content Rating"}
+                        </Button>,
+                        openPolicyModal
+                    )}
+                    {tv(
+                        <Button
+                            className={pill}
+                            leftIcon={<SparklesIcon className={rowIcon} />}
+                            onClick={handleOpenSuggest}
+                            size="sm"
+                            variant="secondary"
+                        >
+                            Suggest titles
+                        </Button>,
+                        handleOpenSuggest
+                    )}
+                    {/* Smart rule: criteria the catalog keeps re-evaluating, as opposed to
           Suggest titles (a one-off) or Refresh (re-pulls an imported URL). */}
-                <Button
-                    leftIcon={<FunnelIcon className="h-4 w-4" />}
-                    onClick={() => setSmartOpen(true)}
-                    size="sm"
-                    title="Give this catalog criteria it keeps re-evaluating, instead of a fixed list"
-                    variant={list.smartRuleJson ? "primary" : "secondary"}
+                    {tv(
+                        <Button
+                            className={pill}
+                            leftIcon={<FunnelIcon className={rowIcon} />}
+                            onClick={() => setSmartOpen(true)}
+                            size="sm"
+                            title="Give this catalog criteria it keeps re-evaluating, instead of a fixed list"
+                            variant={list.smartRuleJson ? "primary" : "secondary"}
+                        >
+                            {list.smartRuleJson ? "Smart rule on" : "Smart rule"}
+                        </Button>,
+                        () => setSmartOpen(true)
+                    )}
+                    {list.importSourceUrl &&
+                        tv(
+                            <Button
+                                className={phoneRow ? "max-sm:hidden" : undefined}
+                                isLoading={loadingRefreshDiff}
+                                leftIcon={<ArrowPathIcon className={rowIcon} />}
+                                onClick={handleOpenRefresh}
+                                size="sm"
+                                variant="secondary"
+                            >
+                                Refresh
+                            </Button>,
+                            handleOpenRefresh
+                        )}
+                </PillWrap>
+                <div
+                    className={phoneRow ? "relative max-sm:shrink-0" : "relative"}
+                    ref={moreMenuRef}
                 >
-                    {list.smartRuleJson ? "Smart rule on" : "Smart rule"}
-                </Button>
-                {list.importSourceUrl && (
-                    <Button
-                        isLoading={loadingRefreshDiff}
-                        leftIcon={<ArrowPathIcon className="h-4 w-4" />}
-                        onClick={handleOpenRefresh}
-                        size="sm"
-                        variant="secondary"
-                    >
-                        Refresh
-                    </Button>
-                )}
-                <div className="relative" ref={moreMenuRef}>
-                    <Button
-                        aria-expanded={showMoreMenu}
-                        aria-label="More actions"
-                        className="!px-2.5"
-                        onClick={() => setShowMoreMenu((v) => !v)}
-                        ref={moreMenuButtonRef}
-                        size="sm"
-                        variant="secondary"
-                    >
-                        <EllipsisVerticalIcon className="h-4 w-4" />
-                    </Button>
+                    {tv(
+                        <Button
+                            aria-expanded={showMoreMenu}
+                            aria-label="More actions"
+                            className={phoneRow ? "!px-2.5 max-sm:!px-2" : "!px-2.5"}
+                            onClick={() => setShowMoreMenu((v) => !v)}
+                            ref={moreMenuButtonRef}
+                            size="sm"
+                            variant="secondary"
+                        >
+                            <EllipsisVerticalIcon className="h-4 w-4" />
+                        </Button>,
+                        () => setShowMoreMenu((v) => !v)
+                    )}
                     <AnimatePresence>
                         {showMoreMenu && (
                             <>
@@ -1209,6 +1308,7 @@ export default function ListDetailPage() {
                                 <motion.div
                                     animate={{ opacity: 1, scale: 1, y: 0 }}
                                     className="absolute top-full right-0 z-50 mt-2.5 w-72 overflow-hidden rounded-2xl"
+                                    data-mh-root=""
                                     exit={{ opacity: 0, scale: 0.95, y: -8 }}
                                     initial={{ opacity: 0, scale: 0.95, y: -8 }}
                                     style={{
@@ -1227,6 +1327,22 @@ export default function ListDetailPage() {
                                     />
                                     <div className="relative py-2">
                                         <MoreMenuSection label="Organize">
+                                            {/* Phones: Refresh sits here, so the button line never breaks. */}
+                                            {phoneRow && list.importSourceUrl && (
+                                                <div className="sm:hidden">
+                                                    <MoreMenuItem
+                                                        disabled={loadingRefreshDiff}
+                                                        icon={<ArrowPathIcon className="h-4 w-4" />}
+                                                        onClick={() => {
+                                                            setShowMoreMenu(false);
+                                                            handleOpenRefresh();
+                                                        }}
+                                                        tint="secondary"
+                                                    >
+                                                        Refresh
+                                                    </MoreMenuItem>
+                                                </div>
+                                            )}
                                             <MoreMenuItem
                                                 icon={<PhotoIcon className="h-4 w-4" />}
                                                 onClick={() => {
@@ -1391,12 +1507,16 @@ export default function ListDetailPage() {
         backButton
     );
 
+    // v2 identity block (cover, name, pills, facts, buttons) once the catalog
+    // has loaded; loading / not-found keep the plain heading.
+    const v2Head = v2 && !!list && !isLoading && !notFound;
+
     return (
-        <>
+        <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
-                    actions={detailActions}
-                    subtitle={subtitle}
+                    actions={v2Head ? backButton : detailActions}
+                    subtitle={v2Head ? "" : subtitle}
                     title={
                         <Breadcrumbs
                             className="font-semibold text-xl"
@@ -1415,12 +1535,41 @@ export default function ListDetailPage() {
                             : undefined
                     }
                 >
-                    {layoutMode === "nebula" && (
-                        <NebulaPageHeading
-                            actions={editActions}
-                            leading={backButton}
-                            subtitle={subtitle || "Catalogs"}
-                            title={title}
+                    {layoutMode === "nebula" &&
+                        (v2Head ? (
+                            <NebulaPageHeading leading={backButton} title="Catalogs" />
+                        ) : (
+                            <NebulaPageHeading
+                                actions={editActions}
+                                leading={backButton}
+                                phoneRow
+                                subtitle={subtitle || "Catalogs"}
+                                title={title}
+                            />
+                        ))}
+
+                    {v2Head && list && (
+                        <CatalogV2Head
+                            coverStyle={coverColorStyle}
+                            handlers={{
+                                onContentRating: openPolicyModal,
+                                onCoverArt: () => setShowCoverPicker(true),
+                                onDelete: () => setDeleting(true),
+                                onExportMdblist: () => setShowExportConfirm(true),
+                                onExportSimkl: handleOpenExportSimkl,
+                                onPublish: openShareLink,
+                                onRefresh: handleOpenRefresh,
+                                onRename: () => {
+                                    setRenameValue(list.name);
+                                    setRenaming(true);
+                                },
+                                onRestoreRemoval: handleRestoreRemoval,
+                                onShareCode: () => setShowShareCode(true),
+                                onSmartRule: () => setSmartOpen(true),
+                                onSuggest: handleOpenSuggest,
+                                onToggleShared: handleToggleShared,
+                            }}
+                            list={list}
                         />
                     )}
 
@@ -1441,7 +1590,7 @@ export default function ListDetailPage() {
             as Modal), while a second copy sits on top at its natural size
             (max-h/max-w-full only, no forced stretch) - crisp because it's
             never upscaled past its own resolution, however small. */}
-                    {list && (list.coverImageUrl || list.coverColorIndex !== null) && (
+                    {!v2Head && list && (list.coverImageUrl || list.coverColorIndex !== null) && (
                         <div className="relative mb-6 h-40 overflow-hidden rounded-xl bg-black md:h-56">
                             {list.coverImageUrl ? (
                                 <>
@@ -1475,7 +1624,7 @@ export default function ListDetailPage() {
                         </div>
                     )}
 
-                    {list && !list.isOwner && (
+                    {!v2Head && list && !list.isOwner && (
                         <div className="mb-4 flex items-center gap-2 rounded-lg border border-default bg-subtle p-3">
                             <ShareIcon className="h-4 w-4 shrink-0 text-muted" />
                             <p className="text-muted text-xs">
@@ -1492,20 +1641,23 @@ export default function ListDetailPage() {
                                 <p className="text-muted text-sm">
                                     This catalog doesn&apos;t exist (it may have been deleted).
                                 </p>
-                                <Button
-                                    className="mt-4"
-                                    onClick={() => router.push("/catalogs")}
-                                    size="sm"
-                                    variant="secondary"
-                                >
-                                    Back to Catalogs
-                                </Button>
+                                {tv(
+                                    <Button
+                                        className="mt-4"
+                                        onClick={() => router.push("/catalogs")}
+                                        size="sm"
+                                        variant="secondary"
+                                    >
+                                        Back to Catalogs
+                                    </Button>,
+                                    () => router.push("/catalogs")
+                                )}
                             </Card>
                         ) : isLoading ? (
                             <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6">
                                 {[...new Array(6)].map((_, i) => (
                                     <div
-                                        className="aspect-[2/3] animate-pulse rounded-md bg-surface-hover"
+                                        className="skeleton-fill aspect-[2/3] rounded-md"
                                         key={i}
                                     />
                                 ))}
@@ -1520,25 +1672,72 @@ export default function ListDetailPage() {
                             </Card>
                         ) : list ? (
                             <>
-                                {list.items.length > 1 && (
+                                {v2Head && (
+                                    <CatalogV2Toolbar
+                                        isOwner={list.isOwner}
+                                        onDeselectAll={() => setSelectedIds(new Set())}
+                                        onEnterSelect={() => setSelectMode(true)}
+                                        onExitSelect={exitSelectMode}
+                                        onQuery={setSearchQuery}
+                                        onSelectAll={() =>
+                                            setSelectedIds(new Set(sortedItems.map((i) => i.id)))
+                                        }
+                                        query={searchQuery}
+                                        selectedCount={selectedIds.size}
+                                        selectMode={selectMode}
+                                        sortControl={
+                                            <div className="flex items-center gap-1.5">
+                                                <span className="text-muted text-xs">Sort:</span>
+                                                <select
+                                                    aria-label="Sort list"
+                                                    className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1.5 font-medium text-[13px] text-default"
+                                                    onChange={(e) =>
+                                                        setSortBy(e.target.value as SortKey)
+                                                    }
+                                                    value={sortBy}
+                                                >
+                                                    {SORT_OPTIONS.map((opt) => (
+                                                        <option key={opt.key} value={opt.key}>
+                                                            {opt.label}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                        }
+                                        totalCount={sortedItems.length}
+                                    />
+                                )}
+                                {!v2Head && list.items.length > 1 && (
                                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                                         <div className="flex items-center gap-2">
                                             {selectMode && list.isOwner ? (
                                                 <>
-                                                    <SelectAllCheckbox
-                                                        onDeselectAll={() =>
-                                                            setSelectedIds(new Set())
-                                                        }
-                                                        onSelectAll={() =>
-                                                            setSelectedIds(
-                                                                new Set(
-                                                                    sortedItems.map((i) => i.id)
+                                                    {tv(
+                                                        <SelectAllCheckbox
+                                                            onDeselectAll={() =>
+                                                                setSelectedIds(new Set())
+                                                            }
+                                                            onSelectAll={() =>
+                                                                setSelectedIds(
+                                                                    new Set(
+                                                                        sortedItems.map((i) => i.id)
+                                                                    )
                                                                 )
+                                                            }
+                                                            selectedCount={selectedIds.size}
+                                                            totalCount={sortedItems.length}
+                                                        />,
+                                                        () =>
+                                                            setSelectedIds(
+                                                                selectedIds.size === 0
+                                                                    ? new Set(
+                                                                          sortedItems.map(
+                                                                              (i) => i.id
+                                                                          )
+                                                                      )
+                                                                    : new Set()
                                                             )
-                                                        }
-                                                        selectedCount={selectedIds.size}
-                                                        totalCount={sortedItems.length}
-                                                    />
+                                                    )}
                                                     <span className="text-muted text-xs">
                                                         {selectedIds.size} of {sortedItems.length}{" "}
                                                         selected
@@ -1550,28 +1749,34 @@ export default function ListDetailPage() {
                             meaning between the two states (Select button ->
                             checkbox+count+Cancel); Sort stays put on the
                             right in both. */}
+                                                    {tv(
+                                                        <Button
+                                                            leftIcon={
+                                                                <XCircleIcon className="h-4 w-4" />
+                                                            }
+                                                            onClick={exitSelectMode}
+                                                            size="sm"
+                                                            variant="ghost"
+                                                        >
+                                                            Cancel
+                                                        </Button>,
+                                                        exitSelectMode
+                                                    )}
+                                                </>
+                                            ) : list.isOwner ? (
+                                                tv(
                                                     <Button
                                                         leftIcon={
-                                                            <XCircleIcon className="h-4 w-4" />
+                                                            <CheckCircleIcon className="h-4 w-4" />
                                                         }
-                                                        onClick={exitSelectMode}
+                                                        onClick={() => setSelectMode(true)}
                                                         size="sm"
                                                         variant="ghost"
                                                     >
-                                                        Cancel
-                                                    </Button>
-                                                </>
-                                            ) : list.isOwner ? (
-                                                <Button
-                                                    leftIcon={
-                                                        <CheckCircleIcon className="h-4 w-4" />
-                                                    }
-                                                    onClick={() => setSelectMode(true)}
-                                                    size="sm"
-                                                    variant="ghost"
-                                                >
-                                                    Select
-                                                </Button>
+                                                        Select
+                                                    </Button>,
+                                                    () => setSelectMode(true)
+                                                )
                                             ) : (
                                                 <Badge size="sm" variant="muted">
                                                     Shared with you - read only
@@ -1580,22 +1785,43 @@ export default function ListDetailPage() {
                                         </div>
                                         <div className="flex items-center gap-1.5">
                                             <span className="text-muted text-xs">Sort:</span>
-                                            <select
-                                                aria-label="Sort list"
-                                                className="cursor-pointer rounded-md border border-default bg-surface-hover px-2.5 py-1 font-medium text-muted text-xs hover:text-default"
-                                                onChange={(e) =>
-                                                    setSortBy(e.target.value as SortKey)
-                                                }
-                                                value={sortBy}
-                                            >
-                                                {SORT_OPTIONS.map((opt) => (
-                                                    <option key={opt.key} value={opt.key}>
-                                                        {opt.label}
-                                                    </option>
-                                                ))}
-                                            </select>
+                                            {(() => {
+                                                const sortSelect = (
+                                                    <select
+                                                        aria-label="Sort list"
+                                                        className="cursor-pointer rounded-md border border-default bg-surface-hover px-2.5 py-1 font-medium text-muted text-xs hover:text-default"
+                                                        onChange={(e) =>
+                                                            setSortBy(e.target.value as SortKey)
+                                                        }
+                                                        ref={sortSelectRef}
+                                                        value={sortBy}
+                                                    >
+                                                        {SORT_OPTIONS.map((opt) => (
+                                                            <option key={opt.key} value={opt.key}>
+                                                                {opt.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                );
+                                                return isTV ? (
+                                                    <TVFocusable
+                                                        onEnterPress={() =>
+                                                            sortSelectRef.current?.focus()
+                                                        }
+                                                    >
+                                                        {sortSelect}
+                                                    </TVFocusable>
+                                                ) : (
+                                                    sortSelect
+                                                );
+                                            })()}
                                         </div>
                                     </div>
+                                )}
+                                {v2Head && searchTerm && sortedItems.length === 0 && (
+                                    <p className="py-6 text-muted text-sm">
+                                        No title here matches &quot;{searchQuery.trim()}&quot;.
+                                    </p>
                                 )}
                                 {!selectMode && sortBy !== "default" && (
                                     <p className="mb-3 text-subtle text-xs">
@@ -1619,7 +1845,13 @@ export default function ListDetailPage() {
                                         items={sortedItems.map((i) => i.id)}
                                         strategy={rectSortingStrategy}
                                     >
-                                        <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6">
+                                        <div
+                                            className={
+                                                v2Head
+                                                    ? "grid grid-cols-3 gap-3 min-[1700px]:grid-cols-8 min-[2300px]:grid-cols-10 min-[3000px]:grid-cols-12 min-[640px]:grid-cols-4 min-[768px]:grid-cols-6"
+                                                    : "grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6"
+                                            }
+                                        >
                                             {sortedItems.map((item) => (
                                                 <CatalogGridCard
                                                     disabled={!canReorder}
@@ -1672,21 +1904,27 @@ export default function ListDetailPage() {
                                 </div>
                                 <span className="text-muted text-sm">selected</span>
                             </div>
-                            <Button
-                                leftIcon={<TrashIcon className="h-4 w-4" />}
-                                onClick={() => setShowBulkDeleteConfirm(true)}
-                                size="sm"
-                                variant="danger"
-                            >
-                                Remove
-                            </Button>
-                            <button
-                                className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-hover"
-                                onClick={exitSelectMode}
-                                type="button"
-                            >
-                                <XMarkIcon className="h-5 w-5" />
-                            </button>
+                            {tv(
+                                <Button
+                                    leftIcon={<TrashIcon className="h-4 w-4" />}
+                                    onClick={() => setShowBulkDeleteConfirm(true)}
+                                    size="sm"
+                                    variant="danger"
+                                >
+                                    Remove
+                                </Button>,
+                                () => setShowBulkDeleteConfirm(true)
+                            )}
+                            {tv(
+                                <button
+                                    aria-label="Exit selection"
+                                    className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-hover"
+                                    onClick={exitSelectMode}
+                                >
+                                    <XMarkIcon className="h-5 w-5" />
+                                </button>,
+                                exitSelectMode
+                            )}
                         </div>
                     </motion.div>
                 )}
@@ -1705,7 +1943,7 @@ export default function ListDetailPage() {
 
             <ConfirmModal
                 confirmText={exporting ? "Exporting..." : "Export"}
-                description={`This creates a new, separate MDBList list from "${list?.name}"'s ${list?.items.length || 0} title${list?.items.length === 1 ? "" : "s"}. SlickSync can create the list, but adding it as a catalog inside an addon (e.g. AIOMetadata) is a manual step in that addon's own settings afterward. It's a one-time copy either way — later changes to this Catalog won't reach the exported list, and vice versa.`}
+                description={`This creates a new, separate MDBList list from "${list?.name}"'s ${list?.items?.length || 0} title${list?.items?.length === 1 ? "" : "s"}. SlickSync can create the list, but adding it as a catalog inside an addon (e.g. AIOMetadata) is a manual step in that addon's own settings afterward. It's a one-time copy either way — later changes to this Catalog won't reach the exported list, and vice versa.`}
                 isLoading={exporting}
                 isOpen={showExportConfirm}
                 onClose={() => setShowExportConfirm(false)}
@@ -1938,8 +2176,8 @@ export default function ListDetailPage() {
                                     ))}
                                 </select>
                                 <p className="mt-1.5 text-subtle text-xs">
-                                    Adds this catalog&apos;s {list?.items.length || 0} title
-                                    {list?.items.length === 1 ? "" : "s"} to that user&apos;s SIMKL
+                                    Adds this catalog&apos;s {list?.items?.length || 0} title
+                                    {list?.items?.length === 1 ? "" : "s"} to that user&apos;s SIMKL
                                     Plan to Watch. SIMKL doesn&apos;t expose named lists via API
                                     yet, so this is the closest equivalent — it&apos;s additive,
                                     nothing already on their SIMKL account is removed.
@@ -2392,11 +2630,8 @@ export default function ListDetailPage() {
                 <div className="space-y-4">
                     {loadingSuggestions ? (
                         <div className="grid grid-cols-3 gap-4 sm:grid-cols-4">
-                            {[...new Array(8)].map((_, i) => (
-                                <div
-                                    className="aspect-[2/3] animate-pulse rounded-md bg-surface-hover"
-                                    key={i}
-                                />
+                            {[...Array(8)].map((_, i) => (
+                                <div className="skeleton-fill aspect-[2/3] rounded-md" key={i} />
                             ))}
                         </div>
                     ) : suggestions.length === 0 ? (
@@ -2453,7 +2688,7 @@ export default function ListDetailPage() {
                                                     className={`absolute inset-0 transition-colors ${checked ? "bg-primary/20" : "bg-black/0 group-hover:bg-black/10"}`}
                                                 />
                                                 <div
-                                                    className={`absolute top-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-sm border ${checked ? "border-primary bg-primary" : "border-white/60 bg-black/50"}`}
+                                                    className={`absolute top-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-sm border ${checked ? "border-primary-solid bg-primary-solid" : "border-white/60 bg-black/50"}`}
                                                 >
                                                     {checked && (
                                                         <span className="text-white text-xs leading-none">
@@ -2546,6 +2781,6 @@ export default function ListDetailPage() {
                     title=""
                 />
             )}
-        </>
+        </Wrapper>
     );
 }

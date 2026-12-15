@@ -17,6 +17,7 @@ import {
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { Avatar, Button } from "@/components/ui";
+import { HomeStatusBanners, signInAgainUrl } from "@/components/user/home/HomeStatusBanners";
 import { PersonalCalendar } from "@/components/user/PersonalCalendar";
 import { PersonalContinueWatching } from "@/components/user/PersonalContinueWatching";
 import { PersonalNowPlaying } from "@/components/user/PersonalNowPlaying";
@@ -25,6 +26,7 @@ import { RecentWatchHistory } from "@/components/user/RecentWatchHistory";
 import { readErrorMessage } from "@/lib/errors";
 import { useUserAuth, useUserAuthHeaders } from "@/lib/hooks/useUserAuth";
 import { providerTypeLabel } from "@/lib/providers";
+import type { HomeStatusResponse } from "@/lib/user-api";
 import {
     type AtRiskStatus,
     getOwnScreenTime,
@@ -116,9 +118,43 @@ function StatCard({
 
 export default function UserHomePage() {
     const { preferences } = usePersonalPreferences();
-    const { userId, userInfo, provider } = useUserAuth();
+    const { userId, userInfo, provider, logout } = useUserAuth();
     const providerLabel = providerTypeLabel(provider);
     const { authKey, isReady } = useUserAuthHeaders();
+    const [home, setHome] = useState<HomeStatusResponse | null>(null);
+    useEffect(() => {
+        setHome(null);
+        if (!(isReady && userId && authKey)) {
+            return;
+        }
+        let active = true;
+        userSync
+            .getHomeStatus(userId, authKey)
+            .then((result) => {
+                if (active) {
+                    setHome(result);
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            active = false;
+        };
+    }, [isReady, userId, authKey]);
+    const handleSignInAgain = (app: string) => {
+        logout();
+        window.location.assign(signInAgainUrl(app));
+    };
+
+    const handleDismissNote = (id: string) => {
+        if (!userId) {
+            return;
+        }
+        setHome((prev) =>
+            prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== id) } : prev
+        );
+        userSync.dismissMessage(userId, id, authKey || undefined).catch(() => undefined);
+    };
+
     // Paused by a daily limit or bedtime: said at the top, so an empty stream
     // list in their app has its reason here. Looked at again every minute.
     const [paused, setPaused] = useState<{
@@ -372,6 +408,11 @@ export default function UserHomePage() {
                 </motion.div>
             )}
 
+            <HomeStatusBanners
+                home={home}
+                onDismiss={handleDismissNote}
+                onSignInAgain={handleSignInAgain}
+            />
             {paused && (
                 <div
                     className="mb-6 flex items-center gap-3 rounded-xl border border-warning/40 px-4 py-3"

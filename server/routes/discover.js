@@ -215,7 +215,26 @@ module.exports = ({ prisma, getAccountId, decrypt } = {}) => {
                 type === "both"
                     ? interleave(...(await Promise.all([searchOne("movie"), searchOne("series")])))
                     : await searchOne(type);
-            const shown = items.filter((i) => matchesGenre(i, genre) && matchesFacets(i, facets));
+            // Cinemeta's search answers carry no genres for most titles, so with a
+            // genre picked those are looked up first (fetchMetadata is cached).
+            let checked = items;
+            if (genre) {
+                const { fetchMetadata } = require("../utils/notify");
+                checked = await Promise.all(
+                    items.map(async (i) => {
+                        if (Array.isArray(i.genres) && i.genres.length) {
+                            return i;
+                        }
+                        try {
+                            const meta = await fetchMetadata(i.id, i.type, null);
+                            return { ...i, genres: Array.isArray(meta?.genres) ? meta.genres : [] };
+                        } catch {
+                            return i;
+                        }
+                    })
+                );
+            }
+            const shown = checked.filter((i) => matchesGenre(i, genre) && matchesFacets(i, facets));
             send(shown);
             warmShown(shown);
         } catch (error) {
@@ -1362,7 +1381,7 @@ module.exports = ({ prisma, getAccountId, decrypt } = {}) => {
             return hit.data;
         }
         const rsp = await fetchOut(
-            `https://api.themoviedb.org/3/person/${id}?api_key=${encodeURIComponent(key)}&append_to_response=combined_credits`
+            `https://api.themoviedb.org/3/person/${id}?api_key=${encodeURIComponent(key)}&append_to_response=combined_credits,external_ids`
         );
         if (!rsp.ok) {
             return null;
@@ -1431,7 +1450,21 @@ module.exports = ({ prisma, getAccountId, decrypt } = {}) => {
         name: person.name || null,
         profile: person.profile_path ? `${TMDB_IMG}${person.profile_path}` : null,
         ...require("../utils/personFacts").personFacts(person),
+        imdbId: /^nm\d+$/.test(person.external_ids?.imdb_id || "")
+            ? person.external_ids.imdb_id
+            : null,
     });
+
+    // The card with Wikipedia's answers filling what TMDb left out (a birthday,
+    // a biography, a city). Time-boxed and cached in utils/wikipediaFacts.js;
+    // on any trouble it is the card TMDb gave.
+    async function personCardWithWikipedia(person) {
+        const card = personCard(person);
+        const { facts, factsFrom, factsFilled } = await require("../utils/wikipediaFacts")
+            .enrichFacts({ facts: card, imdbId: card.imdbId, tmdbId: person.id })
+            .catch(() => ({ facts: card, factsFilled: [], factsFrom: null }));
+        return { ...facts, factsFrom, ...(factsFrom ? { factsFilled } : {}) };
+    }
 
     // GET /api/discover/person/:id - a TMDb person and all their film/TV
     // credits. tmdbId/mediaType are returned so the page can resolve an IMDb id
@@ -1820,8 +1853,27 @@ module.exports = ({ prisma, getAccountId, decrypt } = {}) => {
                 if (!found) {
                     return res.json({ person: null, results: [] });
                 }
+                // The same Wikipedia fill, by the person's IMDb id when LumiereDB gave one.
+                const imdbId = /^nm\d+$/.test(found.person.id || "") ? found.person.id : null;
+                const wiki = imdbId
+                    ? await require("../utils/wikipediaFacts")
+                          .enrichFacts({ facts: {}, imdbId })
+                          .catch(() => null)
+                    : null;
                 return res.json({
-                    person: { id: null, name: found.person.name, profile: null },
+                    person: {
+                        id: null,
+                        name: found.person.name,
+                        profile: null,
+                        ...(imdbId ? { imdbId } : {}),
+                        ...(wiki?.factsFrom
+                            ? {
+                                  ...wiki.facts,
+                                  factsFilled: wiki.factsFilled,
+                                  factsFrom: wiki.factsFrom,
+                              }
+                            : {}),
+                    },
                     results: found.items.map((i, n) => ({
                         imdbId: i.id,
                         mediaType: wantTv ? "tv" : "movie",
@@ -1856,7 +1908,7 @@ module.exports = ({ prisma, getAccountId, decrypt } = {}) => {
                 }
             }
             res.json({
-                person: personCard(person),
+                person: await personCardWithWikipedia(person),
                 results: creditsOf(person, wantTv ? "tv" : "movie"),
             });
         } catch (error) {

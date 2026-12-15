@@ -51,6 +51,7 @@ const PUSH_EVENTS = [
     "stop",
     "played",
     "unplayed",
+    "dismissed",
     "watchlisted",
     "unwatchlisted",
     "dropped",
@@ -266,6 +267,12 @@ async function announceStart(prisma, user, where, item, fresh) {
 const LIVE_GRACE_MS = 10 * 60 * 1000;
 // And when the runtime was never reported, after this long.
 const LIVE_MAX_NO_DURATION_MS = 4 * 60 * 60 * 1000;
+// How long a paused viewing stays on Now Playing, as "Paused", before it drops.
+const PAUSED_KEEP_MS = 20 * 60 * 1000;
+// The "Playing" label stops claiming playback this long after the estimated
+// position passes the runtime; with no runtime reported, after this long.
+const PLAYING_MARGIN_MS = 2 * 60 * 1000;
+const PLAYING_MAX_NO_DURATION_MS = 3 * 60 * 60 * 1000;
 // A cursor this old is a viewing that will never finish; it is removed.
 const STALE_CURSOR_MS = 2 * 24 * 60 * 60 * 1000;
 
@@ -273,19 +280,48 @@ const STALE_CURSOR_MS = 2 * 24 * 60 * 60 * 1000;
  * What is playing in AIOStreams' apps right now, for Now Playing. Only a
  * viewing between a start and its pause or stop; the position is estimated
  * from where it started and the time since, because AIOStreams reports no
- * progress in between.
+ * progress in between. A viewing paused in the last PAUSED_KEEP_MS stays too,
+ * flagged `paused` (a later start resumes it, a stop deletes the cursor).
  */
 async function liveViewings(prisma, accountId, userIds = null) {
     const now = Date.now();
     const rows = await prisma.watchStateCursor.findMany({
         where: {
             accountId,
-            startAt: { not: null },
+            OR: [
+                { startAt: { not: null } },
+                { updatedAt: { gte: new Date(now - PAUSED_KEEP_MS) } },
+            ],
             ...(userIds ? { userId: { in: userIds } } : {}),
         },
     });
     const out = [];
     for (const c of rows) {
+        if (!c.startAt) {
+            // Paused: the cursor was last written by the pause event.
+            const pausedAt = new Date(c.updatedAt).getTime();
+            if (!Number.isFinite(pausedAt) || now - pausedAt > PAUSED_KEEP_MS) {
+                continue;
+            }
+            out.push({
+                durationMs: c.durationMs || null,
+                episode: c.episode ?? null,
+                itemId: c.itemId,
+                itemName: c.itemName || null,
+                itemType: c.itemType,
+                observedAt: pausedAt,
+                paused: true,
+                // AIOStreams reports no position on a pause (null); Stremio's player
+                // events (utils/stremioAddonEvents.js) do, and keep it.
+                positionMs: c.startPositionMs ?? null,
+                poster: c.poster || null,
+                season: c.season ?? null,
+                startedAt: new Date(c.createdAt || pausedAt),
+                userId: c.userId,
+                videoId: c.itemType === "series" ? c.videoId : null,
+            });
+            continue;
+        }
         const startedAt = new Date(c.startAt).getTime();
         const remaining = c.durationMs
             ? Math.max(0, c.durationMs - (c.startPositionMs || 0)) + LIVE_GRACE_MS
@@ -303,7 +339,17 @@ async function liveViewings(prisma, accountId, userIds = null) {
             itemId: c.itemId,
             itemName: c.itemName || null,
             itemType: c.itemType,
-            observedAt: new Date(c.startAt).toISOString(),
+            // The last event heard for it (AIOStreams reports nothing in between).
+            observedAt: startedAt,
+            // Until when "Playing" is believable: the estimated position reaches
+            // the runtime (plus a margin), or a fixed cap when there is no runtime.
+            playingUntil:
+                startedAt +
+                (c.durationMs
+                    ? Math.max(0, c.durationMs - (c.startPositionMs || 0)) + PLAYING_MARGIN_MS
+                    : PLAYING_MAX_NO_DURATION_MS),
+            // When playback stood at positionMs: now, since it was just moved on.
+            positionAt: now,
             positionMs: position,
             poster: c.poster || null,
             season: c.season ?? null,
@@ -481,6 +527,39 @@ async function applyListChange(prisma, user, type, event) {
     }
 }
 
+/**
+ * "Remove from Continue Watching" in an AIOStreams app. The protocol: clear
+ * the resume point held for that video, and nothing else - a watched video
+ * stays watched, and history, lists and ratings are untouched. SlickSync's
+ * Continue Watching, SlickTrax's row in the person's other apps and what
+ * AIOStreams reads back all leave it out until a viewing of it starts again
+ * (utils/continueWatching.js clearResume).
+ */
+async function applyDismissal(prisma, user, type, pathId, event) {
+    const itemType = itemTypeFor(type, event);
+    const videoId =
+        itemType === "series"
+            ? String(event.videoId || pathId || "")
+            : String(event.metaId || pathId || "");
+    const itemId = String(
+        event.metaId || (itemType === "series" ? videoId.split(":")[0] : videoId)
+    );
+    if (!(itemId && videoId)) {
+        return;
+    }
+    const at =
+        Number.isFinite(Number(event.at)) && Number(event.at) > 0
+            ? new Date(Number(event.at) * 1000)
+            : new Date();
+    await require("./continueWatching").clearResume(prisma, user.accountId, user.id, {
+        at,
+        episode: itemType === "series" && Number.isInteger(event.episode) ? event.episode : null,
+        itemId,
+        season: itemType === "series" && Number.isInteger(event.season) ? event.season : null,
+        videoId,
+    });
+}
+
 async function applyRating(prisma, user, type, event) {
     const accountId = user.accountId || "default";
     const itemId = event.metaId;
@@ -616,6 +695,9 @@ async function handlePush(prisma, user, type, pathId, event) {
                 );
                 return 200;
             }
+            case "dismissed":
+                await applyDismissal(prisma, user, type, pathId, event);
+                return 200;
             case "watchlisted":
             case "unwatchlisted":
             case "dropped":
@@ -688,7 +770,16 @@ async function buildPull(prisma, user, since) {
                 userId: user.id,
             },
         });
+        // Removed from Continue Watching in an AIOStreams app: not handed back.
+        const cleared = await require("./continueWatching").clearedResumes(
+            prisma,
+            accountId,
+            sessions
+        );
         for (const s of sessions) {
+            if (cleared.has(s)) {
+                continue;
+            }
             const ratio = s.lastPosition / s.totalDuration;
             if (!(ratio > MIN_PROGRESS_RATIO && ratio < finishedRatio)) {
                 continue;
@@ -833,10 +924,12 @@ async function buildPull(prisma, user, since) {
 }
 
 module.exports = {
+    announceStart,
     buildPull,
     handlePush,
     liveViewings,
     manifestBlock,
+    PAUSED_KEEP_MS,
     PROFILE_LABEL,
     readViewerMap,
     resolveViewer,

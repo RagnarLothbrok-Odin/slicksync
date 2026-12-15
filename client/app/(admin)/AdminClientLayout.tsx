@@ -16,6 +16,8 @@ import {
     DragOverlay,
     useSortableSensors,
 } from "@/components/ui/DragSortable";
+import { KeyboardNav } from "@/components/ui/QuickTouches";
+import { ArrangeProvider, StartPageRedirect } from "@/lib/arrange";
 import { trackGuideNavigation } from "@/lib/guideReturn";
 import { isNebulaEligiblePath, useLayoutMode } from "@/lib/layout-mode";
 
@@ -101,7 +103,7 @@ function LayoutDndWrapper({ children }: { children: ReactNode }) {
                 {activeLabel ? (
                     <div
                         className="rounded-xl px-4 py-2 font-medium text-sm shadow-lg"
-                        style={{ background: "var(--color-primary)", color: "#fff" }}
+                        style={{ background: "var(--color-primary-solid)", color: "#fff" }}
                     >
                         {activeLabel}
                     </div>
@@ -218,18 +220,22 @@ export default function AdminClientLayout({ children }: { children: React.ReactN
                 value={{ isOpen: isMobileMenuOpen, onClose: handleClose, onOpen: handleOpen }}
             >
                 <TVBackButton />
-                {/* No keyboard on a D-pad-only TV interface - a floating Ctrl+K
-            hint/shortcut makes no sense there. */}
-                {!isTV && <CommandPalette />}
                 <LiveEventsBridge />
                 {!isTV && onboardingScopeReady && <OnboardingWizard />}
-                <VaultDragProvider>
-                    <LayoutDndWrapper>
-                        <div className="relative min-h-screen">
-                            {!useNebulaChrome && (
-                                <Sidebar isOpen={isMobileMenuOpen} onClose={handleClose} />
-                            )}
-                            {/* Hoisted here (not rendered per-page) so it persists across
+                <ArrangeProvider>
+                    {/* No keyboard on a D-pad-only TV interface - a floating Ctrl+K
+            hint/shortcut makes no sense there. Inside the arrangement so the
+            palette follows Page design (v2). */}
+                    {!isTV && <CommandPalette />}
+                    {!isTV && <StartPageRedirect />}
+                    <VaultDragProvider>
+                        <KeyboardNav />
+                        <LayoutDndWrapper>
+                            <div className="relative min-h-screen">
+                                {!useNebulaChrome && (
+                                    <Sidebar isOpen={isMobileMenuOpen} onClose={handleClose} />
+                                )}
+                                {/* Hoisted here (not rendered per-page) so it persists across
                   Nebula-eligible route changes instead of fully unmounting and
                   remounting on every navigation - it previously lived inside
                   each of 16 individual page.tsx files, which meant every click
@@ -244,13 +250,14 @@ export default function AdminClientLayout({ children }: { children: React.ReactN
                   useNebulaChrome flag Sidebar uses (isNebulaEligiblePath),
                   which matches 1:1 with the paths that used to render it
                   themselves. */}
-                            {useNebulaChrome && <NebulaTopbar />}
-                            <PageContainer noSidebarOffset={useNebulaChrome}>
-                                {children}
-                            </PageContainer>
-                        </div>
-                    </LayoutDndWrapper>
-                </VaultDragProvider>
+                                {useNebulaChrome && <NebulaTopbar />}
+                                <PageContainer noSidebarOffset={useNebulaChrome}>
+                                    {children}
+                                </PageContainer>
+                            </div>
+                        </LayoutDndWrapper>
+                    </VaultDragProvider>
+                </ArrangeProvider>
             </MobileMenuContext.Provider>
         </AdminAuthGate>
     );

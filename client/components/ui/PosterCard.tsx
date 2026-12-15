@@ -3,6 +3,7 @@
 import {
     BookmarkIcon as BookmarkOutlineIcon,
     CheckBadgeIcon,
+    EllipsisHorizontalIcon,
     EyeIcon,
     EyeSlashIcon,
     FilmIcon,
@@ -13,12 +14,13 @@ import {
     XCircleIcon,
 } from "@heroicons/react/24/outline";
 import { BookmarkIcon as BookmarkSolidIcon } from "@heroicons/react/24/solid";
+import { setFocus } from "@noriginmedia/norigin-spatial-navigation";
 import { memo, useEffect, useRef, useState } from "react";
 import { TVFocusable } from "@/components/tv/TVFocusable";
 import { api, type RatingsBatchEntry } from "@/lib/api";
 import { useLongPress } from "@/lib/hooks/useLongPress";
 import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
-import { isRpdbPoster, posterSrcSet, posterUrl } from "@/lib/posterUrl";
+import { cachedImageUrl, isRpdbPoster, posterSrcSet, posterUrl } from "@/lib/posterUrl";
 import { CatalogPickerMenu } from "./AddToListButton";
 import { ContextMenu, useContextMenu } from "./ContextMenu";
 import { RatingBadges } from "./RatingBadges";
@@ -123,6 +125,16 @@ export const PosterCard = memo(function PosterCardLocal({
     cacheImages = true,
 }: PosterCardProps) {
     const [imageError, setImageError] = useState(false);
+    // Sharpening in: the picture is drawn once it has arrived. One already in
+    // the browser's memory when the card appears is simply there.
+    const artRef = useRef<HTMLImageElement>(null);
+    const [artIn, setArtIn] = useState(false);
+    useEffect(() => {
+        if (artRef.current?.complete && artRef.current.naturalWidth > 0) {
+            setArtIn(true);
+        }
+    }, []);
+    const wash = item.poster ? cachedImageUrl(item.poster, 64) : null;
     // Timer for the hover prefetch below; cleared on leave and on unmount so
     // a grid that re-renders mid-hover cannot leave one running.
     const prefetchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -173,8 +185,8 @@ export const PosterCard = memo(function PosterCardLocal({
 
     const card = (
         <button
-            aria-label={`Details for ${item.name}`}
-            className="group tap-card relative w-full cursor-pointer border-0 bg-transparent p-0 text-left"
+            className="group tap-card relative cursor-pointer"
+            data-fx-poster=""
             onClick={() => {
                 // Suppress the click that fires immediately after a long-press
                 // opens the menu - otherwise a long-press both opens the menu AND
@@ -218,18 +230,29 @@ export const PosterCard = memo(function PosterCardLocal({
             type="button"
             {...longPress}
         >
-            <div className="relative aspect-[2/3] overflow-hidden rounded-xl bg-slate-800 shadow-xl">
+            <div
+                className="relative aspect-[2/3] overflow-hidden rounded-xl bg-slate-800 shadow-xl"
+                data-fx-poster-art=""
+            >
                 {item.poster && !imageError ? (
                     <>
-                        {/* biome-ignore lint/a11y/noNoninteractiveElementInteractions: Image load failures choose fallback artwork; this is not a user action. */}
+                        {/* A soft wash of the poster's own colors (its tiny cached copy,
+                blurred) sits behind until the picture arrives and sharpens in. */}
+                        <div
+                            aria-hidden="true"
+                            className="poster-wash"
+                            style={{ backgroundImage: wash ? `url("${wash}")` : undefined }}
+                        />
                         <img
                             alt={item.name}
-                            className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"
+                            className={`relative h-full w-full object-cover transition-transform duration-700 group-hover:scale-110 poster-in${artIn ? "on" : ""}`}
                             decoding="async"
                             fetchPriority={priority ? "high" : undefined}
                             height={450}
                             loading={priority ? "eager" : "lazy"}
                             onError={() => setImageError(true)}
+                            onLoad={() => setArtIn(true)}
+                            ref={artRef}
                             sizes="(max-width: 640px) 33vw, (max-width: 1024px) 22vw, 170px"
                             src={
                                 cacheImages
@@ -285,7 +308,9 @@ export const PosterCard = memo(function PosterCardLocal({
                 {enablePosterRatings && !isRpdbPoster(item, rpdbEnabled) && (
                     <div className="absolute right-1.5 bottom-1.5 left-1.5">
                         <RatingBadges
-                            imdbRating={item.imdbRating}
+                            // The title page's own IMDb score where it has loaded, so the
+                            // badge matches it (and Highest rated's order).
+                            imdbRating={ratings?.imdbRating ?? item.imdbRating}
                             metacritic={ratings?.metacritic}
                             rottenTomatoes={ratings?.rottenTomatoes}
                         />
@@ -400,5 +425,58 @@ export const PosterCard = memo(function PosterCardLocal({
     if (!focusable) {
         return card;
     }
-    return <TVFocusable onEnterPress={() => onOpenDetails(item)}>{card}</TVFocusable>;
+    if (!onRemoveFromCatalog) {
+        return <TVFocusable onEnterPress={() => onOpenDetails(item)}>{card}</TVFocusable>;
+    }
+
+    // TV, on a catalog or collection: the remote has no long-press or
+    // right-click, so the poster gets an always-visible ⋯ - its own remote stop
+    // (Right from the poster lands on it) - opening the same menu.
+    const moreKey = `poster-more-${menuKey ?? item.id}`;
+    const openMenuFromMore = () => {
+        const r = document
+            .querySelector<HTMLElement>(`[data-poster-more="${CSS.escape(moreKey)}"]`)
+            ?.getBoundingClientRect();
+        handleContextMenu(new Event("contextmenu"), r ? r.right : 0, r ? r.bottom + 6 : 0);
+        onMenuOpenChange?.(true, menuKey ?? item.id);
+    };
+    return (
+        <div className="relative">
+            <TVFocusable
+                onArrowPress={(dir) => {
+                    if (dir !== "right") {
+                        return true;
+                    }
+                    setFocus(moreKey);
+                    return false;
+                }}
+                onEnterPress={() => onOpenDetails(item)}
+            >
+                {card}
+            </TVFocusable>
+            <div className="pointer-events-none absolute inset-x-0 top-0 aspect-[2/3]">
+                <span className="pointer-events-auto absolute right-2 bottom-2">
+                    <TVFocusable
+                        className="rounded-full"
+                        focusKey={moreKey}
+                        onEnterPress={openMenuFromMore}
+                    >
+                        <button
+                            aria-label={`${item.name} options`}
+                            className="flex items-center justify-center rounded-full bg-black/65 p-1.5 text-white"
+                            data-poster-more={moreKey}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                openMenuFromMore();
+                            }}
+                            tabIndex={-1}
+                            type="button"
+                        >
+                            <EllipsisHorizontalIcon className="h-5 w-5" />
+                        </button>
+                    </TVFocusable>
+                </span>
+            </div>
+        </div>
+    );
 });

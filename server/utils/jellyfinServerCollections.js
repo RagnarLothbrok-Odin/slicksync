@@ -27,6 +27,7 @@ const {
     displayServer,
     authorizationHeader,
     restrictsPrivateAddresses,
+    guardedFetch,
 } = require("../providers/jellyfinAuth");
 
 const SYNC_INTERVAL_MS = 30 * 60 * 1000;
@@ -321,15 +322,18 @@ async function readCover(url) {
 
 /** Put a picture on a collection (administrator only in Jellyfin). */
 async function setCollectionPicture(s, collectionId, cover) {
-    const res = await fetch(`${s.base}/Items/${encodeURIComponent(collectionId)}/Images/Primary`, {
-        body: cover.bytes.toString("base64"),
-        headers: {
-            Authorization: authorizationHeader({ deviceId: s.deviceId, token: s.token }),
-            "Content-Type": cover.type,
-        },
-        method: "POST",
-        signal: AbortSignal.timeout(30_000),
-    });
+    const res = await guardedFetch(
+        `${s.base}/Items/${encodeURIComponent(collectionId)}/Images/Primary`,
+        {
+            body: cover.bytes.toString("base64"),
+            headers: {
+                Authorization: authorizationHeader({ deviceId: s.deviceId, token: s.token }),
+                "Content-Type": cover.type,
+            },
+            method: "POST",
+            signal: AbortSignal.timeout(30_000),
+        }
+    );
     if (!res.ok) {
         throw Object.assign(new Error(`Jellyfin would not take the cover (HTTP ${res.status})`), {
             status: res.status,
@@ -650,6 +654,7 @@ module.exports = {
     serversFor,
     sessionFor,
     setCatalog,
+    setCollectionPicture,
     syncOne,
     syncServer,
 };

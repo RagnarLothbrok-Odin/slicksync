@@ -57,7 +57,7 @@ export function useSortableDragState(id: string) {
 
     const style: React.CSSProperties = {
         isolation: "isolate",
-        transform: CSS.Transform.toString(transform),
+        transform: CSS.Translate.toString(transform),
         transition: isDragging ? "none" : transition,
         zIndex: isDragging ? 100 : undefined,
     };
@@ -119,7 +119,7 @@ function SortableItem({
     // whole time, same as Addons/Users/Groups' own reorder already does.
     const style: React.CSSProperties = {
         isolation: "isolate",
-        transform: CSS.Transform.toString(transform),
+        transform: CSS.Translate.toString(transform),
         transition: isDragging ? "none" : transition,
         zIndex: isDragging ? 100 : undefined,
     };

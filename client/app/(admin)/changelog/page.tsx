@@ -1,7 +1,6 @@
 "use client";
 
 import {
-    ArrowPathIcon,
     BugAntIcon,
     CheckIcon,
     ChevronDownIcon,
@@ -13,13 +12,19 @@ import {
     WrenchScrewdriverIcon,
 } from "@heroicons/react/24/outline";
 import { AnimatePresence, motion } from "framer-motion";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
 import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection } from "@/components/layout/PageContainer";
-import { Badge, Button, Card } from "@/components/ui";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
+import { Badge, Card } from "@/components/ui";
+import { LoadError } from "@/components/ui/LoadState";
 import { toast } from "@/components/ui/Toast";
+import { ChangelogV2 } from "@/components/v2/ChangelogV2";
+import { usePageDesign } from "@/lib/arrange";
 import { copyToClipboard } from "@/lib/clipboard";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLayoutMode } from "@/lib/layout-mode";
 
 // Types
@@ -237,6 +242,11 @@ const fetchChangelog = async (): Promise<Release[]> => {
 
 export default function ChangelogPage() {
     const { layoutMode } = useLayoutMode();
+    // v2 page design (Themes → Layout → Page design); Classic stays as it is.
+    const { design } = usePageDesign();
+    const isTV = useIsTV();
+    const v2 = design === "v2" && !isTV;
+    const Wrapper = isTV ? TVPageProvider : Fragment;
     const appVersion = (process.env.NEXT_PUBLIC_APP_VERSION as string) || "dev";
     const [releases, setReleases] = useState<Release[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -259,7 +269,6 @@ export default function ChangelogPage() {
         } catch (err) {
             setIsError(true);
             setError(err as Error);
-            toast.error("Failed to load changelog");
         } finally {
             setIsLoading(false);
         }
@@ -305,13 +314,16 @@ export default function ChangelogPage() {
     };
 
     const isInitialLoading = isLoading && releases.length === 0;
-    const errorMessage = error instanceof Error ? error.message : "Failed to load changelog.";
 
     return (
-        <>
+        <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
-                    subtitle="The latest improvements, in one place."
+                    subtitle={
+                        v2
+                            ? "Every SlickSync release, newest first"
+                            : "All notable changes to this project will be documented here."
+                    }
                     title={
                         <Breadcrumbs
                             className="font-semibold text-xl"
@@ -328,7 +340,11 @@ export default function ChangelogPage() {
                 >
                     {layoutMode === "nebula" && (
                         <NebulaPageHeading
-                            subtitle="The latest improvements, in one place."
+                            subtitle={
+                                v2
+                                    ? "Every SlickSync release, newest first"
+                                    : "All notable changes to this project will be documented here."
+                            }
                             title="What's New"
                         />
                     )}
@@ -356,18 +372,8 @@ export default function ChangelogPage() {
                     {/* Error State */}
                     {isError && (
                         <PageSection>
-                            <Card className="text-center" padding="lg">
-                                <p className="mb-4 text-muted">
-                                    Could not load the changelog. {errorMessage}
-                                </p>
-                                <Button
-                                    isLoading={isLoading}
-                                    leftIcon={<ArrowPathIcon className="h-4 w-4" />}
-                                    onClick={fetchData}
-                                    variant="secondary"
-                                >
-                                    Retry
-                                </Button>
+                            <Card padding="lg">
+                                <LoadError error={error} onRetry={fetchData} what="the changelog" />
                             </Card>
                         </PageSection>
                     )}
@@ -381,8 +387,20 @@ export default function ChangelogPage() {
                         </PageSection>
                     )}
 
+                    {/* Releases List - v2 */}
+                    {v2 && !isInitialLoading && releases.length > 0 && (
+                        <PageSection>
+                            <ChangelogV2
+                                appVersion={appVersion}
+                                copied={copied}
+                                onCopy={copyUpdateCommand}
+                                releases={releases}
+                            />
+                        </PageSection>
+                    )}
+
                     {/* Releases List */}
-                    {!isInitialLoading && releases.length > 0 && (
+                    {!(v2 || isInitialLoading) && releases.length > 0 && (
                         <PageSection>
                             <div className="space-y-4">
                                 {releases.map((release, index) => {
@@ -390,7 +408,7 @@ export default function ChangelogPage() {
                                     const isCurrentVersion = release.version === appVersion;
                                     const isLatest = index === 0;
 
-                                    return (
+                                    const card = (
                                         <Card
                                             className={`overflow-hidden transition-all ${
                                                 isCurrentVersion ? "ring-2 ring-primary" : ""
@@ -399,10 +417,17 @@ export default function ChangelogPage() {
                                             padding="none"
                                         >
                                             {/* Release Header */}
-                                            <button
-                                                className="flex w-full items-center justify-between px-6 py-4 transition-colors hover:bg-surface-hover"
+                                            <div
+                                                className="flex w-full cursor-pointer items-center justify-between px-6 py-4 transition-colors hover:bg-surface-hover"
                                                 onClick={() => toggleVersion(release.version)}
-                                                type="button"
+                                                onKeyDown={(e) => {
+                                                    if (e.key === "Enter" || e.key === " ") {
+                                                        e.preventDefault();
+                                                        toggleVersion(release.version);
+                                                    }
+                                                }}
+                                                role="button"
+                                                tabIndex={0}
                                             >
                                                 <div className="flex items-center gap-4">
                                                     <TagIcon className="h-5 w-5 shrink-0 text-default" />
@@ -423,7 +448,7 @@ export default function ChangelogPage() {
                                                                 <div className="flex items-center gap-2">
                                                                     {isLatest && (
                                                                         <button
-                                                                            className="inline-flex min-w-[74px] cursor-pointer items-center justify-center gap-1.5 rounded bg-primary px-2 py-0.5 font-medium text-white text-xs transition-colors hover:bg-primary-hover"
+                                                                            className="inline-flex min-w-[74px] cursor-pointer items-center justify-center gap-1.5 rounded bg-primary-solid px-2 py-0.5 font-medium text-white text-xs transition-colors hover:bg-primary-solid-hover"
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
                                                                                 copyUpdateCommand();
@@ -492,7 +517,7 @@ export default function ChangelogPage() {
                                                 ) : (
                                                     <ChevronDownIcon className="h-5 w-5 text-muted" />
                                                 )}
-                                            </button>
+                                            </div>
 
                                             {/* Release Content */}
                                             <AnimatePresence>
@@ -614,6 +639,16 @@ export default function ChangelogPage() {
                                             </AnimatePresence>
                                         </Card>
                                     );
+                                    return isTV ? (
+                                        <TVFocusable
+                                            key={release.tagName || release.version}
+                                            onEnterPress={() => toggleVersion(release.version)}
+                                        >
+                                            {card}
+                                        </TVFocusable>
+                                    ) : (
+                                        card
+                                    );
                                 })}
                             </div>
                         </PageSection>
@@ -623,20 +658,41 @@ export default function ChangelogPage() {
                     <PageSection className="mt-12">
                         <Card className="text-center" padding="lg">
                             <p className="text-muted text-sm">
-                                View all releases on{" "}
-                                <a
-                                    className="font-medium text-primary underline hover:text-primary-hover"
-                                    href="https://github.com/slicknsliding/slicksync/releases"
-                                    rel="noopener noreferrer"
-                                    target="_blank"
-                                >
-                                    GitHub
-                                </a>
+                                View all releases on {(() => {
+                                    const link = (
+                                        <a
+                                            className="font-medium text-primary underline hover:text-primary-hover"
+                                            href="https://github.com/slicknsliding/slicksync/releases"
+                                            rel="noopener noreferrer"
+                                            tabIndex={isTV ? -1 : undefined}
+                                            target="_blank"
+                                        >
+                                            GitHub
+                                        </a>
+                                    );
+                                    // TV: a remote stop of its own; OK opens it like a click.
+                                    return isTV ? (
+                                        <TVFocusable
+                                            inline
+                                            onEnterPress={() =>
+                                                window.open(
+                                                    "https://github.com/slicknsliding/slicksync/releases",
+                                                    "_blank",
+                                                    "noopener,noreferrer"
+                                                )
+                                            }
+                                        >
+                                            {link}
+                                        </TVFocusable>
+                                    ) : (
+                                        link
+                                    );
+                                })()}
                             </p>
                         </Card>
                     </PageSection>
                 </div>
             </div>
-        </>
+        </Wrapper>
     );
 }

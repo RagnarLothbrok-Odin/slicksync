@@ -245,7 +245,7 @@ async function addUser(prisma, decrypt, encrypt, owner, { name, pin }) {
             clean.toLowerCase()
         )
     ) {
-        throw fail(`There is already a household user called ${clean}`);
+        throw fail(`There is already a profile called ${clean}`);
     }
     let id =
         clean
@@ -292,7 +292,7 @@ async function setUserPin(prisma, decrypt, encrypt, owner, profile, pin) {
     );
     if (!user) {
         throw fail(
-            `${profile.name} isn't a household user in this AIOMetadata configuration any more.`,
+            `${profile.name} isn't a profile in this AIOMetadata configuration any more.`,
             409
         );
     }

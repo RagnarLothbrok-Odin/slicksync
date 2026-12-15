@@ -3,16 +3,25 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTVModal } from "@/components/tv/useTVModal";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 
 interface ContextMenuProps {
     children: React.ReactNode;
     isOpen: boolean;
     onClose: () => void;
-    position: { x: number; y: number };
+    // aboveY: for a menu opened from a button (y = just under it), where it
+    // should end when it has to open upwards - just over the button, so the
+    // button stays in view and can close it again.
+    position: { x: number; y: number; aboveY?: number };
 }
 
 export function ContextMenu({ isOpen, position, onClose, children }: ContextMenuProps) {
     const menuRef = useRef<HTMLDivElement>(null);
+    // TV: the remote moves through the menu while it is open, Back closes it,
+    // and the remote goes back to what opened it (useTVModal).
+    const isTV = useIsTV();
+    useTVModal(isTV && isOpen, menuRef, onClose, true);
 
     // Close on click outside
     useEffect(() => {
@@ -35,11 +44,26 @@ export function ContextMenu({ isOpen, position, onClose, children }: ContextMenu
             onClose();
         };
 
-        window.addEventListener("click", handleClick);
-        window.addEventListener("contextmenu", handleClick); // Close if right-clicking elsewhere
-        window.addEventListener("scroll", handleScroll, true);
+        // From the next tick: a menu opened by a click (a button, not a
+        // right-click) is drawn while that click is still on its way up to the
+        // window, which would count it as a click outside and close it at once.
+        // Escape closes it (a TV's Back is handled above).
+        const handleKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                onClose();
+            }
+        };
+        window.addEventListener("keydown", handleKey);
+
+        const t = setTimeout(() => {
+            window.addEventListener("click", handleClick);
+            window.addEventListener("contextmenu", handleClick); // Close if right-clicking elsewhere
+            window.addEventListener("scroll", handleScroll, true);
+        }, 0);
 
         return () => {
+            clearTimeout(t);
+            window.removeEventListener("keydown", handleKey);
             window.removeEventListener("click", handleClick);
             window.removeEventListener("contextmenu", handleClick);
             window.removeEventListener("scroll", handleScroll, true);
@@ -69,8 +93,9 @@ export function ContextMenu({ isOpen, position, onClose, children }: ContextMenu
         if (x + width > vw - pad) {
             x = position.x - width >= pad ? position.x - width : vw - width - pad;
         }
+        const upFrom = position.aboveY ?? position.y;
         if (y + height > vh - pad) {
-            y = position.y - height >= pad ? position.y - height : vh - height - pad;
+            y = upFrom - height >= pad ? upFrom - height : vh - height - pad;
         }
         x = Math.min(x, vw - width - pad);
         y = Math.min(y, vh - height - pad);
@@ -101,9 +126,12 @@ export function ContextMenu({ isOpen, position, onClose, children }: ContextMenu
         <AnimatePresence>
             <motion.div
                 animate={{ opacity: 1, scale: 1 }}
+                className="popup-panel min-w-[180px] rounded-xl p-1.5 [&_a>svg]:h-[18px] [&_a>svg]:w-[18px] [&_a]:min-h-[42px] [&_a]:rounded-lg [&_a]:py-2.5 [&_a]:text-[15px] [&_button>svg]:h-[18px] [&_button>svg]:w-[18px] [&_button]:min-h-[42px] [&_button]:rounded-lg [&_button]:py-2.5 [&_button]:text-[15px]"
                 // Options a step bigger than body text in every menu (15px, more room,
                 // 18px icons) - set here so all of them stay alike.
-                className="min-w-[180px] rounded-xl border border-default bg-surface py-1.5 shadow-xl backdrop-blur-xl [&_button>svg]:h-[18px] [&_button>svg]:w-[18px] [&_button]:py-2.5 [&_button]:text-[15px]"
+                // Every row is set in from the edges with rounded ends, links the same
+                // size as buttons, and every row lights (data-mh-rows, see menuHighlight).
+                data-mh-rows=""
                 exit={{ opacity: 0, scale: 0.95 }}
                 initial={{ opacity: 0, scale: 0.95 }}
                 onClick={(e) => e.stopPropagation()} // Prevent click from bubbling

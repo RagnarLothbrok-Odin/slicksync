@@ -101,6 +101,12 @@ async function setAgeLimit(prisma, decrypt, accountId, userId, { value, blockUnr
     const blocked = new Set(
         Array.isArray(policy.BlockUnratedItems) ? policy.BlockUnratedItems : []
     );
+    // Off means off: the unrated box only shows while a limit is on, so a block
+    // left on the server could be neither seen nor undone here (and a group's
+    // would be taken for what the account had before it).
+    if (limit === null && blockUnrated === undefined) {
+        blockUnrated = false;
+    }
     if (blockUnrated === true) {
         UNRATED_TYPES.forEach((t) => {
             blocked.add(t);
@@ -120,6 +126,8 @@ async function setAgeLimit(prisma, decrypt, accountId, userId, { value, blockUnr
         },
         method: "POST",
     });
+    // A group holding this person's limit looks again at its next check.
+    require("./groupLimits").recheckJellyfinAge(userId);
     return getAgeLimit(prisma, decrypt, accountId, userId);
 }
 

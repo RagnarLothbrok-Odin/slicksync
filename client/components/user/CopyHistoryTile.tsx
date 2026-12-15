@@ -5,8 +5,8 @@
 // with a sign-in - with a single one they copy to or from someone else's.
 
 import { ChevronRightIcon } from "@heroicons/react/24/outline";
-import Link from "next/link";
 import { useEffect, useState } from "react";
+import { TVLink } from "@/components/tv/TVLink";
 import { api, type WatchCopySide } from "@/lib/api";
 
 const LOOK: Record<string, { letter: string; bg: string }> = {
@@ -105,7 +105,7 @@ export function CopyHistoryTile({ userId, name }: { userId: string; name: string
         </span>
     );
     return (
-        <Link
+        <TVLink
             className="mt-3.5 flex w-full items-center gap-3.5 rounded-2xl border p-3.5 transition-colors hover:border-primary"
             href={`/users/${encodeURIComponent(userId)}/copy-history`}
             style={{
@@ -125,6 +125,6 @@ export function CopyHistoryTile({ userId, name }: { userId: string; name: string
             </span>
             {inStep && <span className="hidden sm:inline">{chip}</span>}
             <ChevronRightIcon className="h-[18px] w-[18px] shrink-0 text-muted" />
-        </Link>
+        </TVLink>
     );
 }

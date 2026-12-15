@@ -9,6 +9,8 @@
 
 import { ChevronDownIcon } from "@heroicons/react/24/outline";
 import { type ComponentType, forwardRef, type ReactNode, type SVGProps } from "react";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { useTVStops } from "@/components/tv/useTVModal";
 
 export type ActionPillTone = "neutral" | "on" | "warn";
 
@@ -20,7 +22,7 @@ const FACE: Record<ActionPillTone, string> = {
 
 const DISC: Record<ActionPillTone, string> = {
     neutral: "bg-primary/15 text-primary",
-    on: "bg-primary text-white",
+    on: "bg-primary-solid text-white",
     warn: "bg-warning text-black",
 };
 
@@ -41,12 +43,16 @@ export const ActionPill = forwardRef<
     ref
 ) {
     const sm = size === "sm";
-    return (
+    // TV: its own remote stop; OK opens it, same as a click. Its popup keeps
+    // the remote inside while open (useFitPopup).
+    const isTV = useTVStops();
+    const pill = (
         <button
             aria-expanded={open}
             className={`inline-flex min-w-0 max-w-full items-center rounded-full border font-medium shadow-sm transition-colors ${sm ? "gap-1 py-0.5 pr-1.5 pl-0.5 text-[11px]" : "gap-1.5 py-1 pr-2 pl-1 text-xs"} ${FACE[tone]}`}
             onClick={onClick}
             ref={ref}
+            tabIndex={isTV ? -1 : undefined}
             title={title}
             type="button"
         >
@@ -60,5 +66,12 @@ export const ActionPill = forwardRef<
                 className={`h-3 w-3 shrink-0 opacity-60 transition-transform ${open ? "rotate-180" : ""}`}
             />
         </button>
+    );
+    return isTV ? (
+        <TVFocusable className="inline-flex min-w-0 max-w-full rounded-full" onEnterPress={onClick}>
+            {pill}
+        </TVFocusable>
+    ) : (
+        pill
     );
 });

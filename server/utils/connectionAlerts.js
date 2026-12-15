@@ -183,11 +183,19 @@ async function send(prisma, accountId, { title, body, dedupeKey }) {
     });
 
     // Digest on: it goes in the digest instead of an immediate push, the
-    // same as addon health. The bell row above is written either way.
+    // same as addon health. The bell row above is written either way (its
+    // dedupe key is what keeps one outage from alerting twice). The switch is
+    // on by default here, and every caller already checked it.
     try {
-        const { isDigestEnabled, queueDigestEntry } = require("./notificationDigest");
-        if (await isDigestEnabled(prisma, accountId)) {
-            await queueDigestEntry(prisma, accountId, "connection", `${title} — ${body}`);
+        const { queueIfDigest } = require("./notificationDigest");
+        if (
+            await queueIfDigest(prisma, accountId, {
+                category: "connection",
+                onByDefault: true,
+                summary: `${title} — ${body}`,
+                switchKey: "notifyOnConnectionHealth",
+            })
+        ) {
             return;
         }
     } catch {

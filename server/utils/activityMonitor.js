@@ -1,6 +1,7 @@
 // Activity monitor - reads every connected person's library once a minute and
 // feeds metrics and sessions. Watch notifications are sent by sessionTracker.js.
 const { setCachedLibrary } = require("./libraryCache");
+const stremioSaves = require("./stremioSaves");
 const { processAccountSessions } = require("./sessionTracker");
 const { sendShareNotification: notifySendShareNotification } = require("./notify");
 
@@ -49,9 +50,123 @@ function clearActivityMonitor() {
         clearInterval(activityTimer);
         activityTimer = null;
     }
+    if (stremioViewingTimer) {
+        clearInterval(stremioViewingTimer);
+        stremioViewingTimer = null;
+    }
 }
 
-async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId) {
+// While a Stremio session is open its title alone is read every 20 seconds, so a
+// pause or a press of play reaches the card sooner than the minute's whole
+// library read. Only what stremioSaves.js remembers changes here: sessions and
+// watch time stay with the minute's read.
+const STREMIO_VIEWING_READ_MS = 20 * 1000;
+let stremioViewingTimer = null;
+let readingStremioViewings = false;
+
+async function readOpenStremioViewings(prisma, decrypt, now = Date.now) {
+    if (readingStremioViewings) {
+        return;
+    }
+    readingStremioViewings = true;
+    try {
+        const sessions = await prisma.watchSession.findMany({
+            select: { itemId: true, userId: true },
+            where: { isActive: true },
+        });
+        if (!sessions.length) {
+            return;
+        }
+        const { makeCreateProvider } = require("../providers");
+        const { encrypt } = require("./encryption");
+        const users = await prisma.user.findMany({
+            where: {
+                id: { in: [...new Set(sessions.map((s) => s.userId))] },
+                providerType: "stremio",
+            },
+        });
+        for (const user of users) {
+            try {
+                const mockReq = { appAccountId: user.accountId };
+                const createProvider = makeCreateProvider({
+                    encrypt,
+                    getAccountId: () => user.accountId,
+                    prisma,
+                });
+                const provider = createProvider(user, {
+                    decrypt: (t) => decrypt(t, mockReq),
+                    req: mockReq,
+                });
+                if (!provider?.getLibraryItems) {
+                    continue;
+                }
+                const ids = sessions.filter((s) => s.userId === user.id).map((s) => s.itemId);
+                const items = await provider.getLibraryItems(ids);
+                let changed = false;
+                for (const item of Array.isArray(items) ? items : []) {
+                    if (stremioSaves.observe(user.id, item._id || item.id, item, now())) {
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    require("./liveEvents").emitLive(user.accountId, "nowplaying");
+                }
+            } catch (error) {
+                heartbeat("readOpenStremioViewings:failed", {
+                    message: error.message,
+                    userId: user.id,
+                });
+            }
+        }
+    } catch (error) {
+        heartbeat("readOpenStremioViewings:failed", { message: error.message });
+    } finally {
+        readingStremioViewings = false;
+    }
+}
+
+// One read of an account at a time. The minute tick and a read asked for by
+// one person (checkActivityForUser) both end in the same recording step, and
+// two of them overlapping could record the same watch time twice.
+const accountRuns = new Map(); // accountId -> the run in flight (or queued last)
+
+function checkActivityForAccount(prisma, accountId, decrypt, getAccountId, onlyUserId = null) {
+    const run = () => readAccountActivity(prisma, accountId, decrypt, getAccountId, onlyUserId);
+    const queued = (accountRuns.get(accountId) || Promise.resolve()).then(run, run);
+    accountRuns.set(accountId, queued);
+    const release = () => {
+        if (accountRuns.get(accountId) === queued) {
+            accountRuns.delete(accountId);
+        }
+    };
+    queued.then(release, release);
+    return queued;
+}
+
+// The dependencies of the running monitor, kept for reads asked for between
+// ticks (checkActivityForUser).
+let monitorDeps = null;
+
+/**
+ * Read one person's library now instead of waiting for the next tick, through
+ * exactly the recording the tick does. Resolves false when the monitor is not
+ * running (nothing to read with).
+ */
+async function checkActivityForUser(accountId, userId) {
+    if (!monitorDeps) {
+        return false;
+    }
+    await checkActivityForAccount(
+        monitorDeps.prisma,
+        accountId || "default",
+        monitorDeps.decrypt,
+        monitorDeps.getAccountId,
+        userId
+    );
+    return true;
+}
+
+async function readAccountActivity(prisma, accountId, decrypt, _getAccountId, onlyUserId = null) {
     heartbeat("checkActivityForAccount:start", { accountId });
     try {
         // Nothing to do for an account that is not there.
@@ -85,7 +200,9 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
                 providerConnectionError: true,
                 providerConnectionErrorAt: true,
                 providerType: true,
+                stremioAccountId: true,
                 stremioAuthKey: true,
+                stremioProfileId: true,
                 username: true,
             },
             where: {
@@ -99,6 +216,14 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
         }
 
         heartbeat("checkActivityForAccount:users_found", { count: users.length });
+
+        // A read asked for by one person covers only them; everyone else waits
+        // for the tick as usual. `users` stays the whole account for what is
+        // matched against it (attribution among the household).
+        const targets = onlyUserId ? users.filter((u) => u.id === onlyUserId) : users;
+        if (targets.length === 0) {
+            return;
+        }
 
         // Process metrics for all users
         // This runs every 5 minutes to compute accurate watch time deltas
@@ -192,6 +317,16 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
                 return libraryOnce.get(user.id);
             };
             const fetchLibraryForUser = async (user) => {
+                // A sign-in rejected for over an hour is asked hourly, not every pass (utils/deadSignInBackoff.js).
+                // A read asked for by one person always asks.
+                if (!onlyUserId && require("./deadSignInBackoff").shouldSkipLiveRead(user)) {
+                    heartbeat("getLibraryForUser:rejected_backoff", { userId: user.id });
+                    return (
+                        getCachedLibrary(accountId, user, {
+                            allowLegacyEmailFile: canUseLegacyCache(user),
+                        }) || []
+                    );
+                }
                 try {
                     const mockReq = { appAccountId: accountId };
                     const provider = createProvider(user, {
@@ -208,10 +343,26 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
                         );
                     }
 
-                    const libraryItems = await provider.getLibrary();
-                    const library = Array.isArray(libraryItems)
+                    // Stremio: ask what changed and fetch only that (utils/stremioLibraryCache.js);
+                    // it reads everything whenever in doubt. Others read in full as before.
+                    const libraryItems =
+                        provider.type === "stremio" && typeof provider.getLibraryMeta === "function"
+                            ? await require("./stremioLibraryCache").readLibrary(
+                                  `${accountId}:${user.id}:${provider.libraryCacheId}`,
+                                  provider
+                              )
+                            : await provider.getLibrary();
+                    const readLibrary = Array.isArray(libraryItems)
                         ? libraryItems
                         : libraryItems?.result || libraryItems?.library || [];
+                    // A Stremio profile read for the person it counts for: every title
+                    // carries the profile's name (utils/stremioProfiles.js).
+                    const library = user.__profileLabel
+                        ? require("./stremioProfiles").labelLibrary(
+                              readLibrary,
+                              user.__profileLabel
+                          )
+                        : readLibrary;
 
                     // Update cache with fresh data
                     if (Array.isArray(library) && library.length > 0) {
@@ -258,6 +409,32 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
                         `[ActivityMonitor] Failed to fetch library for user ${user.id}:`,
                         error.message
                     );
+                    // A Stremio profile signs in with a key of its own, which the
+                    // account's key can ask for again - nobody needs to reconnect.
+                    if (user.__stremioProfileRowId) {
+                        if (isAuthFailure(error.message)) {
+                            await require("./stremioProfiles").dropKey(
+                                prisma,
+                                user.__stremioProfileRowId
+                            );
+                        }
+                        return (
+                            getCachedLibrary(accountId, user, { allowLegacyEmailFile: false }) || []
+                        );
+                    }
+                    if (
+                        user.stremioProfileId &&
+                        isAuthFailure(error.message) &&
+                        (await require("./stremioProfiles").refreshPersonKey(
+                            prisma,
+                            accountId,
+                            user
+                        ))
+                    ) {
+                        return (
+                            getCachedLibrary(accountId, user, { allowLegacyEmailFile: false }) || []
+                        );
+                    }
                     // A daily limit's pause blocks a Jellyfin person through their
                     // access schedule, which refuses SlickSync's own requests too.
                     // That's expected while it lasts - not a sign-in to reconnect.
@@ -337,7 +514,24 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
             } catch (e) {
                 console.warn("[ActivityMonitor] Could not read merged logins:", e.message);
             }
-            const absorbedByPerson = new Map(absorbedLogins.map((a) => [a.__recordAs, a]));
+            // The other profiles of a Stremio account, each a sign-in of its own,
+            // are read the same way for the person each one counts for.
+            try {
+                const stremioProfiles = require("./stremioProfiles");
+                await stremioProfiles.discover(prisma, accountId, users);
+                absorbedLogins.push(
+                    ...(await stremioProfiles.trackedLogins(prisma, accountId, users))
+                );
+            } catch (e) {
+                console.warn("[ActivityMonitor] Could not read Stremio profiles:", e.message);
+            }
+            const absorbedByPerson = new Map();
+            for (const a of absorbedLogins) {
+                absorbedByPerson.set(a.__recordAs, [
+                    ...(absorbedByPerson.get(a.__recordAs) || []),
+                    a,
+                ]);
+            }
 
             // Sessions are the person's live state, so they are tracked over both
             // of a merged person's libraries together: the session step closes any
@@ -346,14 +540,16 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
             const getSessionLibrary = async (user) => {
                 const own = await getLibraryForUser(user);
                 const absorbed = absorbedByPerson.get(user.id);
-                if (!absorbed) {
+                if (!absorbed?.length) {
                     return own;
                 }
-                const theirs = await getLibraryForUser(absorbed);
+                const theirs = (
+                    await Promise.all(absorbed.map((a) => getLibraryForUser(a)))
+                ).flatMap((l) => l || []);
                 const byId = new Map();
                 const lastWatched = (item) =>
                     new Date(item?.state?.lastWatched || item?._mtime || 0).getTime() || 0;
-                for (const item of [...(own || []), ...(theirs || [])]) {
+                for (const item of [...(own || []), ...theirs]) {
                     const id = item?._id || item?.id;
                     if (!id) {
                         continue;
@@ -376,7 +572,8 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
                 accountId,
                 [...users, ...absorbedLogins],
                 getLibraryForUser,
-                new Date()
+                new Date(),
+                onlyUserId ? new Set([onlyUserId]) : null
             );
             heartbeat("processAccountMetrics:after");
             console.log(`[ActivityMonitor] Completed metrics processing for account ${accountId}`);
@@ -387,9 +584,10 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
                 await processAccountSessions(
                     prisma,
                     accountId,
-                    users,
+                    targets,
                     getSessionLibrary,
-                    new Date()
+                    new Date(),
+                    users
                 );
                 heartbeat("processAccountSessions:after");
             } catch (sessionError) {
@@ -403,8 +601,8 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
             // Viewings a Jellyfin server's sessions list showed starting during the
             // library reads above - see utils/jellyfinLive.js.
             try {
-                await require("./jellyfinLive").announceStarts(prisma, accountId, users);
-                await require("./jellyfinLive").noteDevices(prisma, accountId, users);
+                await require("./jellyfinLive").announceStarts(prisma, accountId, targets);
+                await require("./jellyfinLive").noteDevices(prisma, accountId, targets);
             } catch (liveError) {
                 console.warn(
                     "[ActivityMonitor] Error announcing Jellyfin viewings:",
@@ -418,8 +616,10 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
             // it compares against the freshest native watch state. Self-contained /
             // best-effort - never disturbs the metrics work around it.
             try {
-                const { checkWatchSyncMismatch } = require("./watchSyncMismatch");
-                await checkWatchSyncMismatch(prisma, accountId, users);
+                if (!onlyUserId) {
+                    const { checkWatchSyncMismatch } = require("./watchSyncMismatch");
+                    await checkWatchSyncMismatch(prisma, accountId, users);
+                }
             } catch (mismatchError) {
                 console.warn(
                     "[ActivityMonitor] Error checking watch-sync mismatch:",
@@ -435,7 +635,7 @@ async function checkActivityForAccount(prisma, accountId, decrypt, _getAccountId
             // using the app. Nothing waits on this cache: /users/metrics builds on
             // demand when it misses, and live events refresh open pages.
             const lastPrecompute = metricsPrecomputeAt.get(accountId) || 0;
-            if (Date.now() - lastPrecompute >= METRICS_PRECOMPUTE_INTERVAL_MS) {
+            if (!onlyUserId && Date.now() - lastPrecompute >= METRICS_PRECOMPUTE_INTERVAL_MS) {
                 try {
                     metricsPrecomputeAt.set(accountId, Date.now());
                     const {
@@ -552,16 +752,19 @@ async function checkAllAccounts(prisma, decrypt, getAccountId, INSTANCE_TYPE) {
                 durationMs: Date.now() - startedAt,
                 INSTANCE_TYPE,
             });
+            require("./jobStatus").noteRun("activityMonitor", { ok: true });
         } else {
             // Private mode: check default account
             const DEFAULT_ACCOUNT_ID = process.env.DEFAULT_ACCOUNT_ID || "default";
             await checkActivityForAccount(prisma, DEFAULT_ACCOUNT_ID, decrypt, getAccountId);
+            require("./jobStatus").noteRun("activityMonitor", { ok: true });
         }
     } catch (error) {
         // Same reasoning as above — checkActivityForAccount already logs its own
         // errors, but this outer catch existing at all meant something could
         // theoretically still fail invisibly above/around that call.
         heartbeat("checkAllAccounts:error", { message: error.message, stack: error.stack });
+        require("./jobStatus").noteRun("activityMonitor", { message: error.message, ok: false });
         console.warn("[ActivityMonitor] checkAllAccounts failed:", error.message);
     } finally {
         isAccountsPassRunning = false;
@@ -575,6 +778,7 @@ const METRICS_PRECOMPUTE_INTERVAL_MS = 5 * 60 * 1000;
 
 function scheduleActivityMonitor(prisma, decrypt, getAccountId, INSTANCE_TYPE) {
     heartbeat("scheduleActivityMonitor:init", { INSTANCE_TYPE });
+    monitorDeps = { decrypt, getAccountId, prisma };
     clearActivityMonitor();
 
     // Run immediately on startup to update library database
@@ -584,6 +788,14 @@ function scheduleActivityMonitor(prisma, decrypt, getAccountId, INSTANCE_TYPE) {
     activityTimer = setInterval(() => {
         checkAllAccounts(prisma, decrypt, getAccountId, INSTANCE_TYPE);
     }, CHECK_INTERVAL_MS);
+
+    stremioViewingTimer = setInterval(
+        () => readOpenStremioViewings(prisma, decrypt),
+        STREMIO_VIEWING_READ_MS
+    );
+    if (typeof stremioViewingTimer.unref === "function") {
+        stremioViewingTimer.unref();
+    }
 }
 
 // Send share notification to a user's Discord webhook
@@ -605,7 +817,9 @@ async function sendShareNotification(
 
 module.exports = {
     CHECK_INTERVAL_MS,
+    checkActivityForUser,
     clearActivityMonitor,
+    readOpenStremioViewings,
     scheduleActivityMonitor,
     sendShareNotification,
 };

@@ -127,7 +127,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, createProvider }) =>
                 const groupAddons = await prisma.groupAddon.findMany({
                     include: { addon: true },
                     orderBy: { position: "asc" },
-                    where: { groupId: group.id, isEnabled: true },
+                    where: { addon: { accountId }, groupId: group.id, isEnabled: true },
                 });
                 addonList = groupAddons.map((ga) => ({
                     manifestUrl: ga.addon.manifestUrl || null, // already encrypted at rest on Addon
@@ -311,7 +311,11 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, createProvider }) =>
                     error: "Target user is not connected to a provider (no auth key/token on file)",
                 });
             }
-            await provider.setAddons(collection);
+            // In the person's own queue, so it cannot land in the middle of a sync of theirs.
+            const { withPersonSync, personKey } = require("../utils/syncLock");
+            await withPersonSync(personKey(accountId, targetUserId), () =>
+                provider.setAddons(collection)
+            );
             await require("../utils/accountGuard").recordAssertedState(
                 prisma,
                 targetUserId,

@@ -7,9 +7,11 @@ const {
     findJellyfinUser,
     mountSignInSteps,
     sendError,
+    serverMatch,
 } = require("../utils/jellyfinConnect");
 const { serverKindLabel } = require("../providers/jellyfinAuth");
 const household = require("../utils/jellyfinProfiles");
+const { buildOpenTargets, validTitleId } = require("../utils/openTargets");
 
 // Admin side of Jellyfin-compatible servers: Add User and reconnecting a
 // person whose sign-in stopped working. See utils/jellyfinConnect.js for the
@@ -19,6 +21,12 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
 
     // POST /probe, /quick-connect, /quick-connect-status
     mountSignInSteps(router);
+
+    // Jellyfin servers on the Addons page, given to groups like an addon.
+    router.use(
+        "/household-servers",
+        require("./jellyfinHouseholdServers")({ getAccountId, prisma })
+    );
 
     // Sign in and either add a new person or reconnect an existing one.
     router.post("/connect", async (req, res) => {
@@ -198,9 +206,9 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
             select: { id: true },
             where: {
                 accountId: person.accountId,
-                id: { not: person.id },
-                jellyfinServerUrl: probe.serverUrl,
                 providerType: "jellyfin",
+                ...serverMatch(probe, login),
+                id: { not: person.id },
             },
         });
         if (!owners.length) {
@@ -219,6 +227,9 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
     // The password reaches bringHousehold without riding on the login object
     // that gets passed around and logged.
     const reqPassword = new WeakMap();
+
+    // The household as the person page shows it, "Their own rows" included.
+    const describeFor = (ownerId) => household.describeHousehold(prisma, ownerId, { decrypt });
 
     async function loadProfile(req, res) {
         const profile = await prisma.jellyfinProfile.findFirst({
@@ -663,6 +674,52 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
         }
     });
 
+    // The Live TV sources in this person's AIOStreams setup and how each
+    // stands (utils/liveTvWatch.js). Names only. One setup can be behind
+    // several people, and it is watched under one of them: anyone on the same
+    // setup sees the same lines.
+    router.get("/users/:id/live-tv", async (req, res) => {
+        try {
+            const accountId = getAccountId(req);
+            const { liveTvStatus } = require("../utils/liveTvWatch");
+            const person = await prisma.user.findFirst({
+                select: { aioConfigId: true, id: true, jellyfinServerUrl: true },
+                where: {
+                    accountId,
+                    id: String(req.params.id),
+                    jellyfinServerKind: "aiostreams",
+                    providerType: "jellyfin",
+                },
+            });
+            if (!person) {
+                return res.json({ sources: [] });
+            }
+            let sources = await liveTvStatus(prisma, accountId, person.id);
+            if (!sources.length && person.aioConfigId) {
+                const same = await prisma.user.findMany({
+                    select: { id: true },
+                    where: {
+                        accountId,
+                        aioConfigId: person.aioConfigId,
+                        jellyfinServerKind: "aiostreams",
+                        providerType: "jellyfin",
+                        ...serverMatch({ serverUrl: person.jellyfinServerUrl }),
+                        id: { not: person.id },
+                    },
+                });
+                for (const other of same) {
+                    sources = await liveTvStatus(prisma, accountId, other.id);
+                    if (sources.length) {
+                        break;
+                    }
+                }
+            }
+            res.json({ sources });
+        } catch (error) {
+            sendError(res, error, "Could not read Live TV");
+        }
+    });
+
     router.post("/users/:id/aio-test-search", async (req, res) => {
         try {
             res.json(
@@ -955,16 +1012,23 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
     // address and id, who uses it (their user id there - Swiftfin's link names
     // the user), and the server's own item for this title. On a real Jellyfin,
     // also the devices each of them has open in a Jellyfin app, for Play on.
-    const openItemCache = new Map(); // "<address>|<id>|<type>" -> { at, itemId }
     router.get("/open-targets", async (req, res) => {
         try {
             const accountId = getAccountId(req);
             const id = String(req.query.id || "");
             const type = req.query.type === "movie" ? "movie" : "series";
-            if (!/^(tt\d+|tmdb:\d+|tvdb:\d+|kitsu:\d+)$/.test(id)) {
+            if (!validTitleId(id)) {
                 return res.json({ devices: [], servers: [] });
             }
-            const people = await prisma.user.findMany({ where: { accountId } });
+            // personId: one person's sign-ins only (their Continue Watching card
+            // resumes on their own server, as them).
+            const personId =
+                typeof req.query.personId === "string" && req.query.personId
+                    ? req.query.personId
+                    : null;
+            const people = await prisma.user.findMany({
+                where: { accountId, ...(personId ? { id: personId } : {}) },
+            });
             const creds = await prisma.userProviderCredential
                 .findMany({
                     where: { providerType: "jellyfin", userId: { in: people.map((p) => p.id) } },
@@ -997,85 +1061,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
             const { makeCreateProvider } = require("../providers");
             const create = makeCreateProvider({ encrypt, prisma });
             const providerFor = (row) => create(row, { decrypt: (t) => decrypt(t, req), req });
-            const { encodePackedId } = require("../providers/jellyfin");
-            const servers = new Map();
-            const devices = [];
-            for (const row of rows) {
-                const address = String(row.jellyfinServerUrl).replace(/\/+$/, "");
-                const kind = row.jellyfinServerKind || "jellyfin";
-                let s = servers.get(address);
-                if (!s) {
-                    s = {
-                        address,
-                        itemId: null,
-                        kind,
-                        people: [],
-                        serverId: row.jellyfinServerId || null,
-                    };
-                    servers.set(address, s);
-                    if (kind === "aiostreams" || kind === "aiometadata") {
-                        s.itemId = encodePackedId({ base: id, kind: type }) || null;
-                    } else {
-                        const key = `${address}|${id}|${type}`;
-                        const hit = openItemCache.get(key);
-                        if (hit && Date.now() - hit.at < 10 * 60 * 1000) {
-                            s.itemId = hit.itemId;
-                        } else {
-                            s.itemId =
-                                (await providerFor(row)
-                                    ?.findItem(id, type)
-                                    .catch(() => null)) || null;
-                            openItemCache.set(key, { at: Date.now(), itemId: s.itemId });
-                            if (openItemCache.size > 2000) {
-                                openItemCache.delete(openItemCache.keys().next().value);
-                            }
-                        }
-                    }
-                }
-                if (!s.people.some((x) => x.userId === row.jellyfinUserId)) {
-                    s.people.push({ name: row.username, userId: row.jellyfinUserId || null });
-                }
-                if (kind === "jellyfin" && s.itemId) {
-                    const list =
-                        (await providerFor(row)
-                            ?.controllableSessions()
-                            .catch(() => [])) || [];
-                    for (const d of list) {
-                        devices.push({
-                            address,
-                            client: d.client,
-                            credentialId: row.__credentialId || null,
-                            device: d.device,
-                            itemId: s.itemId,
-                            person: row.username,
-                            personId: row.id,
-                            sessionId: d.id,
-                        });
-                    }
-                }
-            }
-            // Infuse opens a title by its TMDB id; Cinemeta carries it for IMDb ids.
-            let tmdbId = id.startsWith("tmdb:") ? id.slice(5) : null;
-            if (!tmdbId && /^tt\d+$/.test(id) && servers.size) {
-                const key = `tmdb|${type}|${id}`;
-                const hit = openItemCache.get(key);
-                if (hit && Date.now() - hit.at < 24 * 60 * 60 * 1000) {
-                    tmdbId = hit.itemId;
-                } else {
-                    try {
-                        const r = await fetch(
-                            `https://v3-cinemeta.strem.io/meta/${type}/${id}.json`,
-                            { signal: AbortSignal.timeout(5000) }
-                        );
-                        const m = r.ok ? (await r.json())?.meta : null;
-                        tmdbId = m?.moviedb_id ? String(m.moviedb_id) : null;
-                    } catch {
-                        tmdbId = null;
-                    }
-                    openItemCache.set(key, { at: Date.now(), itemId: tmdbId });
-                }
-            }
-            res.json({ devices, servers: [...servers.values()], tmdbId });
+            res.json(await buildOpenTargets({ id, providerFor, rows, type }));
         } catch (error) {
             console.warn("[jellyfin] open targets failed:", error?.message);
             res.json({ devices: [], servers: [] });
@@ -1201,13 +1187,26 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
             if (!person) {
                 return res.status(404).json({ error: "User not found" });
             }
-            const profiles =
-                person.providerType === "jellyfin"
-                    ? await household.describeHousehold(prisma, person.id)
-                    : [];
+            // Anyone added on the server's own page since: picked up as the card opens.
+            let main = null;
+            if (person.providerType === "jellyfin") {
+                const owner = await prisma.user.findFirst({ where: { id: person.id } });
+                await household
+                    .refreshHousehold(prisma, decrypt, encrypt, owner, { minIntervalMs: 10 * 1000 })
+                    .catch((e) => console.warn("[Jellyfin] household check failed:", e?.message));
+                main = await household.describeMain(decrypt, owner).catch(() => null);
+            }
+            await household
+                .repairEchoedHouseholds(prisma, accountId)
+                .catch((e) => console.warn("[Jellyfin] household tidy failed:", e?.message));
+            const profiles = person.providerType === "jellyfin" ? await describeFor(person.id) : [];
             const membership = await prisma.jellyfinProfile.findFirst({
+                orderBy: { createdAt: "asc" },
                 where: { accountId, ownUserId: person.id },
             });
+            // Someone separated out of a household belongs to it; they do not run another.
+            const separatedMember =
+                !!membership && (await household.isSeparatedMember(prisma, person.id));
             let partOf = null;
             if (membership) {
                 const owner = await prisma.user.findFirst({
@@ -1232,23 +1231,37 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
             // utils/aiometadataHousehold.js) - PINs on AIOMetadata only once it has them.
             const aiom = require("../utils/aiometadataHousehold");
             const canManage =
-                require("../utils/aioHousehold").canManage(full) || aiom.canManage(full);
+                !separatedMember &&
+                (require("../utils/aioHousehold").canManage(full) || aiom.canManage(full));
             const canPin =
                 canManage &&
                 (full.jellyfinServerKind !== "aiometadata" || (await aiom.hasPins(full)));
             // Who is kept separate, with their own sign-in address (AIOStreams only).
             const personal =
                 full.jellyfinServerKind === "aiostreams" && profiles.length
-                    ? await require("../utils/aioHousehold").personalSettings(
+                    ? // Matched by Jellyfin user id, which the card's rows don't carry.
+                      await require("../utils/aioHousehold").personalSettings(
                           decrypt,
                           { ...full, accountId },
-                          profiles
+                          await prisma.jellyfinProfile.findMany({
+                              select: { id: true, jellyfinUserId: true },
+                              where: {
+                                  id: { in: profiles.map((p) => p.id) },
+                                  ownerUserId: person.id,
+                              },
+                          })
                       )
                     : null;
+            // A protected AIOStreams takes these changes only on its own page.
+            const managedOn = canManage
+                ? await require("../utils/aioHousehold").protectedPage(full)
+                : null;
             res.json({
                 canManage,
                 canPin,
                 kind: person.jellyfinServerKind || null,
+                main,
+                managedOn,
                 partOf,
                 personal,
                 profiles,
@@ -1288,13 +1301,9 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
                               separate: req.body?.separate === true,
                           }
                       );
-            res.json({
-                success: true,
-                ...result,
-                profiles: await household.describeHousehold(prisma, owner.id),
-            });
+            res.json({ success: true, ...result, profiles: await describeFor(owner.id) });
         } catch (error) {
-            sendError(res, error, "Could not add the household user");
+            sendError(res, error, "Could not add the profile");
         }
     });
 
@@ -1323,11 +1332,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
                           found.profile,
                           req.body?.pin ?? null
                       );
-            res.json({
-                success: true,
-                ...result,
-                profiles: await household.describeHousehold(prisma, found.owner.id),
-            });
+            res.json({ success: true, ...result, profiles: await describeFor(found.owner.id) });
         } catch (error) {
             sendError(res, error, "Could not change the PIN");
         }
@@ -1344,7 +1349,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
             if (found.owner.jellyfinServerKind !== "aiostreams") {
                 return res
                     .status(400)
-                    .json({ error: "Only AIOStreams household users can be kept separate" });
+                    .json({ error: "Only AIOStreams profiles can be kept separate" });
             }
             const personal = await require("../utils/aioHousehold").setPersonaSeparation(
                 prisma,
@@ -1353,13 +1358,54 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
                 found.profile,
                 String(req.body?.mode || "")
             );
-            res.json({
-                personal,
-                profiles: await household.describeHousehold(prisma, found.owner.id),
-                success: true,
-            });
+            res.json({ personal, profiles: await describeFor(found.owner.id), success: true });
         } catch (error) {
             sendError(res, error, "Could not change that sign-in address");
+        }
+    });
+
+    // "Their own rows": a household user gets AIOMetadata's Recommendations and
+    // their own lists in Jellyfin apps (utils/aioProfileVariants.js). The choice
+    // is kept first; if AIOStreams can't take the change now, the 30-minute
+    // check tries again.
+    router.put("/household/:profileId/own-rows", async (req, res) => {
+        try {
+            const found = await loadProfile(req, res);
+            if (!found) {
+                return;
+            }
+            if (found.owner.jellyfinServerKind !== "aiostreams") {
+                return res
+                    .status(400)
+                    .json({ error: "Only AIOStreams profiles can have rows of their own" });
+            }
+            const on = req.body?.enabled === true;
+            const rows = require("../utils/aioProfileVariants");
+            await rows.saveOwnRowsChoice(prisma, found.profile.accountId, found.profile.id, on);
+            let error = null;
+            try {
+                await rows.setOwnRowsVariant(prisma, decrypt, found.owner, found.profile, on);
+            } catch (e) {
+                error = e?.message || "AIOStreams refused the change";
+                // Switched off but still in AIOStreams: the 30-minute check takes it away once it can.
+                if (!on) {
+                    await rows
+                        .saveOwnRowsChoice(
+                            prisma,
+                            found.profile.accountId,
+                            found.profile.id,
+                            "remove"
+                        )
+                        .catch(() => {});
+                }
+            }
+            res.json({
+                profiles: await describeFor(found.owner.id),
+                success: !error,
+                ...(error ? { error } : {}),
+            });
+        } catch (error) {
+            sendError(res, error, "Could not change their rows");
         }
     });
 
@@ -1369,11 +1415,25 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
             if (!found) {
                 return;
             }
-            await household.setTracked(prisma, found.profile, req.body?.tracked !== false);
-            res.json({
-                profiles: await household.describeHousehold(prisma, found.owner.id),
-                success: true,
-            });
+            const tracked = req.body?.tracked !== false;
+            await household.setTracked(prisma, found.profile, tracked);
+            // Someone who isn't tracked has no rows of their own in AIOStreams; tracked again, the choice comes back.
+            if (found.owner.jellyfinServerKind === "aiostreams") {
+                const rows = require("../utils/aioProfileVariants");
+                rows.ownRowsChoices(prisma, found.profile.accountId)
+                    .then(
+                        (choices) =>
+                            choices[found.profile.id] === true &&
+                            rows.syncOwnRows(prisma, decrypt, found.owner, {
+                                ...found.profile,
+                                skip: !tracked,
+                            })
+                    )
+                    .catch((e) =>
+                        console.warn("[Jellyfin] own rows after tracking change:", e?.message)
+                    );
+            }
+            res.json({ profiles: await describeFor(found.owner.id), success: true });
         } catch (error) {
             sendError(res, error, "Could not change that profile");
         }
@@ -1390,10 +1450,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
                 password: String(req.body?.password ?? ""),
                 pin: req.body?.pin ? String(req.body.pin) : null,
             });
-            res.json({
-                profiles: await household.describeHousehold(prisma, found.owner.id),
-                success: true,
-            });
+            res.json({ profiles: await describeFor(found.owner.id), success: true });
         } catch (error) {
             sendError(res, error, "Could not sign that profile in");
         }
@@ -1406,11 +1463,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
                 return;
             }
             const result = await household.separateProfile(prisma, found);
-            res.json({
-                success: true,
-                ...result,
-                profiles: await household.describeHousehold(prisma, found.owner.id),
-            });
+            res.json({ success: true, ...result, profiles: await describeFor(found.owner.id) });
         } catch (error) {
             sendError(res, error, "Could not separate that profile");
         }
@@ -1423,11 +1476,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt, assignUserToGroup })
                 return;
             }
             const result = await household.mergeProfileBack(prisma, found);
-            res.json({
-                success: true,
-                ...result,
-                profiles: await household.describeHousehold(prisma, found.owner.id),
-            });
+            res.json({ success: true, ...result, profiles: await describeFor(found.owner.id) });
         } catch (error) {
             sendError(res, error, "Could not merge that profile back");
         }

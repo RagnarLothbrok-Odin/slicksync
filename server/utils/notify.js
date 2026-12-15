@@ -1,9 +1,8 @@
-const https = require("node:https");
 const { getUserAvatarUrl } = require("./avatarUtils");
 const { fetchKitsuMetadata } = require("./kitsuUtils");
 const { fetchOmdbRatings } = require("./omdb");
 
-// A webhook or ntfy address is typed in by whoever set the notification up,
+// A webhook address is typed in by whoever set the notification up,
 // so before anything is sent it gets the same check as every other address
 // the server contacts for someone (see safeUrl.js): a household's install
 // may post to a server on its own network, an instance serving strangers
@@ -34,28 +33,23 @@ async function postDiscord(webhookUrl, content, options = {}) {
             payload.avatar_url = options.avatar_url;
         }
 
-        const body = JSON.stringify(payload);
-        const httpOptions = {
-            headers: {
-                "Content-Length": Buffer.byteLength(body),
-                "Content-Type": "application/json",
+        // safeFetch checks the address at the moment it connects (see postDiscordFile).
+        const { safeFetch, instancePolicy } = require("./safeUrl");
+        const res = await safeFetch(
+            url.href,
+            {
+                body: JSON.stringify(payload),
+                headers: { "Content-Type": "application/json" },
+                method: "POST",
+                // A webhook that never answers must not hold up whatever sent it.
+                signal: AbortSignal.timeout(15_000),
             },
-            hostname: url.hostname,
-            method: "POST",
-            path: url.pathname + url.search,
-        };
-        await new Promise((resolve, reject) => {
-            const req = https.request(httpOptions, (res) => {
-                res.on("data", () => undefined);
-                res.on("end", resolve);
-            });
-            req.on("error", reject);
-            req.write(body);
-            req.end();
-        });
-    } catch {
-        // Optional remote data does not prevent the current operation from completing.
-    }
+            { ...instancePolicy(), maxRedirects: 0 }
+        );
+        try {
+            await res.body?.cancel();
+        } catch {}
+    } catch {}
 }
 
 // In-memory cache for fetchMetadata results, keyed by itemId+itemType+videoId.
@@ -288,6 +282,8 @@ async function fetchMetadata(itemId, itemType, videoId, omdbApiKey, omdbOpts) {
                             .filter((v) => v.season !== 0 && v.season != null && v.episode != null)
                             .map((v) => ({
                                 episode: v.episode,
+                                // The episode's own summary, for the details window's tiles.
+                                overview: v.overview || v.description || null,
                                 released: v.released || null,
                                 season: v.season,
                                 thumbnail: v.thumbnail || null,
@@ -875,38 +871,24 @@ async function postDiscordFile(webhookUrl, buffer, filename, content) {
             form.append("payload_json", JSON.stringify({ content }));
         }
         form.append("files[0]", new Blob([buffer], { type: "image/png" }), filename);
-        await mayContact(webhookUrl);
-        const res = await fetch(webhookUrl, { body: form, method: "POST", redirect: "error" });
+        // Encoded here and sent through safeFetch, which checks the address at
+        // the moment it connects: a check before a plain fetch can be dodged by a
+        // name that resolves somewhere else the second time.
+        const encoded = new Response(form);
+        const { safeFetch, instancePolicy } = require("./safeUrl");
+        const res = await safeFetch(
+            webhookUrl,
+            {
+                body: Buffer.from(await encoded.arrayBuffer()),
+                headers: { "Content-Type": encoded.headers.get("content-type") },
+                method: "POST",
+                signal: AbortSignal.timeout(30_000),
+            },
+            { ...instancePolicy(), maxRedirects: 0 }
+        );
         return res.ok;
     } catch {
         return false;
-    }
-}
-
-async function postNtfy(ntfyUrl, topic, { title, message, priority = "default", tags = [] } = {}) {
-    try {
-        if (!(ntfyUrl && topic)) {
-            return;
-        }
-        const base = String(ntfyUrl).replace(/\/+$/, "");
-        const url = `${base}/${encodeURIComponent(topic)}`;
-        const headers = { "Content-Type": "text/plain; charset=utf-8" };
-        if (title) {
-            headers.Title = title;
-        }
-        if (priority) {
-            headers.Priority = priority;
-        }
-        if (Array.isArray(tags) && tags.length) {
-            headers.Tags = tags.join(",");
-        }
-        await require("./safeUrl").safeFetch(
-            url,
-            { body: message || "", headers, method: "POST" },
-            require("./safeUrl").instancePolicy()
-        );
-    } catch {
-        // A failed notification delivery must not interrupt the operation being reported.
     }
 }
 
@@ -915,7 +897,6 @@ module.exports = {
     fetchMetadata,
     postDiscord,
     postDiscordFile,
-    postNtfy,
     sendActivityNotification,
     sendShareNotification,
     sendSyncNotification,

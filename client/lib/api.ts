@@ -7,6 +7,10 @@ import type { PlaybackEvidence } from "./playback";
 // Otherwise use the explicit URL (useful for production or different ports)
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 
+import type { PushTestResult } from "@/lib/pushDevices";
+import { loginUrlFor } from "./safeNextPath";
+import type { HistoryImportFileResult } from "./user-api";
+
 export class ApiError extends Error {
     code?: string;
     data?: ErrorPayload;
@@ -52,6 +56,8 @@ export interface ProfilesView {
         name: string | null;
         color: string | null;
         usesPrimaryAddons: boolean;
+        /** A Stremio profile with a PIN nobody has entered here yet, so it cannot be read. */
+        locked?: boolean;
         /** Who it counts for; null when it is not counted. */
         ownerId: string | null;
         ownPersonId: string | null;
@@ -59,8 +65,10 @@ export interface ProfilesView {
         titles: { movies: number; episodes: number };
         merged: { id: string; donorUsername: string; createdAt: string } | null;
         /** Whose limits its Limits pill opens: its own person's id, or its own as a merged profile. */
-        limitId?: string;
+        limitId?: string | null;
     }>;
+    /** Whose profiles these are. Missing from an older server: Nuvio. */
+    provider?: "nuvio" | "stremio";
     removedUserId?: string | null;
 }
 
@@ -107,6 +115,93 @@ interface FetchOptions extends RequestInit {
     token?: string;
 }
 
+// A read that fails because the connection blipped, or because the server is
+// restarting for an update, quietly tries again before it is called a failure.
+// Reads only (GET/HEAD): nothing that changes anything is ever sent twice.
+const READ_RETRY_DELAYS_MS = [1000, 3000];
+
+/** The reverse proxy's own answer while a container is being recreated: plain text, not SlickSync's JSON. */
+async function isProxyNotFound(response: Response): Promise<boolean> {
+    if (response.status !== 404) {
+        return false;
+    }
+    const type = response.headers.get("content-type") || "";
+    if (type.includes("json") || type.includes("html")) {
+        return false;
+    }
+    try {
+        return (await response.clone().text()).trim().toLowerCase() === "404 page not found";
+    } catch {
+        return false;
+    }
+}
+
+/** A wait that ends early, and says so, when the caller aborts. */
+function waitOrAbort(ms: number, signal?: AbortSignal | null): Promise<boolean> {
+    return new Promise((resolve) => {
+        if (signal?.aborted) {
+            return resolve(false);
+        }
+        const done = (ok: boolean) => {
+            clearTimeout(t);
+            signal?.removeEventListener("abort", onAbort);
+            resolve(ok);
+        };
+        const onAbort = () => done(false);
+        const t = setTimeout(() => done(true), ms);
+        signal?.addEventListener("abort", onAbort);
+    });
+}
+
+async function fetchWithReadRetry(
+    url: string,
+    init: RequestInit,
+    method: string
+): Promise<Response> {
+    if (method !== "GET" && method !== "HEAD") {
+        return fetch(url, init);
+    }
+    const signal = init.signal;
+    for (let attempt = 0; ; attempt++) {
+        const last = attempt >= READ_RETRY_DELAYS_MS.length;
+        let response: Response | null = null;
+        let failure: unknown = null;
+        try {
+            response = await fetch(url, init);
+        } catch (err) {
+            failure = err;
+        }
+        if (response) {
+            const blip =
+                response.status === 502 ||
+                response.status === 503 ||
+                response.status === 504 ||
+                (await isProxyNotFound(response));
+            if (!blip || last) {
+                return response;
+            }
+        } else {
+            // A caller's own abort, a browser that says it is offline (the offline strip
+            // handles that), or the last try: the failure is the answer.
+            const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+            if (
+                last ||
+                signal?.aborted ||
+                offline ||
+                (failure as { name?: string })?.name === "AbortError"
+            ) {
+                throw failure;
+            }
+        }
+        if (!(await waitOrAbort(READ_RETRY_DELAYS_MS[attempt], signal))) {
+            if (response) {
+                return response;
+            }
+            throw failure;
+        }
+    }
+}
+
 // Helper to get CSRF token from cookies (for non-GET requests)
 function getCsrfToken(): string | null {
     if (typeof window === "undefined") {
@@ -127,6 +222,8 @@ function getCsrfToken(): string | null {
 // the window only has to cover the distance between hovering a poster and
 // opening it.
 const MEDIA_DETAILS_TTL_MS = 90 * 1000;
+// How long the details window waits for an answer before saying it has none.
+const MEDIA_DETAILS_WAIT_MS = 15 * 1000;
 const MEDIA_DETAILS_MAX = 60;
 const mediaDetailsCache = new Map<string, { at: number; promise: Promise<MediaDetails | null> }>();
 
@@ -177,7 +274,15 @@ class ApiClient {
     // the page that mutated refetches anyway, but another page showing that
     // resource next would otherwise open on the pre-change copy - a group
     // recoloured from the Groups list opened its own page in the old colour.
-    private readonly lastKnown = new Map<string, unknown>();
+    private lastKnown = new Map<string, unknown>();
+    // Pages warmed ahead of a click (prefetchUser / prefetchAddon): the GETs a
+    // person's or addon's page makes when it opens, started while the pointer
+    // rests on its card. The page's first read of the same endpoint takes the
+    // warm answer instead of starting over; one request per endpoint at a time,
+    // gone after a minute or on any change, and a failure is never kept.
+    private warm = new Map<string, { at: number; promise: Promise<unknown> }>();
+    private warming = false;
+    private static readonly WARM_TTL_MS = 60 * 1000;
     private lastKnownRestored = false;
     // Set when a response lands, so going to the background only writes the
     // snapshot again when something in it changed.
@@ -357,6 +462,7 @@ class ApiClient {
         if (method !== "GET") {
             return this.fetchImpl<T>(endpoint, options).finally(() => {
                 this.recentGets.clear();
+                this.warm.clear();
                 const path = endpoint.split("?")[0];
                 for (const k of Array.from(this.lastKnown.keys())) {
                     if (k.startsWith(`${path}::`) || k.startsWith(`${path}?`)) {
@@ -367,6 +473,18 @@ class ApiClient {
             });
         }
         const key = `${endpoint}::${options.token || this.getToken() || ""}`;
+
+        // A page asking for something already warmed takes that answer (once).
+        const warmed = this.warm.get(key);
+        if (warmed) {
+            if (!this.warming) {
+                this.warm.delete(key);
+            }
+            if (Date.now() - warmed.at < ApiClient.WARM_TTL_MS) {
+                return warmed.promise as Promise<T>;
+            }
+            this.warm.delete(key);
+        }
 
         const inFlight = this.inFlightGets.get(key);
         if (inFlight) {
@@ -389,7 +507,30 @@ class ApiClient {
                 this.inFlightGets.delete(key);
             });
         this.inFlightGets.set(key, promise);
+        if (this.warming) {
+            this.warm.set(key, { at: Date.now(), promise });
+            promise.catch(() => {
+                if (this.warm.get(key)?.promise === promise) {
+                    this.warm.delete(key);
+                }
+            });
+        }
         return promise;
+    }
+
+    /** Runs the given GET calls in "warm" mode (see `warm` above). */
+    private warmUp(calls: Array<() => Promise<unknown>>) {
+        if (typeof window === "undefined") {
+            return;
+        }
+        this.warming = true;
+        try {
+            for (const call of calls) {
+                call().catch(() => {});
+            }
+        } finally {
+            this.warming = false;
+        }
     }
 
     private async fetchImpl<T>(endpoint: string, options: FetchOptions = {}): Promise<T> {
@@ -413,12 +554,16 @@ class ApiClient {
         }
 
         try {
-            const response = await fetch(`${API_BASE}${endpoint}`, {
-                cache: "no-store",
-                credentials: "include",
-                ...options,
-                headers,
-            });
+            const response = await fetchWithReadRetry(
+                `${API_BASE}${endpoint}`,
+                {
+                    cache: "no-store",
+                    credentials: "include",
+                    ...options,
+                    headers,
+                },
+                method
+            );
 
             if (!response.ok) {
                 let errorData: ErrorPayload;
@@ -479,10 +624,14 @@ class ApiClient {
 
                     if (!isAuthEndpoint) {
                         this.clearToken();
+                        // The member area is /user and what is under it - not /users, which is the admin's people page.
+                        const path = window.location.pathname;
                         const isUserRoute =
-                            window.location.pathname.startsWith("/user") ||
-                            window.location.pathname.startsWith("/invite");
-                        window.location.href = `/login?mode=${isUserRoute ? "user" : "admin"}`;
+                            path === "/user" ||
+                            path.startsWith("/user/") ||
+                            path.startsWith("/invite");
+                        // Carries the page they were on, so signing in again lands back on it.
+                        window.location.href = loginUrlFor(isUserRoute ? "user" : "admin");
                     }
                 }
 
@@ -674,6 +823,11 @@ class ApiClient {
         return this.fetch<User[]>("/users");
     }
 
+    /** Just what the Dashboard's Needs you tiles read (see NeedsYouAnswer). */
+    async getNeedsYou() {
+        return this.fetch<NeedsYouAnswer>("/users/needs");
+    }
+
     async getUser(id: string) {
         return this.fetch<User>(`/users/${id}`);
     }
@@ -826,6 +980,14 @@ class ApiClient {
         return this.fetch<ProfilesView>(
             `/users/${encodeURIComponent(id)}/profiles/${profileIndex}/own-person`,
             { method: "POST" }
+        );
+    }
+
+    // Open a Stremio profile that has a PIN.
+    async unlockProfile(id: string, profileIndex: number, pin: string) {
+        return this.fetch<ProfilesView>(
+            `/users/${encodeURIComponent(id)}/profiles/${profileIndex}/unlock`,
+            { body: JSON.stringify({ pin }), method: "POST" }
         );
     }
 
@@ -1055,8 +1217,17 @@ class ApiClient {
     /** A series' episode list grouped by season, with watched state. Lazy -
      *  the detail modal only asks when someone expands the season list. */
     async getMediaEpisodes(itemId: string) {
-        return this.fetch<{ seasons: SeriesSeason[] }>(
-            `/users/media-episodes?itemId=${encodeURIComponent(itemId)}`
+        return this.fetch<{
+            seasons: SeriesSeason[];
+            runtime?: number | null;
+            resume?: EpisodeResume | null;
+        }>(`/users/media-episodes?itemId=${encodeURIComponent(itemId)}`);
+    }
+
+    /** Each episode's own length in minutes (TMDb); {} without a TMDb key. */
+    async getEpisodeLengths(itemId: string, season: number) {
+        return this.fetch<{ lengths: Record<string, number> }>(
+            `/users/media-episodes/lengths?itemId=${encodeURIComponent(itemId)}&season=${season}`
         );
     }
 
@@ -1494,6 +1665,7 @@ class ApiClient {
         return this.fetch<{
             addons: Array<{
                 id: string | null;
+                manifestId?: string | null;
                 name: string;
                 description: string;
                 version: string | null;
@@ -1756,6 +1928,7 @@ class ApiClient {
         // IMPORTANT: Use null instead of undefined so JSON.stringify includes the key
         // Backend treats null/undefined as unlimited (0)
         const payload = {
+            autoApprove: data.autoApprove ?? false,
             expiresAt: data.expiresAt || null,
             groupName: data.groupName || null,
             jellyfinServerKey: data.jellyfinServerKey || null,
@@ -1777,6 +1950,7 @@ class ApiClient {
         // Map frontend field names to backend field names
         // Use null instead of undefined so JSON.stringify includes the key
         const payload: Partial<{
+            autoApprove: boolean;
             name: string | null;
             groupName: string | null;
             maxUses: number | null;
@@ -1803,6 +1977,9 @@ class ApiClient {
         }
         if (data.syncOnJoin !== undefined) {
             payload.syncOnJoin = data.syncOnJoin;
+        }
+        if (data.autoApprove !== undefined) {
+            payload.autoApprove = data.autoApprove;
         }
         if (data.jellyfinServerKey !== undefined) {
             payload.jellyfinServerKey = data.jellyfinServerKey || null;
@@ -1831,7 +2008,9 @@ class ApiClient {
     }
 
     async deleteInvitation(id: string) {
-        return this.fetch(`/invitations/${id}`, { method: "DELETE" });
+        return this.fetch<{ message?: string; trashId?: string | null }>(`/invitations/${id}`, {
+            method: "DELETE",
+        });
     }
 
     async getInvitationRequests(id: string) {
@@ -2326,6 +2505,56 @@ class ApiClient {
         });
     }
 
+    // The bell's cleared / dismissed / read state, kept per account so Clear on
+    // one device clears every device (server/utils/bellState.js).
+    async getBellState() {
+        return this.fetch<BellState>("/users/notifications/state");
+    }
+
+    // { clearAll: true } is Clear (stored rows included); dismiss/read add ids.
+    async updateBellState(change: { clearAll?: boolean; dismiss?: string[]; read?: string[] }) {
+        return this.fetch<BellState>("/users/notifications/state", {
+            body: JSON.stringify(change),
+            method: "POST",
+        });
+    }
+
+    // Clear on the bell, undoable: the server holds what Clear removes in the
+    // Trash and hands back its id (server/routes/settings.js, utils/trash.js).
+    async clearBell() {
+        return this.fetch<{ state: BellState; trashId: string | null }>("/settings/bell/clear", {
+            method: "POST",
+        });
+    }
+
+    // Where Vault alerts go; only what differs from "everything on" is stored.
+    async getVaultAlerts() {
+        return this.fetch<{ push: boolean; bell: boolean; discord: boolean }>(
+            "/settings/vault-alerts"
+        );
+    }
+    async setVaultAlerts(change: { push?: boolean; bell?: boolean; discord?: boolean }) {
+        return this.fetch<{ push: boolean; bell: boolean; discord: boolean }>(
+            "/settings/vault-alerts",
+            { body: JSON.stringify(change), method: "POST" }
+        );
+    }
+
+    // The background jobs and when each last ran (Maintenance). `available` is
+    // false on the public multi-tenant instance, where they are not shown.
+    async getBackgroundJobs() {
+        return this.fetch<{
+            available: boolean;
+            jobs: Array<{
+                name: string;
+                label: string;
+                ok: boolean;
+                lastRunAt: string;
+                message: string | null;
+            }>;
+        }>("/settings/jobs");
+    }
+
     // PWA web-push
     async getPushVapidKey() {
         return this.fetch<{ enabled: boolean; publicKey: string | null }>("/push/vapid-key");
@@ -2358,6 +2587,11 @@ class ApiClient {
 
     async revokePushDevice(id: string) {
         return this.fetch<{ success: boolean }>(`/push/devices/${id}`, { method: "DELETE" });
+    }
+
+    /** A real test push to every device on the account, answered device by device. */
+    async sendTestPush() {
+        return this.fetch<{ results: PushTestResult[] }>("/push/test", { method: "POST" });
     }
 
     async repairAddons() {
@@ -2432,14 +2666,21 @@ class ApiClient {
                 label: string;
                 deletedAt: string;
                 expiresInDays: number;
+                /** A person whose end date has passed: they come back only with a new one. */
+                membershipEnded?: boolean;
+                endedOn?: string;
             }>
         >("/settings/trash");
     }
 
-    async restoreFromTrash(trashId: string) {
-        return this.fetch<{ kind: string; label: string }>(
+    /** `days` (0 = no end date) is for a person whose membership ended. */
+    async restoreFromTrash(trashId: string, options?: { days: number }) {
+        return this.fetch<{ kind: string; label: string; expiresAt?: string | null }>(
             `/settings/trash/${encodeURIComponent(trashId)}/restore`,
-            { method: "POST" }
+            {
+                method: "POST",
+                ...(options ? { body: JSON.stringify(options) } : {}),
+            }
         );
     }
 
@@ -2589,7 +2830,7 @@ class ApiClient {
     }
 
     async reloadAllAddons() {
-        return this.fetch<{ reloaded: number }>("/addons/reload-all", { method: "POST" });
+        return this.fetch<ReloadAllResult>("/addons/reload-all", { method: "POST" });
     }
 
     // Import/Export
@@ -2674,11 +2915,12 @@ class ApiClient {
         );
     }
 
-    async importUserHistory(userId: string, file: File) {
+    // dryRun reports what would be added without writing anything (a preview).
+    async importUserHistory(userId: string, file: File, dryRun = false) {
         const formData = new FormData();
         formData.append("file", file);
         const response = await fetch(
-            `${API_BASE}/users/${encodeURIComponent(userId)}/import-history`,
+            `${API_BASE}/users/${encodeURIComponent(userId)}/import-history${dryRun ? "?dryRun=1" : ""}`,
             {
                 body: formData,
                 credentials: "include",
@@ -2688,16 +2930,12 @@ class ApiClient {
         );
         if (!response.ok) {
             const error = await response.json().catch(() => ({ error: "Import failed" }));
-            throw new Error(error.error || `HTTP ${response.status}`);
+            // The status rides along so a caller can tell "nothing importable in that file" (400) from a real failure.
+            throw Object.assign(new Error(error.error || `HTTP ${response.status}`), {
+                status: response.status,
+            });
         }
-        return response.json() as Promise<{
-            imported: number;
-            skipped: number;
-            skippedEpisodes?: number;
-            totalRows: number;
-            truncated: boolean;
-            unresolvedTitles: string[];
-        }>;
+        return response.json() as Promise<HistoryImportFileResult & { imported: number }>;
     }
 
     // Letterboxd-import-compatible CSV export for one household member - a
@@ -3094,6 +3332,20 @@ class ApiClient {
     }
 
     // Opt-in: Vault key changes also update this AIOStreams person's debrid keys.
+    // "Update their rows when catalogs change" (server/utils/traxCatalogFollow.js): per person, off to start with.
+    async getTraxFollowCatalogs(userId: string) {
+        return this.fetch<{ on: boolean }>(
+            `/users/${encodeURIComponent(userId)}/trax-follow-catalogs`
+        );
+    }
+
+    async setTraxFollowCatalogs(userId: string, on: boolean) {
+        return this.fetch<{ on: boolean }>(
+            `/users/${encodeURIComponent(userId)}/trax-follow-catalogs`,
+            { body: JSON.stringify({ on }), method: "PUT" }
+        );
+    }
+
     async getAioRotateKeys(userId: string) {
         return this.fetch<{ available: boolean; canWrite?: boolean; enabled?: boolean }>(
             `/jellyfin/users/${encodeURIComponent(userId)}/aio-rotate-keys`
@@ -3111,6 +3363,13 @@ class ApiClient {
     async getAioHealth(userId: string, range: "24h" | "7d" = "24h") {
         return this.fetch<AioHealth>(
             `/jellyfin/users/${encodeURIComponent(userId)}/aio-health?range=${range}`
+        );
+    }
+
+    // The Live TV sources in their AIOStreams setup and how each stands (server/utils/liveTvWatch.js).
+    async getLiveTv(userId: string) {
+        return this.fetch<{ sources: LiveTvSource[] }>(
+            `/jellyfin/users/${encodeURIComponent(userId)}/live-tv`
         );
     }
 
@@ -3263,9 +3522,10 @@ class ApiClient {
 
     // AIOStreams servers people here sign in to, for "Open in AIOStreams".
     // "Open in …" on a title (lib/openWith.ts): servers, item ids, Play on devices.
-    async getOpenTargets(id: string, type: "movie" | "series") {
+    // personId: that person's own sign-ins only (their Continue Watching card).
+    async getOpenTargets(id: string, type: "movie" | "series", personId?: string) {
         return this.fetch<import("./openWith").OpenTargets>(
-            `/jellyfin/open-targets?id=${encodeURIComponent(id)}&type=${type}`
+            `/jellyfin/open-targets?id=${encodeURIComponent(id)}&type=${type}${personId ? `&personId=${encodeURIComponent(personId)}` : ""}`
         );
     }
 
@@ -3300,6 +3560,13 @@ class ApiClient {
             body: JSON.stringify(body),
             method: "PUT",
         });
+    }
+
+    // What each sync changed on their accounts (server/utils/syncLog.js).
+    async getSyncHistory(userId: string) {
+        return this.fetch<{ entries: SyncHistoryEntry[] }>(
+            `/users/${encodeURIComponent(userId)}/sync-history`
+        );
     }
 
     // Their AIOStreams configuration's history (server/utils/aioConfigHistory.js).
@@ -3337,9 +3604,54 @@ class ApiClient {
         );
     }
 
+    // Limits for everyone in a group (server/utils/groupLimits.js): same shapes as a person's.
+    async getGroupScreenTime(groupId: string) {
+        return this.fetch<ScreenTimeView>(`/groups/${encodeURIComponent(groupId)}/screen-time`);
+    }
+
+    async setGroupScreenTime(groupId: string, limit: ScreenTimeLimit | null) {
+        return this.fetch<ScreenTimeView>(`/groups/${encodeURIComponent(groupId)}/screen-time`, {
+            body: JSON.stringify({ limit }),
+            method: "PUT",
+        });
+    }
+
+    async getGroupAgeLimit(groupId: string) {
+        return this.fetch<AgeLimitView>(`/groups/${encodeURIComponent(groupId)}/age-limit`);
+    }
+
+    async setGroupAgeLimit(groupId: string, value: number | null, blockUnrated?: boolean) {
+        return this.fetch<AgeLimitView>(`/groups/${encodeURIComponent(groupId)}/age-limit`, {
+            body: JSON.stringify({
+                value,
+                ...(blockUnrated === undefined ? {} : { blockUnrated }),
+            }),
+            method: "PUT",
+        });
+    }
+
+    /** "Switch everyone off": whether it is on, and how many people it switched off. */
+    async getGroupSwitchOff(groupId: string) {
+        return this.fetch<{ on: boolean; count: number }>(
+            `/groups/${encodeURIComponent(groupId)}/switch-off`
+        );
+    }
+
+    async setGroupSwitchOff(groupId: string, on: boolean) {
+        return this.fetch<{ on: boolean; count: number }>(
+            `/groups/${encodeURIComponent(groupId)}/switch-off`,
+            { body: JSON.stringify({ on }), method: "PUT" }
+        );
+    }
+
     /** Who has a limit or a pause, for the Limits pills on the Users page (by person or profile id). */
     async getLimitsOverview() {
         return this.fetch<Record<string, LimitsSummary>>("/users/screen-time/overview");
+    }
+
+    /** Which groups set a limit, for the Limits pills on the Groups list (by group id). */
+    async getGroupLimitsOverview() {
+        return this.fetch<Record<string, LimitsSummary>>("/groups/limits/overview");
     }
 
     /** An age limit for anyone: a real Jellyfin server's own, or SlickSync's (server/utils/ageLimits.js). */
@@ -3395,6 +3707,125 @@ class ApiClient {
         return this.fetch<{ ok: boolean }>(
             `/jellyfin/users/${encodeURIComponent(userId)}/devices/${encodeURIComponent(deviceId)}`,
             { method: "DELETE" }
+        );
+    }
+
+    // Jellyfin servers on the Addons page, given to groups like an addon.
+    async householdServers() {
+        return this.fetch<{ servers: HouseholdServer[] }>("/jellyfin/household-servers");
+    }
+
+    /** AIOStreams/AIOMetadata configurations someone signs in to as a Jellyfin server, keyed host|config id. */
+    async configServerLinks() {
+        return this.fetch<{ links: ConfigServerLink[] }>(
+            "/jellyfin/household-servers/config-links"
+        );
+    }
+
+    async householdServersKnown() {
+        return this.fetch<{ servers: KnownHouseholdServer[] }>("/jellyfin/household-servers/known");
+    }
+
+    async checkHouseholdServer(serverUrl: string) {
+        return this.fetch<
+            import("@/components/jellyfin/JellyfinSignIn").JellyfinServerInfo & {
+                suggestedName: string;
+            }
+        >("/jellyfin/household-servers/check", {
+            body: JSON.stringify({ serverUrl }),
+            method: "POST",
+        });
+    }
+
+    async householdServerQuickConnect(serverUrl: string) {
+        return this.fetch<{ code: string; secret: string; device: string; serverUrl: string }>(
+            "/jellyfin/household-servers/quick-connect",
+            {
+                body: JSON.stringify({ serverUrl }),
+                method: "POST",
+            }
+        );
+    }
+
+    async householdServerQuickConnectStatus(params: {
+        serverUrl: string;
+        secret: string;
+        device: string;
+    }) {
+        return this.fetch<{ authenticated: boolean; expired?: boolean }>(
+            "/jellyfin/household-servers/quick-connect-status",
+            {
+                body: JSON.stringify(params),
+                method: "POST",
+            }
+        );
+    }
+
+    async addHouseholdServer(data: {
+        serverUrl: string;
+        name: string;
+        groupIds: string[];
+        method: "quickconnect" | "apikey" | "username" | "person";
+        personId?: string;
+        apiKey?: string;
+        username?: string;
+        password?: string;
+        secret?: string;
+        device?: string;
+    }) {
+        return this.fetch<{ id: string; name: string; changes: HouseholdServerChange[] }>(
+            "/jellyfin/household-servers",
+            {
+                body: JSON.stringify(data),
+                method: "POST",
+            }
+        );
+    }
+
+    async updateHouseholdServer(id: string, data: { name?: string; groupIds?: string[] }) {
+        return this.fetch<{ id: string; name: string; groupIds: string[] }>(
+            `/jellyfin/household-servers/${encodeURIComponent(id)}`,
+            {
+                body: JSON.stringify(data),
+                method: "PATCH",
+            }
+        );
+    }
+
+    async removeHouseholdServer(id: string) {
+        return this.fetch<{ removed: boolean }>(
+            `/jellyfin/household-servers/${encodeURIComponent(id)}`,
+            { method: "DELETE" }
+        );
+    }
+
+    async syncHouseholdServer(id: string) {
+        return this.fetch<{ changes: HouseholdServerChange[] }>(
+            `/jellyfin/household-servers/${encodeURIComponent(id)}/sync`,
+            { method: "POST" }
+        );
+    }
+
+    async personHouseholdServers(personId: string) {
+        return this.fetch<{ servers: PersonHouseholdServer[] }>(
+            `/jellyfin/household-servers/people/${encodeURIComponent(personId)}`
+        );
+    }
+
+    async approveHouseholdServerCode(serverId: string, personId: string, code: string) {
+        return this.fetch<{ approved: boolean; userName: string }>(
+            `/jellyfin/household-servers/${encodeURIComponent(serverId)}/people/${encodeURIComponent(personId)}/quick-connect`,
+            {
+                body: JSON.stringify({ code }),
+                method: "POST",
+            }
+        );
+    }
+
+    async householdServerPassword(serverId: string, personId: string) {
+        return this.fetch<{ userName: string; password: string }>(
+            `/jellyfin/household-servers/${encodeURIComponent(serverId)}/people/${encodeURIComponent(personId)}/password`,
+            { method: "POST" }
         );
     }
 
@@ -3462,6 +3893,8 @@ class ApiClient {
             canManage?: boolean;
             canPin?: boolean;
             personal?: Record<string, HouseholdPersonal> | null;
+            managedOn?: string | null;
+            main?: { name: string; avatarUrl: string | null; limitId: string } | null;
         }>(`/jellyfin/users/${encodeURIComponent(userId)}/household`);
     }
 
@@ -3473,6 +3906,18 @@ class ApiClient {
             {
                 body: JSON.stringify({ mode }),
                 method: "POST",
+            }
+        );
+    }
+
+    // Give an AIOStreams household user their own AIOMetadata rows, or the shared ones again
+    // (server/utils/aioProfileVariants.js). The choice is kept even when `error` comes back.
+    async setHouseholdOwnRows(profileId: string, enabled: boolean) {
+        return this.fetch<{ profiles: HouseholdProfile[]; error?: string }>(
+            `/jellyfin/household/${encodeURIComponent(profileId)}/own-rows`,
+            {
+                body: JSON.stringify({ enabled }),
+                method: "PUT",
             }
         );
     }
@@ -3670,13 +4115,28 @@ class ApiClient {
         return this.fetch<VaultListResponse>(`/vault${qs}`);
     }
 
+    /** Keys an addon's settings can take: name, kind and the last four characters only. */
+    async getVaultKeyPicker() {
+        return this.fetch<{ entries: VaultPickerKey[] }>("/vault/key-picker");
+    }
+
     async getVaultEntry(id: string) {
         return this.fetch<VaultEntry>(`/vault/${id}`);
     }
 
-    async revealVaultSecret(id: string) {
+    /** purpose goes into the key's History: Shown (the default), Copied, or Moved to Addons. */
+    async revealVaultSecret(id: string, purpose: "show" | "copy" | "move" = "show") {
         // POST (not GET): reveal is CSRF-gated + not cacheable + never in referer.
-        return this.fetch<{ secret: string }>(`/vault/${id}/reveal`, { method: "POST" });
+        return this.fetch<{ secret: string }>(`/vault/${id}/reveal`, {
+            body: JSON.stringify({ purpose }),
+            method: "POST",
+        });
+    }
+    // Each time this key was shown, copied, changed or added (server/utils/vaultAccess.js).
+    async getVaultHistory(id: string) {
+        return this.fetch<{ entries: VaultHistoryEntry[] }>(
+            `/vault/${encodeURIComponent(id)}/history`
+        );
     }
     async snoozeVaultEntry(id: string) {
         return this.fetch<VaultEntry>(`/vault/${id}/snooze`, { method: "POST" });
@@ -3685,7 +4145,11 @@ class ApiClient {
     // usage is null for a non-debrid entry or if the live provider call failed.
     async getVaultEntryUsage(id: string) {
         return this.fetch<{
-            usage: { premiumDaysLeft: number | null; activeDownloads: number | null } | null;
+            usage: {
+                premiumDaysLeft: number | null;
+                activeDownloads: number | null;
+                plan?: { name: string; monthlyUsd: number } | null;
+            } | null;
         }>(`/vault/${id}/usage`);
     }
 
@@ -3715,8 +4179,29 @@ class ApiClient {
         });
     }
 
+    /** "I renewed it": moves the end date on one billing period. previousExpiresAt is for Undo. */
+    async markVaultRenewed(id: string) {
+        return this.fetch<{ expiresAt: string; previousExpiresAt: string }>(
+            `/vault/${encodeURIComponent(id)}/renewed`,
+            { method: "POST" }
+        );
+    }
+    /** How many addons carry each entry's key, by entry id (entries nothing carries are left out). */
+    async getVaultUsageCounts() {
+        return this.fetch<{ counts: Record<string, number> }>("/vault/usage-counts");
+    }
+    /** Which addons (and whose AIOStreams setups) carry this key. */
+    async getVaultUsedBy(id: string) {
+        return this.fetch<{
+            addons: { id: string; name: string; groups: string[] }[];
+            aioConfigs: { userId: string; username: string }[];
+        }>(`/vault/${encodeURIComponent(id)}/used-by`);
+    }
+
     async deleteVaultEntry(id: string) {
-        return this.fetch(`/vault/${id}`, { method: "DELETE" });
+        return this.fetch<{ success?: boolean; trashId?: string | null }>(`/vault/${id}`, {
+            method: "DELETE",
+        });
     }
 
     async reorderVaultEntries(category: string, orderedIds: string[]) {
@@ -3791,12 +4276,20 @@ class ApiClient {
     }
 
     // Metrics
-    // `deep` lifts the caps on the reads the Activity feed is built from. It is
-    // a heavier build and is never cached, so it is only worth asking for once
-    // a reader has actually reached the end of the ordinary feed.
-    async getMetrics(period = "30d", opts: { deep?: boolean } = {}) {
-        const deep = opts.deep ? "&deep=1" : "";
+    // `deep` lifts the caps on the reads the Activity feed is built from, one
+    // step further back each time (1, 2, 3...; true is step 1). It is a heavier
+    // build and is never cached, so it is only worth asking for once a reader
+    // has actually reached the end of the feed they already have.
+    async getMetrics(period = "30d", opts: { deep?: boolean | number } = {}) {
+        const step = opts.deep === true ? 1 : Number(opts.deep) || 0;
+        const deep = step >= 1 ? `&deep=${Math.floor(step)}` : "";
         return this.fetch<MetricsData>(`/users/metrics?period=${period}${deep}`);
+    }
+    // Only who is watching now, plus the stamp of the cached feed build it goes with.
+    async getNowPlaying(period = "all") {
+        return this.fetch<{ nowPlaying: MetricsData["nowPlaying"]; buildStamp: number | null }>(
+            `/users/metrics/now-playing?period=${period}`
+        );
     }
     async getYearInReview(year?: number) {
         const q = year ? `?year=${year}` : "";
@@ -3835,6 +4328,7 @@ class ApiClient {
             {
                 userId: string;
                 username: string;
+                providerType: string | null;
                 showId: string;
                 showName: string;
                 poster: string | null;
@@ -3888,6 +4382,14 @@ class ApiClient {
     async saveDeviceClaim(clientIp: string, userId: string, label?: string) {
         return this.fetch<{ success: boolean }>("/users/device-claims", {
             body: JSON.stringify({ clientIp, label, userId }),
+            method: "POST",
+        });
+    }
+
+    // The household's, no one in particular - the Dashboard's "It's fine, don't ask again".
+    async markDeviceKnown(clientIp: string) {
+        return this.fetch<{ success: boolean }>("/users/device-claims", {
+            body: JSON.stringify({ clientIp, known: true }),
             method: "POST",
         });
     }
@@ -4013,6 +4515,40 @@ class ApiClient {
             body: JSON.stringify({ themePref }),
             method: "PUT",
         });
+    }
+
+    /** How the option you are on stands out in pop-up menus (see lib/menuHighlight.tsx). */
+    async getMenuHighlight() {
+        return this.fetch<{ menuHighlight: Record<string, unknown> | null }>(
+            "/settings/menu-highlight",
+            { quiet401: true }
+        );
+    }
+    async saveMenuHighlight(menuHighlight: Record<string, unknown> | null) {
+        return this.fetch<{ menuHighlight: Record<string, unknown> | null }>(
+            "/settings/menu-highlight",
+            {
+                body: JSON.stringify({ menuHighlight }),
+                method: "PUT",
+            }
+        );
+    }
+
+    /** How this account has arranged SlickSync (see lib/arrange.tsx). */
+    async getArrangement() {
+        return this.fetch<{ arrange: import("./arrange-core").Arrangement | null }>(
+            "/settings/arrange",
+            { quiet401: true }
+        );
+    }
+    async saveArrangement(arrange: import("./arrange-core").Arrangement | null) {
+        return this.fetch<{ arrange: import("./arrange-core").Arrangement | null }>(
+            "/settings/arrange",
+            {
+                body: JSON.stringify({ arrange }),
+                method: "PUT",
+            }
+        );
     }
 
     // Personal watchlist — SlickSync's own bookmark list.
@@ -4624,10 +5160,30 @@ class ApiClient {
         if (videoId) {
             params.set("videoId", videoId);
         }
-        const promise = this.fetch<MediaDetails>(`/users/media-details?${params.toString()}`).catch(
-            () => null
-        );
+        // An answer that never comes (the server restarting mid-request, a
+        // connection that drops without closing) used to leave the details window
+        // on "Loading details..." for good, and - held here - every reopening of
+        // it too. So: stop waiting after a while, and never keep a failure.
+        // Giving up also drops the request itself, so the next try is a new one
+        // rather than a wait on the same dead connection.
+        const stop = typeof AbortController === "undefined" ? null : new AbortController();
+        const answer = this.fetch<MediaDetails>(
+            `/users/media-details?${params.toString()}`,
+            stop ? { signal: stop.signal } : {}
+        ).catch(() => null);
+        const gaveUp = new Promise<null>((resolve) => {
+            setTimeout(() => {
+                stop?.abort();
+                resolve(null);
+            }, MEDIA_DETAILS_WAIT_MS);
+        });
+        const promise = Promise.race([answer, gaveUp]);
         mediaDetailsCache.set(key, { at: Date.now(), promise });
+        promise.then((r) => {
+            if (!r && mediaDetailsCache.get(key)?.promise === promise) {
+                mediaDetailsCache.delete(key);
+            }
+        });
         // Oldest-first eviction; Map keeps insertion order. A grid can be
         // hovered across faster than anyone opens things, so this is bounded
         // rather than left to grow with the session.
@@ -4654,6 +5210,26 @@ class ApiClient {
      * Callers must only fire this for a real mouse - prefetching on touch
      * would spend someone's data on titles they merely scrolled past.
      */
+    /**
+     * Warms a person's page: called when the pointer rests on their card (or a
+     * finger touches it) so the details are already there when it opens. Quiet
+     * on failure; never used on a TV.
+     */
+    prefetchUser(id: string) {
+        if (!id) {
+            return;
+        }
+        this.warmUp([() => this.getUser(id), () => this.getUserGroupAddons(id)]);
+    }
+
+    /** The same for an addon's page. */
+    prefetchAddon(id: string) {
+        if (!id) {
+            return;
+        }
+        this.warmUp([() => this.getAddon(id), () => this.getGroups()]);
+    }
+
     prefetchMediaDetails(itemId: string, type: string, videoId?: string | null) {
         if (!(itemId && type)) {
             return;
@@ -4878,6 +5454,31 @@ export interface JellyfinAgeLimit {
 }
 
 /** Versions of an AIOStreams configuration, newest first (server/utils/aioConfigHistory.js). */
+export interface SyncHistoryEntry {
+    added: string[];
+    at: string;
+    error: string | null;
+    groupName: string | null;
+    id: string;
+    lastAt: string;
+    ok: boolean;
+    provider: string;
+    removed: string[];
+    reordered: boolean;
+    repeats: number;
+    source: string;
+    total: number | null;
+    updated: string[];
+}
+
+export interface VaultHistoryEntry {
+    action: "shown" | "copied" | "moved" | "changed" | "added" | "swapped";
+    at: string;
+    device: string | null;
+    id: string;
+    ip: string | null;
+}
+
 export interface AioHistory {
     available: boolean;
     versions: {
@@ -5077,7 +5678,7 @@ export interface ScreenTimeLimit {
     onReach?: "pause";
     /** When a pause ends, "HH:MM" on the account's clock; midnight when absent. */
     resumeAt?: string;
-    /** Real Jellyfin: also stop what's playing, after a warning on screen. */
+    /** Real Jellyfin or AIOMetadata 4.0+: also stop what's playing, after a warning on screen. */
     stopPlaying?: boolean;
 }
 
@@ -5095,10 +5696,16 @@ export interface ScreenTimeView {
             | "needs-address";
         reason?: string;
     };
-    /** Whether what's playing can be stopped too (a real Jellyfin server). */
+    /** Whether what's playing can be stopped too (a real Jellyfin server, or AIOMetadata 4.0+). */
     canStopPlaying?: boolean;
+    /** What is enforced: their own limits with their groups' laid over, the stricter of each. */
+    effective?: ScreenTimeLimit | null;
+    /** Groups that set limits for them - one line each, ready to show. */
+    fromGroups?: { id: string; name: string; text: string | null }[];
     /** Why devices can't reach the gate, in words. */
     gateProblem?: string | null;
+    /** For a group's own popup: who it covers and who a limit can't reach. */
+    group?: { name: string; covers: string[]; skipped: { name: string; why: string }[] };
     /** Stremio and Nuvio: whether a pause takes hold without reopening the app (false: devices can't reach SlickSync's gate). */
     instant?: boolean | null;
     limit: ScreenTimeLimit | null;
@@ -5228,6 +5835,63 @@ export interface AioCollectionsView {
     profile?: { id: string; name: string; own: boolean } | null;
 }
 
+/** A Jellyfin server on the Addons page (server/utils/jellyfinHouseholdServers.js). */
+export interface HouseholdServer {
+    address: string;
+    groupIds: string[];
+    groups: { id: string; name: string }[];
+    id: string;
+    lastSyncAt: string | null;
+    name: string;
+    /** Everyone in its groups. */
+    people: number;
+    /** Get an account on the next sync. */
+    waiting: number;
+    withAccounts: number;
+}
+
+/** An AIOStreams or AIOMetadata configuration someone here also signs in to as a Jellyfin server. */
+export interface ConfigServerLink {
+    address: string;
+    key: string;
+    kind: "aiostreams" | "aiometadata";
+    personId: string;
+    personName: string;
+    profiles: number;
+}
+
+/** A Jellyfin server people here already sign in with, not added on the Addons page yet. */
+export interface KnownHouseholdServer {
+    address: string;
+    /** Someone here who is an administrator there: SlickSync connects with their sign-in. */
+    admin: { id: string; name: string } | null;
+    name: string;
+    people: string[];
+    url: string;
+}
+
+export interface HouseholdServerChange {
+    action: "made" | "linked" | "on" | "off" | "unlinked" | "failed";
+    detail?: string;
+    name: string;
+    personId?: string;
+    server?: string;
+}
+
+/** A Jellyfin server a person has (or gets on the next sync) an account on. */
+export interface PersonHouseholdServer {
+    address: string;
+    groups: string[];
+    hasPassword: boolean;
+    id: string;
+    made: boolean;
+    name: string;
+    own: boolean;
+    tracked: boolean;
+    userName: string | null;
+    waiting: boolean;
+}
+
 /** One household user on an AIOStreams or AIOMetadata sign-in, as a profile. */
 export interface NuvioServersState {
     available: boolean;
@@ -5251,6 +5915,8 @@ export interface HouseholdProfile {
     /** Whose limits its Limits pill opens: its own person's id, or its own as a merged household user. */
     limitId?: string;
     name: string;
+    /** "Their own rows" (AIOMetadata), only present when it can apply to this person. */
+    ownRows?: { available: boolean; on: boolean; reason?: "needs-name" | "protected" | "several" };
     person: { id: string; username: string } | null;
     status: "tracked" | "own" | "untracked" | "needs-pin" | "needs-sign-in";
 }
@@ -5310,6 +5976,8 @@ export interface User {
     name?: string; // Legacy field, prefer username
     /** Which Nuvio profile's addon list this user manages (1 is the primary). */
     nuvioProfileId?: number;
+    /** On a separated profile: the main person on the same sign-in. */
+    profileOwner?: { id: string; username: string } | null;
     protectedAddons?: string[];
     providerConnectionError?: string | null;
     providerType?: "stremio" | "nuvio" | "jellyfin";
@@ -5318,6 +5986,10 @@ export interface User {
     simklConnectedAt?: string | null;
     status?: "active" | "inactive";
     stremioAddonsCount?: number;
+    /** Set on a person made for a Stremio profile other than the account's main one. */
+    stremioProfileId?: string | null;
+    /** On a Stremio account's main person: how many profiles the account has. */
+    stremioProfiles?: number;
     syncStatus?: string | null;
     /** SlickTrax Addon - per-user Stremio addon toggle + its URL token. */
     traxAddonEnabled?: boolean;
@@ -5407,8 +6079,12 @@ export type VaultCategory =
     | "metadata"
     | "ai"
     | "vpn"
+    | "iptv"
     | "aiostreams"
-    | "custom";
+    | "custom"
+    // A Jellyfin sign-in, and a note: something kept safe that is not a key.
+    | "jellyfin"
+    | "note";
 
 export type VaultTestType =
     | "manual"
@@ -5419,18 +6095,64 @@ export type VaultTestType =
     | "tcp_reachability"
     | "stremio_auth"
     | "nuvio_auth"
-    | "openai_compatible";
+    | "openai_compatible"
+    | "xtream_auth"
+    | "alldebrid"
+    | "premiumize"
+    | "debrid_link"
+    // A playlist address, a real usenet sign-in, a Jellyfin (or AIOStreams app) sign-in, an AIOStreams configuration, and the four metadata keys SlickSync can ask about.
+    | "m3u_playlist"
+    | "nntp_auth"
+    | "jellyfin_auth"
+    | "aiostreams_config"
+    | "tmdb_key"
+    | "omdb_key"
+    | "mdblist_key"
+    | "rpdb_key";
+
+/** One row of GET /vault/key-picker (never the key itself). */
+export interface VaultPickerKey {
+    category: VaultCategory;
+    id: string;
+    name: string;
+    provider?: string | null;
+    tail: string;
+    testType?: string | null;
+}
+
+/** POST /addons/reload-all: one result per addon that was reloaded (switched-off ones are only counted). */
+export interface ReloadAllResult {
+    changed: number;
+    failed: number;
+    reloaded: number;
+    results: {
+        name: string;
+        ok: boolean;
+        changed: boolean;
+        gained: string[];
+        lost: string[];
+        reason?: string;
+    }[];
+    /** Switched-off addons, left alone. */
+    skipped: number;
+    /** Groups carrying a changed addon were synced (once, after the reply). */
+    synced: boolean;
+    total: number;
+}
 
 export interface VaultEntry {
     autoRemoveAfterDays?: number;
     // real_debrid/torbox only - daily sweep that deletes a finished torrent
     // from the provider's own account once it's sat idle this many days.
     autoRemoveEnabled?: boolean;
+    /** The end date steps forward a month or a year by itself, with no warning. */
+    autoRenew?: boolean;
     /** Failover partner - used when this entry's own health check is failing. */
     backupEntryId?: string | null;
     category: VaultCategory;
     cost?: number | null;
-    costCycle?: "monthly" | "yearly";
+    /** 'once' is a lifetime plan (paid one time, never ends); 'free' costs nothing and never ends. */
+    costCycle?: "monthly" | "yearly" | "once" | "free";
     dashboardUrl?: string | null;
     expiresAt?: string | null;
     id: string;
@@ -5467,14 +6189,15 @@ export interface VaultListResponse {
 export interface VaultEntryInput {
     autoRemoveAfterDays?: number;
     autoRemoveEnabled?: boolean;
+    autoRenew?: boolean;
     category: VaultCategory;
-    cost?: number;
-    costCycle?: "monthly" | "yearly";
-    dashboardUrl?: string;
-    expiresAt?: string;
+    cost?: number | null;
+    costCycle?: "monthly" | "yearly" | "once" | "free";
+    dashboardUrl?: string | null;
+    expiresAt?: string | null;
     name: string;
     notifyDaysBefore?: number;
-    provider?: string;
+    provider?: string | null;
     secret: string;
     secretLabel?: string;
     testConfig?: VaultTestConfig;
@@ -5639,7 +6362,52 @@ export interface CreateAddonData {
     name?: string;
 }
 
+/** GET /users/needs: the Needs you tiles' whole input. The Vault rules stay in lib/vaultStatus.ts (judgeEntry). */
+export interface NeedsYouAnswer {
+    /** People whose sign-in stopped. */
+    failing: {
+        id: string;
+        username: string;
+        email: string;
+        providerType: string;
+        providerConnectionError: string;
+        colorIndex?: number | null;
+        avatarUrl?: string | null;
+        useGravatar?: boolean;
+    }[];
+    /** Every person's app, for the Now Playing banners. */
+    people: { id: string; providerType: string }[];
+    /** Join requests still waiting for an answer. */
+    requests: {
+        id: string;
+        invitationId: string;
+        username: string;
+        email: string;
+        status: "pending";
+        createdAt: string;
+        groupName: string | null;
+    }[];
+    /** Active Vault entries, with the fields judgeEntry reads. */
+    vault: Pick<
+        VaultEntry,
+        | "id"
+        | "name"
+        | "category"
+        | "costCycle"
+        | "expiresAt"
+        | "autoRenew"
+        | "snoozedUntil"
+        | "notifyDaysBefore"
+        | "lastCheckStatus"
+        | "lastCheckMessage"
+        | "isActive"
+        | "testType"
+    >[];
+}
+
 export interface Invitation {
+    /** Approves a sign-in at once; the server only allows it with a use limit or an end date. */
+    autoApprove?: boolean;
     code?: string; // legacy field (old UI)
     createdAt: string;
     currentUses?: number;
@@ -5660,6 +6428,7 @@ export interface Invitation {
 }
 
 export interface CreateInvitationData {
+    autoApprove?: boolean;
     expiresAt?: string;
     groupId?: string;
     groupName?: string;
@@ -5803,11 +6572,23 @@ export interface SyncSettings {
     /** Opt-in "Airing this season" anime row in Discover (AniList). */
     animeSeasonalRow?: boolean;
     autoplayTrailerStartMuted?: boolean;
+    /** On by default: the watchdog restarts the app when it freezes or stops. */
+    autoRestartEnabled?: boolean;
     /** Opt-in scheduled self-update (private instances with the socket
      * mounted): checks daily at autoUpdateHour, backs up, updates, and the
      * watchdog rolls back automatically on a failed health check. */
     autoUpdateEnabled?: boolean;
     autoUpdateHour?: number;
+    /** What the last nightly look did, for the card's one status line. Read-only. */
+    autoUpdateStatus?: {
+        kind: "updated" | "skipped" | "held" | "upToDate" | "failed";
+        line: string | null;
+        at: string | null;
+        version: string | null;
+        heldNights: number;
+    } | null;
+    /** The zone autoUpdateHour is read in (IANA name); null = the server's clock. Read-only. */
+    autoUpdateTimezone?: string | null;
     enableAutoplayTrailer?: boolean;
     // Opt-in (default false, unlike the toggles above) - see settings.js's own comment.
     enableAutoThemedCatalogs?: boolean;
@@ -5863,6 +6644,8 @@ export interface SyncSettings {
     mode: "normal" | "advanced";
     notifyDigestEnabled?: boolean;
     notifyDigestFrequency?: "daily" | "weekly";
+    /** Hour of the day (0-23, the account's timezone) the digest goes out; 9 when never saved. */
+    notifyDigestHour?: number;
     notifyOnActivity?: boolean;
     notifyOnAddonHealth?: boolean;
     notifyOnAutomation?: boolean;
@@ -5870,6 +6653,7 @@ export interface SyncSettings {
     notifyOnConnectionHealth?: boolean;
     notifyOnInvite?: boolean;
     notifyOnKeyHealth?: boolean;
+    notifyOnMembership?: boolean;
     notifyOnMosaic?: boolean;
     notifyOnNewDevice?: boolean;
     notifyOnProxyHealth?: boolean;
@@ -6273,9 +7057,19 @@ export interface SeriesSeason {
         title: string | null;
         released: string | null;
         watched: boolean;
+        thumbnail?: string | null;
+        overview?: string | null;
     }>;
     season: number;
     watchedCount: number;
+}
+
+/** Where someone here stopped partway through an episode of a show. */
+export interface EpisodeResume {
+    episode: number;
+    progressPercent: number;
+    remainingMinutes: number;
+    season: number;
 }
 
 export interface SmartCatalogRule {
@@ -6331,7 +7125,13 @@ export interface DiscoverPerson {
     bio?: string | null;
     birthday?: string | null;
     deathday?: string | null;
+    /** What Wikipedia filled: 'bio', 'birthday', 'birthplace'. */
+    factsFilled?: string[];
+    /** 'wikipedia' when Wikipedia filled something TMDb had no answer for. */
+    factsFrom?: "wikipedia" | null;
     id: number | null;
+    /** Their IMDb name id (nm0000000), when TMDb or LumiereDB knows it. */
+    imdbId?: string | null;
     knownFor?: string[] | null;
     name: string;
     placeOfBirth?: string | null;
@@ -6632,6 +7432,17 @@ export interface AddonHealthAlert {
 
 // Persistent in-app bell notification (notifications table). Written from the
 // same dispatch path as push/Discord; read state is server-side.
+/** One Live TV source in a person's AIOStreams setup: its own name, never its address or login. */
+export interface LiveTvSource {
+    checkedAt: string | null;
+    expiresAt: string | null;
+    kind: "m3u" | "xtream";
+    message: string | null;
+    name: string;
+    since: string | null;
+    working: boolean;
+}
+
 export interface StoredNotification {
     body: string;
     createdAt: string;
@@ -6641,8 +7452,16 @@ export interface StoredNotification {
     read: boolean;
     readAt: string | null;
     title: string;
-    type: "activity" | "sync" | "invite" | "vault" | "task" | "mismatch";
+    type: "activity" | "sync" | "invite" | "vault" | "task" | "mismatch" | "recap" | "user";
     url: string | null;
+}
+
+// The bell's state on the server: the last Clear (server time), and the rows
+// dismissed or read one by one since.
+export interface BellState {
+    clearedBefore: string | null;
+    dismissed: string[];
+    read: string[];
 }
 
 export interface ContinueWatchingItem {
@@ -6653,6 +7472,7 @@ export interface ContinueWatchingItem {
     // card opens - the in-progress one when resume=true, the next unwatched
     // one otherwise (field name kept from when it was always the latter).
     contentType: "series" | "movie";
+    durationMs?: number | null;
     imdbRating: string | null;
     lastWatched: { season: number; episode: number } | null;
     lastWatchedAt: string;
@@ -6663,9 +7483,15 @@ export interface ContinueWatchingItem {
         title: string | null;
         thumbnail: string | null;
     } | null;
+    /** Where they stopped and how long it is (ms), when resuming. */
+    positionMs?: number | null;
     poster: string | null;
+    /** Nuvio and Stremio cards: the profile it is watched under. */
+    profileLabel?: string | null;
     progressPercent?: number | null;
     providerType?: string;
+    /** Minutes left when resuming (from the saved position and length). */
+    remainingMinutes?: number | null;
     resume?: boolean;
     rottenTomatoes: string | null;
     showId: string;
@@ -6783,9 +7609,13 @@ export interface MediaDetails {
 }
 
 export interface MetricsData {
+    /** On a deep read: true once it reached the furthest step there is. */
+    activityDeepLast?: boolean;
     /** True when the feed was capped and older history can still be asked for. */
     activityTruncated?: boolean;
     admin?: AdminMetrics;
+    /** When the server built the cached feed this came from; changes only when the feed does. */
+    buildStamp?: number | null;
     nowPlaying: Array<{
         user: {
             id: string;
@@ -6803,6 +7633,9 @@ export interface MetricsData {
             poster?: string;
             season?: number;
             episode?: number;
+            titlePending?: boolean;
+            guessed?: boolean;
+            episodeTitle?: string;
         };
         videoId?: string | null; // videoId for series items (used for session matching)
         watchedAt: string;
@@ -6815,11 +7648,28 @@ export interface MetricsData {
         // checkpointed yet.
         lastPosition?: number | null;
         totalDuration?: number | null;
+        // Worked out from when it started and the title's runtime, because the app
+        // hasn't said (server/utils/nowPlayingEstimate.js): the card says so.
+        positionEstimated?: boolean;
+        durationEstimated?: boolean;
         // Pre-built episode-aware deep links (server/utils/appLinks.js, same
         // builder Continue Watching uses) - absent when we don't have a real
         // item id to link to (e.g. an unmatched proxy-only entry).
         stremioAppUrl?: string;
         nuvioAppUrl?: string;
+        // When playback stood at lastPosition (live proxy rows), in ms - the
+        // basis for the card's "About 19:04 of 1:35:50" while it plays.
+        positionAt?: number | null;
+        // The Nuvio, Stremio (or AIOStreams) profile it is playing under.
+        profileLabel?: string | null;
+        // A stream from an address that isn't the household's (the user is then
+        // "Unknown device", not a person): what its "Who is this?" box shows.
+        unknownDevice?: {
+            address: string;
+            firstSeen: string;
+            titles: number;
+            aiostreamsPage: string | null;
+        };
         // Proxy-sourced entries only: elapsed watch time we can actually stand
         // behind (seconds), frozen once proxy traffic goes quiet rather than
         // climbing forever off raw wall-clock time - see the comment in
@@ -6827,6 +7677,13 @@ export interface MetricsData {
         // instead of computing `now - watchedAtTimestamp` for proxy entries.
         elapsedSeconds?: number;
         elapsedFrozen?: boolean;
+        // When this row was last reconfirmed live / its provider checkpoint
+        // saved (ms) - the freshness line counts from it. `paused` is set only
+        // when the player itself reported a pause.
+        reportedAtTimestamp?: number;
+        paused?: boolean;
+        // AIOStreams apps: until when "Playing" is believable (server's estimate).
+        playingUntilTimestamp?: number;
         // The device and app it's playing on, when the server reports them
         // (a Jellyfin server's sessions do).
         device?: { name: string | null; client: string | null } | null;

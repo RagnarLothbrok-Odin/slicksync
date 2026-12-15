@@ -13,8 +13,19 @@ function createStremioProvider({ authKey }) {
     });
 
     return {
+        // Stremio's API has no call that adds one addon (addonCollectionAdd
+        // answers with no result and changes nothing - seen on a real account),
+        // so this reads the list and writes it back, as Stremio's apps do. An
+        // addon already there is updated where it sits.
         async addAddon(url, manifest) {
-            await client.request("addonCollectionAdd", { addonId: url, manifest });
+            const { addons } = await this.getAddons();
+            const entry = { flags: {}, manifest, transportName: "", transportUrl: url };
+            const at = addons.findIndex((a) => a?.transportUrl === url);
+            const next =
+                at === -1
+                    ? [...addons, entry]
+                    : addons.map((a, i) => (i === at ? { ...a, manifest } : a));
+            await client.request("addonCollectionSet", { addons: next });
         },
 
         async addLibraryItem(changes) {
@@ -82,15 +93,38 @@ function createStremioProvider({ authKey }) {
             return items;
         },
 
+        // Just these titles, for reading a viewing more often than a whole library.
+        async getLibraryItems(ids) {
+            return client.request("datastoreGet", { all: false, collection: "libraryItem", ids });
+        },
+
+        // Which titles exist and when each last changed: [[id, mtimeMs], ...].
+        // Stremio's own apps ask this first and pull only what is newer
+        // (stremio-core update_library.rs: datastoreMeta, then datastoreGet with
+        // ids and all:false). utils/stremioLibraryCache.js treats any surprise in
+        // the answer as "read everything".
+        async getLibraryMeta() {
+            return client.request("datastoreMeta", { collection: "libraryItem" });
+        },
+
         async getLikeStatus(mediaId, mediaType) {
             const res = await fetch(
-                `https://likes.stremio.com/api/get_status?authToken=${encodeURIComponent(authKey)}&mediaId=${encodeURIComponent(mediaId)}&mediaType=${encodeURIComponent(mediaType)}`
+                `https://likes.stremio.com/api/get_status?authToken=${encodeURIComponent(authKey)}&mediaId=${encodeURIComponent(mediaId)}&mediaType=${encodeURIComponent(mediaType)}`,
+                { signal: AbortSignal.timeout(10_000) }
             );
             if (!res.ok) {
                 return null;
             }
             return await res.json();
         },
+
+        // A short, non-secret name for this sign-in, so a cached library is never
+        // handed to a different key.
+        libraryCacheId: require("node:crypto")
+            .createHash("sha256")
+            .update(String(authKey || ""))
+            .digest("hex")
+            .slice(0, 16),
 
         async removeLibraryItem(changes) {
             await client.request("datastorePut", {
@@ -108,6 +142,7 @@ function createStremioProvider({ authKey }) {
                 body: JSON.stringify({ authToken: authKey, mediaId, mediaType, status }),
                 headers: { "Content-Type": "application/json" },
                 method: "POST",
+                signal: AbortSignal.timeout(10_000),
             });
         },
 

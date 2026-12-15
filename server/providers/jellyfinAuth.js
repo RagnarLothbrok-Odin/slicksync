@@ -41,6 +41,33 @@ function restrictsPrivateAddresses() {
 }
 
 /**
+ * fetch for a request to a stored or typed server address. Where the address
+ * has to be a public one it goes through safeFetch, which checks the address
+ * and every redirect; a household install keeps plain fetch and its LAN.
+ * An address that is refused throws an Error with `.status` 400.
+ */
+async function guardedFetch(url, init) {
+    if (!restrictsPrivateAddresses()) {
+        return fetch(url, init);
+    }
+    try {
+        return await require("../utils/safeUrl").safeFetch(url, init, { allowPrivate: false });
+    } catch (e) {
+        if (ADDRESS_REFUSALS.has(e?.message)) {
+            throw Object.assign(
+                new Error(
+                    e.message === "blocked host"
+                        ? "That address is on a private network, which this instance cannot reach"
+                        : `Server address not usable: ${e.message}`
+                ),
+                { status: 400 }
+            );
+        }
+        throw e;
+    }
+}
+
+/**
  * The address as a base every API path can be appended to. People paste what
  * their browser shows - the web client's own pages, a trailing slash, the
  * hash route - and AIOStreams hands out addresses with a path of their own
@@ -80,6 +107,29 @@ function personalAddressCode(serverUrl) {
     try {
         const m = /\/jellyfin\/p\/([a-z0-9]{10,32})\/?$/i.exec(new URL(serverUrl).pathname);
         return m ? m[1] : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The address one AIOStreams configuration's sign-ins share - its plain
+ * `<instance>/jellyfin` - for each of the addresses AIOStreams hands out for
+ * it: the plain one, the sign-in picker (`/jellyfin/<uuid>/<encrypted
+ * password>`, a new encryption each time it is shown), the alias picker
+ * (`/jellyfin/u/<alias>`) and personal ones (`/jellyfin/p/<code>`).
+ * AIOStreams numbers a person the same on all of them, and the number is made
+ * from the configuration's UUID, so a user id at this address is one person
+ * whichever of them they used. Null for any other address (an AIOMetadata
+ * address names its configuration in one part and is its own).
+ */
+const AIO_SIGN_IN_PATH =
+    /^(.*?\/jellyfin)(?:\/u\/[^/]+|\/p\/[a-z0-9]{10,32}|\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/eyJ[^/]*)?\/?$/i;
+function aioConfigAddress(serverUrl) {
+    try {
+        const url = new URL(serverUrl);
+        const m = AIO_SIGN_IN_PATH.exec(url.pathname);
+        return m ? `${url.origin}${m[1]}` : null;
     } catch {
         return null;
     }
@@ -522,8 +572,42 @@ function displayServer(serverUrl) {
  * The identity a server login is stored under: SlickSync keys people by an
  * email, and a server user has none, so one is made from the user's id on
  * the server - unique, and the same every time they reconnect.
+ *
+ * A server answering on another port or under another path is another server,
+ * so those are part of the identity - but only when they are not the default,
+ * which keeps the identity of every server at a plain address as it always
+ * was. A path is kept as a short hash: it can name a configuration. Every
+ * sign-in address of one AIOStreams configuration counts as its plain one
+ * (aioConfigAddress), so a person is the same whichever they used.
  */
 function identityEmail(serverUrl, userId) {
+    return exactIdentityEmail(aioConfigAddress(serverUrl) || serverUrl, userId);
+}
+
+/**
+ * The identity of exactly the address given. Before AIOStreams' addresses
+ * counted as one, an account made at a picker or alias address was keyed by
+ * this; public sign-in still finds those (routes/publicAuth.js).
+ */
+function exactIdentityEmail(serverUrl, userId) {
+    let host = "jellyfin";
+    let extra = "";
+    try {
+        const url = new URL(serverUrl);
+        host = url.hostname.toLowerCase();
+        if (url.port) {
+            extra += `:${url.port}`;
+        }
+        const path = url.pathname.replace(/\/+$/, "");
+        if (path) {
+            extra += `~${require("node:crypto").createHash("sha256").update(path).digest("hex").slice(0, 10)}`;
+        }
+    } catch {}
+    return `${String(userId || "").toLowerCase()}@${host}${extra}`;
+}
+
+/** The identity as it was stored before port and path counted (host only). */
+function legacyIdentityEmail(serverUrl, userId) {
     let host = "jellyfin";
     try {
         host = new URL(serverUrl).hostname.toLowerCase();
@@ -535,14 +619,18 @@ function identityEmail(serverUrl, userId) {
 
 module.exports = {
     addressToKeep,
+    aioConfigAddress,
     authenticateByName,
     authorizationHeader,
     CLIENT_NAME,
     currentUser,
     deviceIdFor,
     displayServer,
+    exactIdentityEmail,
+    guardedFetch,
     identityEmail,
     jfRequest,
+    legacyIdentityEmail,
     listServerUsers,
     normalizeServerUrl,
     personalAddressCode,

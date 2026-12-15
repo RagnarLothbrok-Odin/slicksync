@@ -19,6 +19,7 @@ import {
 
 interface TopbarActionsProps
     extends Pick<NotificationsDropdownProps, "activities" | "inviteHistory" | "taskHistory"> {
+    className?: string;
     // Only the sidebar Header passes these through; the Nebula copy renders
     // the bell with no preloaded data, same as before.
 }
@@ -55,7 +56,12 @@ const DOCK_EDGE_INSET = 8;
 // on a phone, so this button is the only way into the command palette, and
 // on a long page (Discover's infinite scroll especially) it was unreachable
 // without scrolling all the way back to the top.
-export function TopbarActions({ activities, inviteHistory, taskHistory }: TopbarActionsProps) {
+export function TopbarActions({
+    className,
+    activities,
+    inviteHistory,
+    taskHistory,
+}: TopbarActionsProps) {
     // Shown for the whole time the tour is unfinished - not only after it was
     // paused via one of its own links - and stays until the prompt's own X
     // dismisses it for good.
@@ -318,7 +324,7 @@ export function TopbarActions({ activities, inviteHistory, taskHistory }: Topbar
 
     return (
         <div
-            className="relative flex items-center justify-end"
+            className={`relative flex items-center justify-end ${className || ""}`}
             ref={placeholderRef}
             // Reserves the vacated space only while pinned, so the heading row
             // keeps its shape instead of reflowing as you scroll past.

@@ -4,6 +4,7 @@ import { ClipboardDocumentIcon, ExclamationTriangleIcon } from "@heroicons/react
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { ShareButton } from "@/components/ui/ShareButton";
 import { toast } from "@/components/ui/Toast";
 import { copyToClipboard } from "@/lib/clipboard";
 
@@ -74,7 +75,7 @@ export function ShareCodeDialog({
             await copyToClipboard(code);
             toast.success("Code copied");
         } catch {
-            toast.error("Could not copy - select the text and copy manually");
+            toast.error("Couldn’t copy the code", { line: "Select the text and copy it by hand." });
         }
     };
 
@@ -131,6 +132,10 @@ export function ShareCodeDialog({
                                     {showQr ? "Hide QR" : "Show QR"}
                                 </Button>
                             )}
+                            <ShareButton
+                                onError={() => toast.error("Couldn’t open the share sheet")}
+                                payload={{ text: code, title }}
+                            />
                             <Button
                                 leftIcon={<ClipboardDocumentIcon className="h-4 w-4" />}
                                 onClick={handleCopy}

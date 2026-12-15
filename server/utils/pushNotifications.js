@@ -113,58 +113,111 @@ function configureWebPush() {
     }
 }
 
-/**
- * Sends one payload to every stored subscription for an account, pruning any
- * that the push service reports as gone (404/410). Best-effort: a failure to
- * one endpoint never throws out of here.
- */
-async function sendPushToAccount(prisma, accountId, payload) {
-    if (!configureWebPush()) {
-        heartbeat("push:transport_unavailable", { accountId, title: payload?.title });
-        return { pruned: 0, sent: 0 };
-    }
-    let subs = [];
-    try {
-        subs = await prisma.pushSubscription.findMany({ where: { accountId } });
-    } catch {
-        return { pruned: 0, sent: 0 }; // table may not exist yet on an older DB
-    }
+// The push services browsers hand out endpoints for: Chrome/Android (FCM),
+// Firefox, Safari/iOS and Edge (WNS). A subscription pointing anywhere else is
+// not a browser's, and sending to it would make this server call that address.
+const PUSH_HOSTS = [
+    "fcm.googleapis.com",
+    "updates.push.services.mozilla.com",
+    "web.push.apple.com",
+];
+const PUSH_HOST_SUFFIXES = [".push.services.mozilla.com", ".notify.windows.com"];
 
+function isAllowedPushEndpoint(endpoint) {
+    let url;
+    try {
+        url = new URL(String(endpoint));
+    } catch {
+        return false;
+    }
+    if (url.protocol !== "https:" || url.username || url.password || url.port) {
+        return false;
+    }
+    const host = url.hostname.toLowerCase();
+    return (
+        PUSH_HOSTS.includes(host) ||
+        PUSH_HOST_SUFFIXES.some((s) => host.endsWith(s) && host.length > s.length)
+    );
+}
+
+// What a person is told about one device that did not get a push.
+const GONE_REASON =
+    "No answer. It may be switched off, or SlickSync was removed from its Home Screen.";
+function failureReason(status) {
+    if (status === 401 || status === 403) {
+        return "The push service turned SlickSync away. Turn notifications off and on again on that device.";
+    }
+    if (status === 413) {
+        return "The message was too large for the push service.";
+    }
+    if (status === 429) {
+        return "The push service is limiting messages right now. Try again in a minute.";
+    }
+    return "The push service did not answer. Try again in a minute.";
+}
+
+/**
+ * Sends one payload to a set of stored subscriptions (rows of `table`, a
+ * pushSubscription / personPushSubscription model), pruning any the push
+ * service reports as gone (404/410) or that point at something other than a
+ * push service. Best-effort: a failure to one endpoint never throws out of
+ * here. Returns one { id, label, userAgent, ok, removed, reason } per device,
+ * in the order given.
+ */
+async function deliverToSubscriptions(prisma, table, subs, payload, log) {
     const body = JSON.stringify(payload);
-    let sent = 0;
-    let pruned = 0;
+    const results = [];
     for (const sub of subs) {
+        const result = {
+            id: sub.id,
+            label: sub.label || null,
+            ok: false,
+            reason: null,
+            removed: false,
+            userAgent: sub.userAgent || null,
+        };
+        results.push(result);
+        // A row saved before the endpoint check: not a push service, so it is
+        // dropped rather than sent to.
+        if (!isAllowedPushEndpoint(sub.endpoint)) {
+            try {
+                await prisma[table].delete({ where: { id: sub.id } });
+                result.removed = true;
+            } catch {}
+            result.reason = GONE_REASON;
+            continue;
+        }
         const subscription = {
             endpoint: sub.endpoint,
             keys: { auth: sub.auth, p256dh: sub.p256dh },
         };
         try {
-            await webpush.sendNotification(subscription, body);
-            sent++;
+            await webpush.sendNotification(subscription, body, { timeout: 15_000 });
+            result.ok = true;
             // Best-effort - a device's Settings > Devices "last active" reading
             // shouldn't be able to fail the actual push send.
-            prisma.pushSubscription
+            prisma[table]
                 .update({ data: { lastSeenAt: new Date() }, where: { id: sub.id } })
                 .catch(() => undefined);
         } catch (err) {
             const status = err?.statusCode;
             if (status === 404 || status === 410) {
                 try {
-                    await prisma.pushSubscription.delete({ where: { id: sub.id } });
-                    pruned++;
-                } catch {
-                    // Unavailable optional records leave the current result in place.
-                }
+                    await prisma[table].delete({ where: { id: sub.id } });
+                    result.removed = true;
+                } catch {}
+                result.reason = GONE_REASON;
             } else {
                 // Anything else (e.g. the BadJwtToken failure that motivated this
                 // log line - see VAPID_SUBJECT's comment above) used to disappear
                 // silently. A subscription isn't gone here, so it's not pruned; log
                 // it so a systemic failure (wrong subject, revoked VAPID keys, etc.)
                 // is actually visible instead of just "push never seems to arrive."
+                result.reason = failureReason(status);
                 console.warn(
                     `[Push] Send failed for subscription ${sub.id} (${new URL(sub.endpoint).host}): status=${status} ${err?.body || err?.message || ""}`
                 );
-                heartbeat("push:send_failed", {
+                log?.("push:send_failed", {
                     message: err?.body || err?.message,
                     status,
                     subscriptionId: sub.id,
@@ -173,15 +226,62 @@ async function sendPushToAccount(prisma, accountId, payload) {
             }
         }
     }
+    return results;
+}
+
+const countsOf = (results) => ({
+    pruned: results.filter((r) => r.removed).length,
+    sent: results.filter((r) => r.ok).length,
+});
+
+/**
+ * Sends one payload to every stored subscription for an account, pruning any
+ * that the push service reports as gone (404/410). Best-effort: a failure to
+ * one endpoint never throws out of here. With `{ detailed: true }` it returns
+ * `{ available, results }` (one entry per device) instead of the counts.
+ */
+async function sendPushToAccount(prisma, accountId, payload, { detailed = false } = {}) {
+    if (!configureWebPush()) {
+        heartbeat("push:transport_unavailable", { accountId, title: payload?.title });
+        return detailed ? { available: false, results: [] } : { pruned: 0, sent: 0 };
+    }
+    let subs = [];
+    try {
+        subs = await prisma.pushSubscription.findMany({
+            orderBy: { createdAt: "desc" },
+            where: { accountId },
+        });
+    } catch {
+        return detailed ? { available: true, results: [] } : { pruned: 0, sent: 0 }; // table may not exist yet on an older DB
+    }
+    const results = await deliverToSubscriptions(
+        prisma,
+        "pushSubscription",
+        subs,
+        payload,
+        heartbeat
+    );
+    const counts = countsOf(results);
     heartbeat("push:dispatch_done", {
         accountId,
-        pruned,
-        sent,
         title: payload?.title,
+        ...counts,
         totalSubs: subs.length,
     });
-    return { pruned, sent };
+    return detailed ? { available: true, results } : counts;
 }
+
+// Switches whose notifications go into the digest when digest mode is on.
+// Not listed: someone starts watching (notifyOnActivity) and invites / access
+// requests (notifyOnInvite) stay instant; sync, addon health, vault, episodes,
+// connections, monthly recap and automation queue at their own call sites.
+const DIGEST_CATEGORY_BY_TOGGLE = {
+    notifyOnBackup: "backup",
+    notifyOnNewDevice: "device",
+    notifyOnProxyHealth: "proxy",
+    notifyOnRecoveryKitStale: "recovery_kit",
+    notifyOnUpdateAvailable: "update",
+};
 
 /**
  * Toggle-aware push: sends `payload` to an account's devices only when that
@@ -214,6 +314,22 @@ async function notifyPushForType(prisma, accountId, typeKey, payload) {
             return;
         }
 
+        // Digest mode batches these kinds into the one summary instead (switch
+        // already checked above). Returns 'digest' so a caller that also posts to
+        // Discord can skip it - the digest posts there too.
+        const digestCategory = DIGEST_CATEGORY_BY_TOGGLE[typeKey];
+        if (digestCategory && cfg.notifyDigestEnabled === true) {
+            const { queueDigestEntry } = require("./notificationDigest");
+            const head = String(payload?.title || "").replace(/^[^\p{L}\p{N}]+/u, "");
+            await queueDigestEntry(
+                prisma,
+                accountId,
+                digestCategory,
+                payload?.body ? `${head} — ${payload.body}` : head
+            );
+            return "digest";
+        }
+
         // Persist an in-app bell notification FIRST - the bell is a primary
         // channel (alongside push), so it must record the event whether or not
         // web-push transport (VAPID keys) is even configured. Previously this
@@ -241,63 +357,96 @@ async function notifyPushForType(prisma, accountId, typeKey, payload) {
  * Sends one payload to a person's own devices - the ones they turned
  * notifications on for from their SlickSync page (PersonPushSubscription),
  * never the admin's. Nothing happens for someone who turned none on. Prunes
- * gone endpoints like sendPushToAccount; never throws.
+ * gone endpoints like sendPushToAccount; never throws. `{ detailed: true }`
+ * returns `{ available, results }` like sendPushToAccount.
  */
-async function sendPushToPerson(prisma, accountId, userId, payload) {
-    if (!(userId && configureWebPush())) {
-        return { pruned: 0, sent: 0 };
+async function sendPushToPerson(prisma, accountId, userId, payload, { detailed = false } = {}) {
+    const none = (available) => (detailed ? { available, results: [] } : { pruned: 0, sent: 0 });
+    if (!userId) {
+        return none(true);
+    }
+    if (!configureWebPush()) {
+        return none(false);
     }
     let subs = [];
     try {
         subs = await prisma.personPushSubscription.findMany({
+            orderBy: { createdAt: "desc" },
             where: { accountId: accountId || "default", userId },
         });
     } catch {
-        return { pruned: 0, sent: 0 };
+        return none(true);
     }
-    const body = JSON.stringify(payload);
-    let sent = 0;
-    let pruned = 0;
-    for (const sub of subs) {
-        try {
-            await webpush.sendNotification(
-                { endpoint: sub.endpoint, keys: { auth: sub.auth, p256dh: sub.p256dh } },
-                body
-            );
-            sent++;
-            prisma.personPushSubscription
-                .update({ data: { lastSeenAt: new Date() }, where: { id: sub.id } })
-                .catch(() => undefined);
-        } catch (err) {
-            const status = err?.statusCode;
-            if (status === 404 || status === 410) {
-                try {
-                    await prisma.personPushSubscription.delete({ where: { id: sub.id } });
-                    pruned++;
-                } catch {
-                    // Unavailable optional records leave the current result in place.
-                }
-            } else {
-                console.warn(
-                    `[Push] Send to a person's device failed (${new URL(sub.endpoint).host}): status=${status} ${err?.body || err?.message || ""}`
-                );
-            }
-        }
-    }
+    const results = await deliverToSubscriptions(prisma, "personPushSubscription", subs, payload);
+    const counts = countsOf(results);
     heartbeat("push:person_dispatch_done", {
         accountId,
-        pruned,
-        sent,
         title: payload?.title,
+        ...counts,
         totalSubs: subs.length,
     });
-    return { pruned, sent };
+    return detailed ? { available: true, results } : counts;
+}
+
+/**
+ * Sends one payload to one subscription ({ endpoint, keys: { p256dh, auth } })
+ * that isn't an account's (the Superadmin panel's own). Returns 'sent', 'gone'
+ * (the push service says it no longer exists, or it isn't a push service at
+ * all - drop it) or 'failed'. Never throws.
+ */
+async function sendPushToSubscription(subscription, payload) {
+    if (!isAllowedPushEndpoint(subscription?.endpoint)) {
+        return "gone";
+    }
+    if (!configureWebPush()) {
+        return "failed";
+    }
+    try {
+        await webpush.sendNotification(subscription, JSON.stringify(payload));
+        return "sent";
+    } catch (err) {
+        const status = err?.statusCode;
+        if (status === 404 || status === 410) {
+            return "gone";
+        }
+        console.warn(
+            `[Push] Superadmin send failed (${new URL(subscription.endpoint).host}): status=${status} ${err?.body || err?.message || ""}`
+        );
+        return "failed";
+    }
+}
+
+// Test pushes: one per key (an account, or a person) every 10 seconds. Kept in
+// memory and pruned as it is read, so there is no timer to clean up.
+const TEST_PUSH_GAP_MS = 10_000;
+const TEST_PUSH_TEXT = {
+    body: "If you can read this, notifications work on this device.",
+    title: "Test from SlickSync",
+};
+const lastTest = new Map();
+/** Seconds to wait before this key may send another test, or 0 when it may now (and the clock starts). */
+function claimTestPush(key, now = Date.now()) {
+    for (const [k, at] of lastTest) {
+        if (now - at >= TEST_PUSH_GAP_MS) {
+            lastTest.delete(k);
+        }
+    }
+    const at = lastTest.get(key);
+    if (at !== undefined && now - at < TEST_PUSH_GAP_MS) {
+        return Math.ceil((TEST_PUSH_GAP_MS - (now - at)) / 1000);
+    }
+    lastTest.set(key, now);
+    return 0;
 }
 
 module.exports = {
+    claimTestPush,
     getPublicKey,
+    isAllowedPushEndpoint,
     isPushEnabled,
     notifyPushForType,
     sendPushToAccount,
     sendPushToPerson,
+    sendPushToSubscription,
+    TEST_PUSH_TEXT,
 };

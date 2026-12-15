@@ -1,20 +1,26 @@
 "use client";
 
-import { EyeIcon, EyeSlashIcon, MagnifyingGlassIcon } from "@heroicons/react/24/outline";
+import { EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import clsx from "clsx";
 import {
     forwardRef,
     type InputHTMLAttributes,
     type TextareaHTMLAttributes,
     useId,
+    useRef,
     useState,
 } from "react";
+import { PasteButton, usePasteButton } from "@/components/ui/PasteButton";
+import { RecentSearches } from "@/components/ui/RecentSearches";
+import { useHelperOn } from "@/lib/arrange";
 
 interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size"> {
     error?: string;
     hint?: string;
     label?: string;
     leftIcon?: React.ReactNode;
+    onPasteButton?: (text: string) => boolean | void;
+    onRevealClick?: () => void;
     // Fires right before the eye icon reveals (not on hide) a password field -
     // lets a caller lazy-fetch a real stored value first instead of the eye
     // just toggling visibility of whatever's already typed (which is nothing,
@@ -23,7 +29,7 @@ interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size">
     // current secret since it shows placeholder dots, but reveal showed
     // nothing because there was nothing typed to reveal). Optional; every
     // existing caller keeps the plain show/hide toggle unchanged.
-    onRevealClick?: () => void;
+    pasteButton?: boolean;
     rightIcon?: React.ReactNode;
     size?: "sm" | "md";
 }
@@ -39,6 +45,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             size = "md",
             className,
             onRevealClick,
+            pasteButton,
+            onPasteButton,
             ...props
         },
         ref
@@ -46,6 +54,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         const generatedId = useId();
         const inputId = props.id || generatedId;
         const messageId = `${inputId}-message`;
+        const showPaste = usePasteButton(pasteButton ? String(props.value ?? "") : "x");
         const sizeStyles = {
             md: "px-4 py-3",
             sm: "px-3 py-1.5 text-sm",
@@ -124,6 +133,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
                                 ? "border-theme-error focus:border-theme-error"
                                 : "border-theme-surface-border focus:border-theme-primary-muted",
                             leftIcon && (size === "sm" ? "pl-9" : "pl-12"),
+                            showPaste && (isPassword ? "pr-24" : "pr-12"),
                             effectiveRightIcon && (size === "sm" ? "pr-9" : "pr-12"),
                             className
                         )}
@@ -138,6 +148,9 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
                         {...props}
                         type={isPassword ? (passwordVisible ? "text" : "password") : props.type}
                     />
+                    {showPaste && (
+                        <PasteButton onText={onPasteButton} right={isPassword ? 46 : 8} />
+                    )}
                     {effectiveRightIcon && (
                         <div
                             className="absolute top-1/2 right-4 -translate-y-1/2"
@@ -262,27 +275,81 @@ Textarea.displayName = "Textarea";
 // Search input with animation
 interface SearchInputProps extends Omit<InputProps, "leftIcon"> {
     onSearch?: (value: string) => void;
+    /** Which page's recent searches show under the box while it is empty (Pages and cards → Recent searches). */
+    recentKey?: string;
     size?: "sm" | "md";
 }
 
-export function SearchInput({ onSearch, size = "md", ...props }: SearchInputProps) {
+export function SearchInput({
+    onSearch,
+    size = "md",
+    onKeyDown,
+    recentKey,
+    ...props
+}: SearchInputProps) {
+    // Helpers → Clear button in search boxes: an × once there is text, and Esc does the same on a computer.
+    const field = useRef<HTMLInputElement | null>(null);
+    const helper = useHelperOn("clear");
+    const filled = typeof props.value === "string" && props.value.length > 0;
+    // Empties the box the way typing would, so whatever listens to it hears an ordinary change.
+    const clear = () => {
+        const el = field.current;
+        if (!el) {
+            return;
+        }
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, "");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.focus();
+    };
     return (
-        <Input
-            leftIcon={
-                <MagnifyingGlassIcon
-                    className={size === "sm" ? "h-4 w-4" : "h-5 w-5"}
-                    style={{ color: "var(--color-text-muted)" }}
+        <>
+            <Input
+                leftIcon={
+                    <MagnifyingGlassIcon
+                        className={size === "sm" ? "h-4 w-4" : "h-5 w-5"}
+                        style={{ color: "var(--color-text-muted)" }}
+                    />
+                }
+                placeholder="Search..."
+                ref={field}
+                size={size}
+                style={{
+                    backgroundColor: "var(--color-surface)",
+                    borderColor: "var(--color-surface-border)",
+                    color: "var(--color-text)",
+                }}
+                {...props}
+                // Effects → Lists rearrange: a section that comes back as this changes scales its cards in.
+                data-fx-search=""
+                onKeyDown={(e) => {
+                    onKeyDown?.(e);
+                    if (helper && filled && e.key === "Escape" && !e.defaultPrevented) {
+                        e.preventDefault();
+                        clear();
+                    }
+                }}
+                rightIcon={
+                    props.rightIcon ??
+                    (helper && filled ? (
+                        <button
+                            aria-label="Clear search"
+                            className="pointer-events-auto -m-1 rounded-md p-1 text-muted hover:text-default focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                            onClick={clear}
+                            type="button"
+                        >
+                            <XMarkIcon className="h-4 w-4" />
+                        </button>
+                    ) : undefined)
+                }
+            />
+            {recentKey && (
+                <RecentSearches
+                    inputRef={field}
+                    page={recentKey}
+                    value={typeof props.value === "string" ? props.value : ""}
                 />
-            }
-            placeholder="Search..."
-            size={size}
-            style={{
-                backgroundColor: "var(--color-surface)",
-                borderColor: "var(--color-surface-border)",
-                color: "var(--color-text)",
-            }}
-            {...props}
-        />
+            )}
+        </>
     );
 }
 

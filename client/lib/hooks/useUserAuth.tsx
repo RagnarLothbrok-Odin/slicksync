@@ -25,6 +25,8 @@ interface StoredAuth {
 }
 
 interface UserAuthContextType {
+    applyUserInfo: (patch: Partial<UserInfo>) => void;
+
     authKey: string | null;
     deleteAccount: () => Promise<{ success: boolean; error?: string }>;
     error: string | null;
@@ -43,6 +45,11 @@ interface UserAuthContextType {
     logout: () => void;
     provider: Provider | null;
     refreshUserInfo: () => Promise<void>;
+    switchNuvioProfile: (
+        userId: string,
+        sessionToken: string,
+        user: Partial<UserInfo>
+    ) => Promise<void>;
     userId: string | null;
     userInfo: UserInfo | null;
 }
@@ -390,6 +397,62 @@ export function UserAuthProvider({ children }: UserAuthProviderProps) {
     // Self-service "delete my account" - permanently removes only this user's
     // own row and data. logout()'s local cleanup runs regardless of provider
     // since there's nothing left server-side to keep a session valid against.
+    const applyUserInfo = useCallback(
+        (patch: Partial<UserInfo>) => {
+            setUserInfo((current) => {
+                if (!current) {
+                    return current;
+                }
+                const next = { ...current, ...patch };
+                try {
+                    localStorage.setItem(
+                        STORAGE_KEY,
+                        JSON.stringify({
+                            authKey,
+                            provider: provider || "stremio",
+                            userId: current.id,
+                            userInfo: next,
+                        })
+                    );
+                } catch {
+                    /* the change shows now; the next load reads it from the server */
+                }
+                return next;
+            });
+        },
+        [provider, authKey]
+    );
+
+    // Moving to another profile of the same Nuvio login. The server issued a
+    // session for that profile only; from here on every call is theirs.
+    const switchNuvioProfile = useCallback(
+        async (newUserId: string, sessionToken: string, user: Partial<UserInfo>) => {
+            setUserId(newUserId);
+            setProvider("nuvio");
+            setAuthKey(sessionToken);
+            setUserInfo((current) => {
+                const next = { ...(current || {}), ...user, id: newUserId } as UserInfo;
+                try {
+                    localStorage.setItem(
+                        STORAGE_KEY,
+                        JSON.stringify({
+                            authKey: sessionToken,
+                            provider: "nuvio",
+                            userId: newUserId,
+                            userInfo: next,
+                        })
+                    );
+                } catch {
+                    /* kept for this tab only */
+                }
+                return next;
+            });
+            // The switch answer carries the basics; the rest (group, Gravatar) is read now.
+            void fillInfoAfterSignIn(newUserId, "nuvio", sessionToken);
+        },
+        [fillInfoAfterSignIn]
+    );
+
     const deleteAccount = useCallback(async (): Promise<{ success: boolean; error?: string }> => {
         if (!(userId && provider)) {
             return { error: "Not signed in", success: false };
@@ -405,6 +468,7 @@ export function UserAuthProvider({ children }: UserAuthProviderProps) {
     }, [userId, provider, authKey, logout]);
 
     const value: UserAuthContextType = {
+        applyUserInfo,
         authKey,
         deleteAccount,
         error,
@@ -417,6 +481,7 @@ export function UserAuthProvider({ children }: UserAuthProviderProps) {
         logout,
         provider,
         refreshUserInfo,
+        switchNuvioProfile,
         userId,
         userInfo,
     };

@@ -20,6 +20,8 @@
 //   those refusals for a broken connection while they're paused.
 //   With stopPlaying, what they're watching is stopped too, after a warning
 //   on their screen ten minutes before (Jellyfin's own session messages).
+//   AIOMetadata 4.0+ takes the same stop and message (aiomPause.js
+//   messageAiomScreens).
 // - AIOStreams: a variant that takes the streams out of every addon, given to
 //   their users in the configuration (utils/aioPause.js). Needs the
 //   configuration password, like every write to it.
@@ -488,12 +490,12 @@ async function syncPerson(prisma, accountId, userId) {
     const result = await syncUserAddons(
         prisma,
         userId,
-        [],
         unsafe,
         { appAccountId: accountId, headers: {} },
         decrypt,
         () => accountId,
-        useCustomFields
+        useCustomFields,
+        { source: "screen_time" }
     );
     if (!result?.success) {
         throw new Error(result?.error || "The sync failed");
@@ -737,9 +739,22 @@ async function settleGate(prisma, accountId, person, limit, entry, { now, age = 
 const setAioPaused = (...args) => require("./aioPause").setAioPaused(...args);
 const setAiomPaused = (...args) => require("./aiomPause").setAiomPaused(...args);
 
+// Where "Stop what's playing" works: a real Jellyfin, and AIOMetadata 4.0+
+// (checked per server - canStopAiom).
+const STOPS_PLAYING = new Set(["jellyfin", "aiometadata"]);
+
+/** A message on their screens, and with `stop` what's playing stopped: on Jellyfin or AIOMetadata. */
+function messageTheirScreens(d, prisma, accountId, person, opts) {
+    return pauseKind(person) === "aiometadata"
+        ? d.messageAiomScreens(prisma, accountId, person, opts)
+        : d.messageScreens(prisma, accountId, person.id, opts);
+}
+
 const defaultDeps = {
+    aiomCanStop: (...args) => require("./aiomPause").canStopAiom(...args),
     gateAiom: (...args) => require("./streamGate").gateAiom(...args),
     gateUsable: (...args) => require("./streamGate").gateUsable(...args),
+    messageAiomScreens: (...args) => require("./aiomPause").messageAiomScreens(...args),
     messageScreens: messageJellyfinScreens,
     readAddons: readAccountAddons,
     setAiomPaused,
@@ -917,14 +932,12 @@ async function pausePerson(
             });
         }
     }
-    if (kind === "jellyfin" && stopPlaying) {
-        await d
-            .messageScreens(prisma, accountId, person.id, {
-                decrypt: deps.decrypt,
-                stop: true,
-                text: `Streaming is paused until ${untilLabel || "later"}.`,
-            })
-            .catch((e) => console.warn(`[ScreenTime] stopping ${person.id}:`, e?.message));
+    if (STOPS_PLAYING.has(kind) && stopPlaying) {
+        await messageTheirScreens(d, prisma, accountId, person, {
+            decrypt: deps.decrypt,
+            stop: true,
+            text: `Streaming is paused until ${untilLabel || "later"}.`,
+        }).catch((e) => console.warn(`[ScreenTime] stopping ${person.id}:`, e?.message));
     }
     return true;
 }
@@ -1083,9 +1096,19 @@ async function theirSecondsToday(prisma, accountId, person, cfg, timezone, now =
     );
 }
 
+/** Their limit with their groups' (utils/groupLimits.js) - the one that is enforced. */
+async function effectiveLimit(prisma, accountId, userId) {
+    const { cfg, groups } = await require("./groupLimits").readEffective(prisma, accountId);
+    return { cfg, groups, limit: cleanLimit(cfg.screenTime?.[userId]) };
+}
+
 async function getLimit(prisma, accountId, userId, deps = {}) {
     const { person, cfg } = await subjectFor(prisma, accountId, userId, deps);
-    const limit = cleanLimit(cfg.screenTime?.[userId]);
+    // What they set for themselves is what the popup edits; what counts is the
+    // stricter of that and their groups'.
+    const own = cleanLimit(cfg.screenTime?.[userId]);
+    const eff = await effectiveLimit(prisma, accountId, userId);
+    const limit = eff.limit;
     const timezone = await resolveAccountTimezone(prisma, accountId);
     const now = new Date();
     const today = accountToday(timezone, now);
@@ -1096,9 +1119,20 @@ async function getLimit(prisma, accountId, userId, deps = {}) {
     return {
         appliesToday: limit?.minutes ? appliesToday(limit, today.weekday) : false,
         canPause: await canPause(prisma, accountId, person, deps),
-        // Stopping what's playing works on a real Jellyfin server only.
-        canStopPlaying: kind === "jellyfin",
-        limit,
+        // Stopping what's playing works on a real Jellyfin server, and on
+        // AIOMetadata from 4.0.
+        canStopPlaying:
+            kind === "jellyfin" ||
+            (kind === "aiometadata" &&
+                !!(await (deps.aiomCanStop || defaultDeps.aiomCanStop)(
+                    prisma,
+                    accountId,
+                    person
+                ).catch(() => false))),
+        // What is enforced: theirs and their groups', the stricter of each.
+        effective: limit,
+        fromGroups: require("./groupLimits").fromGroupsFor(eff.cfg, eff.groups, userId),
+        limit: own,
         paused: pauseInForce(pause)
             ? {
                   reason: pause.night && bed && bed.night === pause.night ? "bedtime" : "limit",
@@ -1131,18 +1165,25 @@ async function getLimit(prisma, accountId, userId, deps = {}) {
 
 async function setLimit(prisma, accountId, userId, raw, deps = {}) {
     const { person } = await subjectFor(prisma, accountId, userId, deps);
-    const limit = raw == null ? null : cleanLimit(raw);
-    if (raw != null && !limit) {
+    const own = raw == null ? null : cleanLimit(raw);
+    if (raw != null && !own) {
         throw fail(
             `A limit is between 1 and ${MAX_MINUTES} minutes, or a bedtime with different start and end times`
         );
     }
-    await patchEntry(prisma, accountId, "screenTime", userId, limit);
+    await patchEntry(prisma, accountId, "screenTime", userId, own);
+    await applyLimitNow(prisma, accountId, person, deps);
+    return getLimit(prisma, accountId, userId, deps);
+}
 
-    // Bring a pause in line with the new settings at once: one they no longer
-    // call for ends, a new back-on time moves it, and a bedtime set during its
-    // hours starts it now.
-    const { cfg } = await readSync(prisma, accountId);
+/**
+ * Bring a pause in line with someone's limits at once, after the household
+ * changed theirs or their group's: one they no longer call for ends, a new
+ * back-on time moves it, and a bedtime set during its hours starts it now.
+ */
+async function applyLimitNow(prisma, accountId, person, deps = {}) {
+    const userId = person.id;
+    const { limit, cfg } = await effectiveLimit(prisma, accountId, userId);
     const entry = cfg[PAUSES]?.[userId];
     const timezone = await resolveAccountTimezone(prisma, accountId);
     const now = new Date();
@@ -1169,7 +1210,6 @@ async function setLimit(prisma, accountId, userId, raw, deps = {}) {
         await patchEntry(prisma, accountId, PAUSES, userId, null);
     }
     await syncServerBedtime(prisma, accountId, person, limit, { now, timezone }, deps);
-    return getLimit(prisma, accountId, userId, deps);
 }
 
 /**
@@ -1207,7 +1247,7 @@ async function resume(prisma, accountId, userId, deps = {}, { now = new Date() }
         throw fail("They aren’t paused");
     }
     const timezone = await resolveAccountTimezone(prisma, accountId);
-    const limit = cleanLimit(cfg.screenTime?.[userId]);
+    const { limit } = await effectiveLimit(prisma, accountId, userId);
     const bed = limit?.bedtime ? bedtimeWindow(limit.bedtime, timezone, now) : null;
     // Remembered, so the next check doesn't pause them again: today for the
     // limit, and tonight for a bedtime that's on now.
@@ -1251,7 +1291,7 @@ async function send(prisma, accountId, { title, body, url, dedupeKey }) {
 // In memory - after a restart one may be shown twice, never missed.
 const warned = new Set();
 
-/** Ten minutes' notice on a Jellyfin screen before the limit or bedtime stops it. */
+/** Ten minutes' notice on a Jellyfin or AIOMetadata screen before the limit or bedtime stops it. */
 async function warnScreens(
     prisma,
     accountId,
@@ -1260,7 +1300,7 @@ async function warnScreens(
     { watched, today, now, timezone, entry },
     deps
 ) {
-    if (!limit.stopPlaying || pauseKind(person) !== "jellyfin" || pauseInForce(entry)) {
+    if (!(limit.stopPlaying && STOPS_PLAYING.has(pauseKind(person))) || pauseInForce(entry)) {
         return;
     }
     const d = { ...defaultDeps, ...deps };
@@ -1269,9 +1309,10 @@ async function warnScreens(
             return;
         }
         warned.add(key);
-        await d
-            .messageScreens(prisma, accountId, person.id, { decrypt: deps.decrypt, text })
-            .catch(() => 0);
+        await messageTheirScreens(d, prisma, accountId, person, {
+            decrypt: deps.decrypt,
+            text,
+        }).catch(() => 0);
     };
     if (
         limit.minutes &&
@@ -1416,9 +1457,16 @@ async function guardAfterPause(prisma, accountId, person, watch, { now, entry },
 }
 
 /** One look across every account with a limit or a pause. Returns the alerts sent. */
-async function checkScreenTime(prisma, { now = new Date(), emit, deps = {} } = {}) {
+async function checkScreenTime(
+    prisma,
+    { now = new Date(), emit, deps = {}, accountId = null } = {}
+) {
     const fire = emit || require("./automation/engine").emitAutomationEvent;
-    const accounts = await prisma.appAccount.findMany({ select: { id: true, sync: true } });
+    const accounts = await prisma.appAccount.findMany({
+        ...(accountId ? { where: { id: accountId } } : {}),
+        select: { id: true, sync: true },
+    });
+    const groupLimits = require("./groupLimits");
     let sent = 0;
     for (const account of accounts) {
         let cfg = account.sync;
@@ -1429,6 +1477,19 @@ async function checkScreenTime(prisma, { now = new Date(), emit, deps = {} } = {
                 cfg = {};
             }
         }
+        // Groups: a switched-off group keeps everyone in it off (anyone who joined
+        // is taken off, anyone who left is put back); and every group member's
+        // limits are their own with their groups' laid over (utils/groupLimits.js).
+        const groups = await groupLimits.loadGroups(prisma, account.id);
+        if (cfg?.[groupLimits.SWITCH_OFF] && Object.keys(cfg[groupLimits.SWITCH_OFF]).length) {
+            await groupLimits
+                .enforceSwitchOff(prisma, account.id, groups)
+                .catch((e) =>
+                    console.warn(`[ScreenTime] group switch-off ${account.id}:`, e?.message)
+                );
+        }
+        const ownCfg = cfg;
+        cfg = groupLimits.applyGroupLimits(cfg, groups);
         const limits = new Map(
             Object.entries(cfg?.screenTime || {})
                 .map(([userId, raw]) => [userId, cleanLimit(raw)])
@@ -1445,6 +1506,7 @@ async function checkScreenTime(prisma, { now = new Date(), emit, deps = {} } = {
                 ...Object.keys(cfg?.[AFTER_PAUSE] || {}),
                 ...Object.keys(cfg?.[GATE] || {}),
                 ...Object.keys(cfg?.ageLimits || {}),
+                ...Object.keys(cfg?.[groupLimits.JELLYFIN_AGE] || {}),
             ]),
         ];
         if (!ids.length) {
@@ -1561,6 +1623,24 @@ async function checkScreenTime(prisma, { now = new Date(), emit, deps = {} } = {
                     }
                 }
                 await syncServerBedtime(prisma, account.id, person, limit, { now, timezone }, deps);
+                // A real Jellyfin server holds its age limit itself: a group's is written there.
+                {
+                    const fromGroups = groupLimits
+                        .groupLimitsOf(ownCfg, groups, userId)
+                        .map((g) => g.age);
+                    await groupLimits
+                        .syncJellyfinAge(
+                            prisma,
+                            account.id,
+                            person,
+                            groupLimits.mergeAges(fromGroups),
+                            cfg?.[groupLimits.JELLYFIN_AGE]?.[userId],
+                            deps
+                        )
+                        .catch((e) =>
+                            console.warn(`[ScreenTime] group age limit for ${userId}:`, e?.message)
+                        );
+                }
 
                 // The limit's own alert: once a day, whether or not it pauses.
                 if (
@@ -1623,7 +1703,7 @@ function scheduleScreenTime(prisma) {
  * on a real Jellyfin server isn't here; its pill shows it once opened.
  */
 async function overview(prisma, accountId) {
-    const { cfg } = await readSync(prisma, accountId);
+    const { cfg } = await require("./groupLimits").readEffective(prisma, accountId);
     const { cleanAgeLimit } = require("./ageLimits");
     const timezone = await resolveAccountTimezone(prisma, accountId);
     const out = {};
@@ -1653,7 +1733,7 @@ async function ownStatus(prisma, accountId, userId) {
         return { paused: null };
     }
     const timezone = await resolveAccountTimezone(prisma, accountId);
-    const limit = cleanLimit(cfg.screenTime?.[userId]);
+    const { limit } = await effectiveLimit(prisma, accountId, userId);
     const bed = limit?.bedtime ? bedtimeWindow(limit.bedtime, timezone, new Date()) : null;
     return {
         paused: {
@@ -1665,8 +1745,10 @@ async function ownStatus(prisma, accountId, userId) {
 
 module.exports = {
     accountToday,
+    applyLimitNow,
     bedtimeWindow,
     CHECK_INTERVAL_MS,
+    canPause,
     checkScreenTime,
     cleanBedtime,
     cleanLimit,
@@ -1679,10 +1761,12 @@ module.exports = {
     ownStatus,
     patchEntry,
     pauseInForce,
+    pauseKind,
     // For jellyfinBedtime.js, which keeps its state beside the pauses.
     readSync,
     resume,
     scheduleScreenTime,
     servesStreams,
     setLimit,
+    subjectFor,
 };

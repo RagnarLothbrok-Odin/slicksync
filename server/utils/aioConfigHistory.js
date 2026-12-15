@@ -20,6 +20,7 @@
 const { safeFetch, instancePolicy } = require("./safeUrl");
 const {
     summarize,
+    isSameVersion,
     describeChanges,
     readConfig,
     writeConfig,
@@ -27,6 +28,7 @@ const {
     noteOutsideChanges,
     instanceBase,
 } = require("./aiostreamsConfig");
+const { usesProfiles, othersOf, ownerOf, maxFromStatus } = require("./aioProfiles");
 
 const KEEP_PER_CONFIG = 20;
 // Read-only or recomputed by AIOStreams - always the configuration's current values.
@@ -52,7 +54,7 @@ async function remember(prisma, person, config, reason) {
             select: { hash: true },
             where: { accountId, configKey },
         });
-        if (latest?.hash === summary.hash) {
+        if (isSameVersion(latest?.hash, config)) {
             return false;
         }
         await prisma.aioConfigSnapshot.create({
@@ -138,10 +140,7 @@ async function limitsOf(base) {
             instancePolicy()
         );
         const s = (await res.json())?.data?.settings || {};
-        return {
-            personas: Number(s.jellyfin?.maxPersonas) || 0,
-            variants: Number(s.variants?.max) || 0,
-        };
+        return { personas: maxFromStatus(s), variants: Number(s.variants?.max) || 0 };
     } catch {
         return { personas: 0, variants: 0 };
     }
@@ -168,6 +167,12 @@ function merge(
         next.jellyfin = { ...(next.jellyfin || {}) };
         const cur = current.jellyfin || {};
         if (keepPersonas) {
+            // Newer AIOStreams keep the household in config.profiles instead.
+            if (usesProfiles(current)) {
+                next.profiles = current.profiles;
+            } else {
+                delete next.profiles;
+            }
             for (const k of ["personas", "primary"]) {
                 if (cur[k] === undefined) {
                     delete next.jellyfin[k];
@@ -207,11 +212,11 @@ function keepOwnVariants(next, current) {
     }
     // Each user's references to them, too, when the old version's users were kept.
     const refsNow = new Map();
-    const cur = current.jellyfin || {};
-    if (cur.primary) {
-        refsNow.set("primary", cur.primary.variants);
+    const ownerNow = ownerOf(current);
+    if (ownerNow) {
+        refsNow.set("owner", ownerNow.variants);
     }
-    for (const p of Array.isArray(cur.personas) ? cur.personas : []) {
+    for (const p of othersOf(current)) {
         refsNow.set(`p:${p.id}`, p.variants);
     }
     const fix = (user, key) => {
@@ -233,11 +238,9 @@ function keepOwnVariants(next, current) {
             delete user.variants;
         }
     };
-    if (next.jellyfin && typeof next.jellyfin === "object") {
-        fix(next.jellyfin.primary, "primary");
-        for (const p of Array.isArray(next.jellyfin.personas) ? next.jellyfin.personas : []) {
-            fix(p, `p:${p.id}`);
-        }
+    fix(ownerOf(next), "owner");
+    for (const p of othersOf(next)) {
+        fix(p, `p:${p.id}`);
     }
 }
 
@@ -280,10 +283,10 @@ async function restore(prisma, decrypt, accountId, userId, snapshotId, options =
             409
         );
     }
-    const personas = Array.isArray(next.jellyfin?.personas) ? next.jellyfin.personas.length : 0;
+    const personas = othersOf(next).length;
     if (limits.personas && personas > limits.personas) {
         throw fail(
-            `That version has ${personas} household users, and this AIOStreams allows ${limits.personas} now.`,
+            `That version has ${personas} profiles, and this AIOStreams allows ${limits.personas} now.`,
             409
         );
     }

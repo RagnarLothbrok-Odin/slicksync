@@ -1,4 +1,5 @@
-// Debrid keys inside AIOStreams configurations, kept in step with the Vault.
+// Debrid keys and IPTV logins inside AIOStreams configurations, kept in step
+// with the Vault.
 //
 // When a Vault key changes - rotated by hand, a backup taking over from a
 // failing key, or the original swapped back once it recovers - every addon
@@ -104,11 +105,124 @@ async function setEnabled(prisma, accountId, userId, enabled) {
 }
 
 async function rotateInAioConfigs(prisma, decrypt, { accountId, oldSecret, newSecret }) {
+    if (!(oldSecret && newSecret) || oldSecret === newSecret) {
+        return { failed: [], updated: [] };
+    }
+    return changeOptedInConfigs(prisma, decrypt, accountId, (config) =>
+        replaceServiceKey(config, oldSecret, newSecret)
+    );
+}
+
+// IPTV (Xtream) logins inside a configuration's presets. Only a preset whose
+// server, username and password all match the old login is changed.
+function sameServer(a, b) {
+    const { xtreamBase } = require("./vaultCheckers");
+    const x = xtreamBase(a);
+    return !!x && x.toLowerCase() === String(xtreamBase(b) || "").toLowerCase();
+}
+
+function replaceIptvLogin(config, before, after) {
+    const changed = [];
+    for (const preset of Array.isArray(config?.presets) ? config.presets : []) {
+        if (!preset || String(preset.type || "").toLowerCase() !== "xtream") {
+            continue;
+        }
+        const o = preset.options && typeof preset.options === "object" ? preset.options : null;
+        if (
+            !o ||
+            o.username !== before.username ||
+            o.password !== before.password ||
+            !sameServer(o.server, before.server)
+        ) {
+            continue;
+        }
+        if (after.server !== before.server) {
+            o.server = after.server;
+        }
+        o.username = after.username;
+        o.password = after.password;
+        changed.push(String(o.name || preset.instanceId || "IPTV"));
+    }
+    return changed;
+}
+
+// Live TV playlists (AIOStreams' M3U option) inside a configuration: only a
+// preset holding exactly the old address is changed.
+function replaceIptvPlaylist(config, before, after) {
+    const changed = [];
+    const was = String(before || "").trim();
+    const now = String(after || "").trim();
+    if (!(was && now) || was === now) {
+        return changed;
+    }
+    for (const preset of Array.isArray(config?.presets) ? config.presets : []) {
+        if (!preset || String(preset.type || "").toLowerCase() !== "m3u") {
+            continue;
+        }
+        const o = preset.options && typeof preset.options === "object" ? preset.options : null;
+        if (!o || String(o.playlist || "").trim() !== was) {
+            continue;
+        }
+        o.playlist = now;
+        changed.push(String(o.name || preset.instanceId || "Live TV playlist"));
+    }
+    return changed;
+}
+
+// Every Live TV source a configuration carries: M3U playlists and Xtream
+// logins that are switched on. What a check of a setup's Live TV walks.
+function liveTvSources(config) {
+    const out = [];
+    for (const preset of Array.isArray(config?.presets) ? config.presets : []) {
+        if (!preset || preset.enabled === false) {
+            continue;
+        }
+        const type = String(preset.type || "").toLowerCase();
+        const o = preset.options && typeof preset.options === "object" ? preset.options : null;
+        if (!o) {
+            continue;
+        }
+        if (type === "m3u" && String(o.playlist || "").trim()) {
+            out.push({
+                kind: "m3u",
+                name: String(o.name || preset.instanceId || "Live TV playlist"),
+                playlist: String(o.playlist).trim(),
+            });
+        } else if (type === "xtream" && o.server && o.username && o.password) {
+            out.push({
+                kind: "xtream",
+                name: String(o.name || preset.instanceId || "IPTV"),
+                password: String(o.password),
+                server: String(o.server),
+                username: String(o.username),
+            });
+        }
+    }
+    return out;
+}
+
+async function rotateIptvInAioConfigs(prisma, decrypt, { accountId, before, after }) {
+    const ok = (l) => l?.server && l.username && l.password;
+    if (!(ok(before) && ok(after))) {
+        return { failed: [], updated: [] };
+    }
+    if (
+        before.username === after.username &&
+        before.password === after.password &&
+        before.server === after.server
+    ) {
+        return { failed: [], updated: [] };
+    }
+    return changeOptedInConfigs(prisma, decrypt, accountId, (config) =>
+        replaceIptvLogin(config, before, after)
+    );
+}
+
+// Every configuration of a person who switched this on, changed by `change`
+// (which returns what it changed; nothing changed = nothing written).
+async function changeOptedInConfigs(prisma, decrypt, accountId, change) {
     const updated = [];
     const failed = [];
-    if (!(oldSecret && newSecret) || oldSecret === newSecret) {
-        return { failed, updated };
-    }
     const { cfg } = await readSync(prisma, accountId);
     const optedIn = Object.keys(cfg.aioRotateKeys || {}).filter(
         (id) => cfg.aioRotateKeys[id] === true
@@ -154,10 +268,8 @@ async function rotateInAioConfigs(prisma, decrypt, { accountId, oldSecret, newSe
             // Report anything changed elsewhere before this write is folded into the baseline.
             try {
                 await noteOutsideChanges(prisma, person, config);
-            } catch {
-                // Unavailable optional records leave the current result in place.
-            }
-            const services = replaceServiceKey(config, oldSecret, newSecret);
+            } catch {}
+            const services = change(config);
             if (!services.length) {
                 continue;
             }
@@ -175,4 +287,13 @@ async function rotateInAioConfigs(prisma, decrypt, { accountId, oldSecret, newSe
     return { failed, updated };
 }
 
-module.exports = { replaceServiceKey, rotateInAioConfigs, setEnabled, statusFor };
+module.exports = {
+    liveTvSources,
+    replaceIptvLogin,
+    replaceIptvPlaylist,
+    replaceServiceKey,
+    rotateInAioConfigs,
+    rotateIptvInAioConfigs,
+    setEnabled,
+    statusFor,
+};

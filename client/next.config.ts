@@ -81,6 +81,7 @@ try {
 }
 
 const nextConfig: NextConfig = {
+    agentRules: false,
     env: {
         NEXT_PUBLIC_APP_VERSION: APP_VERSION,
         NEXT_PUBLIC_BUILD_STAMP: BUILD_STAMP,
@@ -93,7 +94,27 @@ const nextConfig: NextConfig = {
     // bare "HTTP 500" with no message. The proxy now outlasts the slowest
     // backend request rather than the other way round.
     experimental: {
+        // Next hands the backend only the first 10 MB of a request by default, so
+        // a bigger upload hung or came back as a bare 500 before the backend could
+        // answer. Just above the largest upload it accepts (50 MB), so it is the
+        // backend that says a file is too big.
+        proxyClientMaxBodySize: "55mb",
         proxyTimeout: 60_000,
+    },
+    // Nothing legitimately frames the app (it only embeds, never is embedded),
+    // so no page may be shown inside another site.
+    async headers() {
+        return [
+            {
+                headers: [
+                    { key: "X-Frame-Options", value: "DENY" },
+                    { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+                    { key: "X-Content-Type-Options", value: "nosniff" },
+                    { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+                ],
+                source: "/:path*",
+            },
+        ];
     },
     // A self-contained server (.next/standalone) carrying only the packages the
     // pages actually use. The image used to ship this folder's whole

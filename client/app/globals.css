@@ -82,6 +82,9 @@ html.slick {
   --color-primary-hover: #a394d8;
   --color-primary-muted: rgba(139, 126, 200, 0.15);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #796abf;
+  --color-primary-solid-hover: #6f62b0;
   /* Secondary accent - muted teal */
   --color-secondary: #5fd4c4;
   --color-secondary-muted: rgba(95, 212, 196, 0.15);
@@ -121,12 +124,17 @@ html.velvet {
   /* Text */
   --color-text: #f5eef0;
   --color-text-muted: #c3a3ae;
-  --color-text-subtle: #96788a;
+  --color-text-subtle: #997b8c;
   /* Primary accent - dusty rose-mauve */
   --color-primary: #b8869e;
   --color-primary-hover: #cc9db3;
   --color-primary-muted: rgba(184, 134, 158, 0.15);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #b8869e;
+  --color-primary-solid-hover: #cc9db3;
+  /* A bright accent keeps its colour; the text on it goes dark instead. */
+  --color-on-primary-solid: #14131f;
   /* Secondary accent - warm gold-tan */
   --color-secondary: #d4a574;
   --color-secondary-muted: rgba(212, 165, 116, 0.15);
@@ -173,6 +181,9 @@ html.nebula {
   --color-primary-hover: #b8c6ff;
   --color-primary-muted: rgba(155, 175, 255, 0.13);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #796abf;
+  --color-primary-solid-hover: #6f62b0;
   /* Secondary accent - muted teal (same as Slick) */
   --color-secondary: #5fd4c4;
   --color-secondary-muted: rgba(95, 212, 196, 0.15);
@@ -197,6 +208,8 @@ html.nebula {
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-xl: 20px;
+  /* Border for popups, menus, dropdowns and modal panels (18% of the text colour). */
+  --color-popup-border: color-mix(in srgb, var(--color-text) 18%, transparent);
 }
 
 /* Midnight Theme - Deep blue-black with warm amber accents */
@@ -212,12 +225,17 @@ html.midnight {
   /* Text */
   --color-text: #f0f6fc;
   --color-text-muted: #8b949e;
-  --color-text-subtle: #6e7681;
+  --color-text-subtle: #7f8892;
   /* Primary accent - warm amber/gold */
   --color-primary: #f0a500;
   --color-primary-hover: #ffb627;
   --color-primary-muted: rgba(240, 165, 0, 0.15);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #f0a500;
+  --color-primary-solid-hover: #ffb627;
+  /* A bright accent keeps its colour; the text on it goes dark instead. */
+  --color-on-primary-solid: #14131f;
   /* Secondary accent - amber variant */
   --color-secondary: #d4a500;
   --color-secondary-muted: rgba(212, 165, 0, 0.15);
@@ -254,11 +272,16 @@ html.ember {
   --color-surface-border: rgba(255, 237, 227, 0.1);
   --color-text: #ffeee3;
   --color-text-muted: #a69b94;
-  --color-text-subtle: #7d7470;
+  --color-text-subtle: #938983;
   --color-primary: #ff5722;
   --color-primary-hover: #ff7043;
   --color-primary-muted: rgba(255, 87, 34, 0.15);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #ff5722;
+  --color-primary-solid-hover: #ff7043;
+  /* A bright accent keeps its colour; the text on it goes dark instead. */
+  --color-on-primary-solid: #14131f;
   --color-secondary: #ffab40;
   --color-secondary-muted: rgba(255, 171, 64, 0.15);
   --color-secondaryMuted: var(--color-secondary-muted);
@@ -287,11 +310,16 @@ html.nord {
   --color-surface-border: rgba(236, 239, 244, 0.1);
   --color-text: #eceff4;
   --color-text-muted: #d8dee9;
-  --color-text-subtle: #4c566a; /* FIXED: was green #a3be8c, now Polar Night 4 */
+  --color-text-subtle: #a7aebd; /* was green #a3be8c, then Polar Night 4 #4c566a (1.4:1); lifted to 4.5:1 */
   --color-primary: #88c0d0;
   --color-primary-hover: #8fbcbb;
   --color-primary-muted: rgba(136, 192, 208, 0.15);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #88c0d0;
+  --color-primary-solid-hover: #8fbcbb;
+  /* A bright accent keeps its colour; the text on it goes dark instead. */
+  --color-on-primary-solid: #14131f;
   --color-secondary: #81a1c1;
   --color-secondary-muted: rgba(129, 161, 193, 0.15);
   --color-secondaryMuted: var(--color-secondary-muted);
@@ -325,6 +353,9 @@ html.verdant {
   --color-primary-hover: #66bb6a;
   --color-primary-muted: rgba(76, 175, 80, 0.15);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #3a853d;
+  --color-primary-solid-hover: #357a38;
   --color-secondary: #26a69a;
   --color-secondary-muted: rgba(38, 166, 154, 0.15);
   --color-secondaryMuted: var(--color-secondary-muted);
@@ -353,11 +384,14 @@ html.slate {
   --color-surface-border: rgba(250, 250, 250, 0.1);
   --color-text: #fafafa;
   --color-text-muted: #a1a1aa;
-  --color-text-subtle: #71717a;
+  --color-text-subtle: #8d8d96;
   --color-primary: #3b82f6;
   --color-primary-hover: #60a5fa;
   --color-primary-muted: rgba(59, 130, 246, 0.15);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #3473da;
+  --color-primary-solid-hover: #306ac8;
   --color-secondary: #60a5fa;
   --color-secondary-muted: rgba(96, 165, 250, 0.15);
   --color-secondaryMuted: var(--color-secondary-muted);
@@ -386,11 +420,16 @@ html.rose {
   --color-surface-border: rgba(255, 230, 235, 0.1);
   --color-text: #fce7ed;
   --color-text-muted: #c4a3ab;
-  --color-text-subtle: #957980;
+  --color-text-subtle: #9f8289;
   --color-primary: #f472b6;
   --color-primary-hover: #f9a8d4;
   --color-primary-muted: rgba(244, 114, 182, 0.15);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #f472b6;
+  --color-primary-solid-hover: #f9a8d4;
+  /* A bright accent keeps its colour; the text on it goes dark instead. */
+  --color-on-primary-solid: #14131f;
   --color-secondary: #ec4899;
   --color-secondary-muted: rgba(236, 72, 153, 0.15);
   --color-secondaryMuted: var(--color-secondary-muted);
@@ -422,12 +461,15 @@ html.daylight {
   /* Text */
   --color-text: #111827;
   --color-text-muted: #4b5563;
-  --color-text-subtle: #9ca3af;
+  --color-text-subtle: #6f7784;
   /* Primary accent - blue */
   --color-primary: #2563eb;
   --color-primary-hover: #1d4ed8;
   --color-primary-muted: rgba(37, 99, 235, 0.12);
   --color-primaryMuted: var(--color-primary-muted);
+  /* Fill behind white text (buttons, active tabs, chips, tick badges, toggles). Text/links keep --color-primary. */
+  --color-primary-solid: #2563eb;
+  --color-primary-solid-hover: #1d4ed8;
   /* Secondary accent - blue shade */
   --color-secondary: #3b82f6;
   --color-secondary-muted: rgba(59, 130, 246, 0.12);
@@ -537,8 +579,8 @@ body {
       color 0.12s ease;
   }
   .rail-item-on {
-    color: #fff !important;
-    background: var(--color-primary) !important;
+    color: var(--color-on-primary-solid, #fff) !important;
+    background: var(--color-primary-solid) !important;
     box-shadow: 0 6px 18px -10px var(--color-primary) !important;
   }
   .rail-item-warm,
@@ -599,6 +641,16 @@ body {
   .bg-primary {
     background-color: var(--color-primary);
   }
+  /* Fill behind white text; .bg-primary stays for dots, bars and tints. */
+  .bg-primary-solid {
+    background-color: var(--color-primary-solid);
+  }
+  .hover\:bg-primary-solid:hover {
+    background-color: var(--color-primary-solid);
+  }
+  .hover\:bg-primary-solid-hover:hover {
+    background-color: var(--color-primary-solid-hover);
+  }
   .bg-primary-muted {
     background-color: var(--color-primary-muted);
   }
@@ -630,6 +682,9 @@ body {
   }
   .border-primary {
     border-color: var(--color-primary);
+  }
+  .border-primary-solid {
+    border-color: var(--color-primary-solid);
   }
   .border-success {
     border-color: var(--color-success);
@@ -822,6 +877,9 @@ body {
      there's more to see, so it's clear the row goes on. */
   .scroll-row {
     overflow-x: auto;
+    /* Sideways only: nothing inside (a tap area, a hover lift) can make the
+       row move up and down under a finger and cut its pills off. */
+    overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
@@ -1029,6 +1087,89 @@ body {
   animation: float 4s ease-in-out infinite;
 }
 
+/* Loading placeholder bars (components/ui/Skeleton.tsx) and table-row
+   hover: a tint of the theme's text colour, so both read on dark themes
+   and on Daylight. */
+.skeleton-fill {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-text) 9%, transparent);
+}
+.skeleton-fill::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--color-text) 7%, transparent),
+    transparent
+  );
+  transform: translateX(-100%);
+  animation: shimmer 2s linear infinite;
+}
+/* Bigger tap areas on touch screens: an icon-only button (drag handles, the
+   three-dot menus, eye buttons) is about 28px, under the 44px a fingertip
+   needs. An invisible area 8px past each side, the same look. Two icon
+   buttons side by side only reach 3px towards each other, so a tap still
+   lands on the nearer one. Mouse and TV remote are unchanged.
+   Icon-only = the icon is its only child AND it names itself (aria-label or
+   title). CSS can't see text, so `> svg:only-child` alone also caught every
+   icon-and-word pill, and the menu pills' areas let their rows scroll up and
+   down under a finger. */
+@media (pointer: coarse) {
+  html:not([data-tv])
+    :is(button, [role="button"], a):is([aria-label], [title]):has(
+      > svg:only-child
+    ):not(.absolute, .fixed, .sticky) {
+    position: relative;
+  }
+  html:not([data-tv])
+    :is(button, [role="button"], a):is([aria-label], [title]):has(
+      > svg:only-child
+    )::after {
+    position: absolute;
+    inset: -8px;
+    content: "";
+  }
+  html:not([data-tv])
+    :is(button, [role="button"], a):is([aria-label], [title]):has(
+      > svg:only-child
+    ):has(
+      + :is(button, [role="button"], a):is([aria-label], [title]):has(
+          > svg:only-child
+        )
+    )::after {
+    right: -3px;
+  }
+  html:not([data-tv])
+    :is(button, [role="button"], a):is([aria-label], [title]):has(
+      > svg:only-child
+    )
+    + :is(button, [role="button"], a):is([aria-label], [title]):has(
+      > svg:only-child
+    )::after {
+    left: -3px;
+  }
+  /* Select checkboxes (rows and "select all", 24px): 10px past each side, about 44px. */
+  html:not([data-tv]) button[role="checkbox"]:not(.absolute, .fixed, .sticky) {
+    position: relative;
+  }
+  html:not([data-tv]) button[role="checkbox"]::after {
+    position: absolute;
+    inset: -10px;
+    content: "";
+  }
+}
+
+/* Theme builder: a colour that's hard to read (ThemesPanel ColorOverride). */
+.contrast-warn {
+  color: var(--color-warning);
+}
+.row-hover:hover {
+  background: color-mix(in srgb, var(--color-text) 5%, transparent);
+}
+
 /* Nebula layout's corner spotlight glows (PageContainer.tsx) - a gentle
    transform-only drift (translate + scale) so the blobs feel alive without
    ever being able to move off their corner entirely, unlike the two earlier
@@ -1063,11 +1204,15 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-shimmer,
-  .animate-pulse-soft,
-  .animate-float,
-  .animate-float-slow,
-  .animate-float-slow-reverse {
+  html:not([data-motion="full"])
+    :is(
+      .animate-shimmer,
+      .animate-pulse-soft,
+      .animate-float,
+      .animate-float-slow,
+      .animate-float-slow-reverse
+    ),
+  html:not([data-motion="full"]) .skeleton-fill::before {
     animation: none;
   }
 }
@@ -1093,8 +1238,7 @@ body {
    box is the old circle plus the blur's reach, centred where it was. */
 .glow {
   position: absolute;
-  /* Larger than a phone screen on purpose; the page-wide 100vw cap would
-     squash it into an oval. Its parent clips it. */
+  /* Larger than a phone screen on purpose. Its parent clips it. */
   max-width: none;
   pointer-events: none;
   border-radius: 50%;
@@ -1205,12 +1349,46 @@ body {
 
 /* ===== SELECTION & FOCUS ===== */
 
-/* Remove focus ring/outline/box-shadow; use primary-muted (activity tab selected) for focus border */
+/* The box you're typing in: the accent border and a soft glow, so it stands
+   out on every theme. A TV keeps its own focus glow on the wrapper. */
 .slicksync-input:focus,
 .slicksync-input:focus-visible {
   outline: none !important;
+  border-color: var(--color-primary) !important;
+  box-shadow: 0 0 0 3px var(--color-primary-muted) !important;
+}
+html[data-tv] .slicksync-input:focus,
+html[data-tv] .slicksync-input:focus-visible {
   border-color: var(--color-primary-muted) !important;
   box-shadow: none !important;
+}
+/* Hand-built text boxes (a plain <input>/<textarea>/<select> with a border)
+   get the same: borderless inline fields, like search inside a pill, don't. */
+html:not([data-tv])
+:is(
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"],
+    [type="file"]
+  ),
+  textarea,
+  select
+)[class~="border"]:focus-visible,
+html:not([data-tv])
+  :is(
+    input:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="range"],
+      [type="color"],
+      [type="file"]
+    ),
+    textarea
+  )[class~="border"]:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-muted);
 }
 
 ::selection {
@@ -1267,6 +1445,10 @@ body {
    support two-word values), so this has to be a plain rule too. */
 .nebula-nav-row {
   justify-content: safe center;
+}
+/* The one-row bar with the logo on the left: links start beside the logo. */
+.nebula-nav-row.nebula-nav-row-start {
+  justify-content: flex-start;
 }
 
 /* Home Screen-launched (standalone display mode) web apps on iOS run in a
@@ -1428,9 +1610,10 @@ body {
   content-visibility: auto;
 }
 
-/* Users page card: drag handle, picture, name and switch on one line. The
-   badges take their own full-width line on a narrow card and sit right after
-   the name once the card is wide enough for both. */
+/* Users page card, one thing per line: drag handle, picture, name and
+   switch; then the badges; then group and addons; then time, Limits and
+   Caught up; then last seen. The cards stay narrow (see .user-card-grid) so
+   no line leaves a gap beside the name. */
 .user-card {
   container-type: inline-size;
 }
@@ -1460,10 +1643,15 @@ body {
   grid-area: toggle;
   margin-left: 10px;
 }
-/* Narrow card: the time starts a new line, with Limits and Caught up after it. */
+/* The time starts its own line, and Limits, History and Caught up get one
+   of their own under it, so every card is laid out the same. */
 .user-card-break {
   flex-basis: 100%;
   height: 0;
+}
+.user-card-pills {
+  flex-basis: 100%;
+  margin-bottom: 2px;
 }
 .user-card-badges {
   display: flex;
@@ -1474,19 +1662,17 @@ body {
   min-width: 0;
   margin-top: 12px;
 }
-@container (min-width: 470px) {
-  .user-card-break {
-    display: none;
-  }
-  .user-card-head {
-    grid-template-areas: "drag avatar name badges . toggle";
-    grid-template-columns: auto auto minmax(0, max-content) auto minmax(0, 1fr) auto;
-  }
-  .user-card-badges {
-    flex-wrap: nowrap;
-    margin-top: 0;
-    margin-left: 10px;
-  }
+.user-card-name {
+  font-size: 17px;
+}
+.user-card-meta {
+  row-gap: 8px;
+}
+/* As many ~300px cards as fit: 3 at 1280, 5 at 1920, more on wider screens. */
+.user-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+  gap: 16px;
 }
 
 /* Addons page card. Narrow (phone, 1280 laptop): icon, name and switch on
@@ -1620,8 +1806,8 @@ body {
   box-shadow: 0 0 0 2px var(--color-primary);
 }
 .seg-on {
-  color: white;
-  background: var(--color-primary);
+  color: var(--color-on-primary-solid, #fff);
+  background: var(--color-primary-solid);
 }
 .seg-on-secondary {
   color: white;
@@ -1682,16 +1868,8 @@ body {
 .tint-lbl-on {
   color: var(--tint);
 }
-.ep-watched,
-.ep-watched:hover {
-  background: color-mix(in srgb, var(--color-success) 8%, transparent);
-}
-.ep-unwatched,
-.ep-unwatched:hover {
-  background: transparent;
-}
 .tgl-on {
-  background: var(--color-primary);
+  background: var(--color-primary-solid);
   border: 1px solid var(--color-surface-border);
 }
 .tgl-off {
@@ -1708,8 +1886,8 @@ body {
    pass, a faint glow, rendered correctly but was too subtle to see) and
    the glow ring is always on, re-coloured by whatever theme is active. */
 .selcb-on {
-  background-color: var(--color-primary);
-  border-color: var(--color-primary);
+  background-color: var(--color-primary-solid);
+  border-color: var(--color-primary-solid);
   box-shadow:
     0 0 14px var(--color-primary-muted),
     0 0 0 1px var(--color-primary);
@@ -1886,7 +2064,7 @@ body {
   border: 1px solid var(--color-surface-border);
 }
 .opt-box-on {
-  background: var(--color-primary);
+  background: var(--color-primary-solid);
   border: none;
 }
 .opt-box-off {
@@ -1948,8 +2126,8 @@ body {
   box-shadow: 0 0 0 2px var(--color-primary);
 }
 .auth-opt-on {
-  background: var(--color-primary);
-  border: 1px solid var(--color-primary);
+  background: var(--color-primary-solid);
+  border: 1px solid var(--color-primary-solid);
 }
 .auth-opt-off {
   background: var(--color-surface-hover);
@@ -1992,8 +2170,8 @@ body {
   background: rgba(255, 255, 255, 0.3);
 }
 .auth-opt-off .ao-badge {
-  color: white;
-  background: var(--color-primary);
+  color: var(--color-on-primary-solid, #fff);
+  background: var(--color-primary-solid);
 }
 .oauth-bar-done {
   background: linear-gradient(
@@ -2103,6 +2281,3198 @@ body {
 .hov-amber-add:hover:not(:disabled) {
   background: rgba(245, 158, 11, 0.04);
   border-color: rgba(245, 158, 11, 0.4);
+}
+
+/* Coming up: date tiles. Selected, today, hover and press stay distinct. */
+.airing-date {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 4.5rem;
+  min-height: 5rem;
+  padding: 0.5rem 0;
+  line-height: 1.25;
+  color: var(--color-text-muted);
+  background: var(--color-surface-hover);
+  border-radius: 1rem;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    transform 100ms ease;
+}
+.airing-date-all {
+  gap: 0.25rem;
+  width: 6rem;
+}
+.airing-date .font-display {
+  color: var(--color-text);
+}
+.airing-date-today {
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in srgb, var(--color-secondary) 70%, transparent);
+}
+.airing-date[aria-pressed="true"] {
+  color: var(--color-primary);
+  background: var(--color-primary-muted);
+  box-shadow: inset 0 0 0 1.5px var(--color-primary);
+}
+.airing-date[aria-pressed="true"] .font-display {
+  color: var(--color-primary);
+}
+.airing-date-count {
+  position: absolute;
+  top: 0.375rem;
+  right: 0.5rem;
+  padding: 0 0.3125rem;
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1rem;
+  color: var(--color-on-primary-solid, #fff);
+  background: var(--color-primary-solid);
+  border-radius: 9999px;
+}
+@media (hover: hover) {
+  .airing-date:hover {
+    background: color-mix(
+      in srgb,
+      var(--color-primary) 22%,
+      var(--color-surface)
+    );
+  }
+}
+.airing-date:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.airing-date:active {
+  background: color-mix(
+    in srgb,
+    var(--color-primary) 35%,
+    var(--color-surface)
+  );
+  transform: scale(0.97);
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .airing-date {
+    transition: none;
+  }
+  html:not([data-motion="full"]) .airing-date:active {
+    transform: none;
+  }
+}
+html[data-motion="reduced"] .airing-date:active {
+  transform: none;
+}
+/* Touch swipes the strip; the arrow buttons would only sit on top of tiles. */
+@media (pointer: coarse) {
+  .airing-strip button[aria-label^="Scroll"] {
+    display: none;
+  }
+}
+
+/* ===== Solid popups =====
+   Menus, dropdowns, anchored popups, modal panels and the small floating
+   surfaces are opaque: the surface colour, a clear border, a deep soft
+   shadow, and no blur (there is nothing behind them worth blurring, and the
+   blur was costing a repaint). Unlayered on purpose so a leftover Tailwind
+   shadow or border utility cannot dilute it. Looks are classes, never inline
+   colours, so a colour-freezing browser extension cannot strand them. */
+.popup-panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-popup-border);
+  box-shadow:
+    0 20px 50px -14px rgba(0, 0, 0, 0.85),
+    0 3px 10px rgba(0, 0, 0, 0.45);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* The small rotated square that points a popup at its button. */
+.popup-caret {
+  border-color: var(--color-popup-border);
+}
+/* Close button on a modal panel, and round buttons / badges that sit over
+   artwork: a solid chip instead of a see-through one. */
+.modal-close-btn {
+  color: var(--color-text-muted);
+  background: var(--color-bg-muted);
+}
+.modal-close-btn:hover {
+  color: var(--color-text);
+}
+.art-btn {
+  color: var(--color-text);
+  background: var(--color-bg-muted);
+}
+.art-badge {
+  color: var(--color-text);
+  background: var(--color-bg-subtle);
+  box-shadow:
+    0 0 0 1px var(--color-popup-border),
+    0 4px 12px -4px rgba(0, 0, 0, 0.6);
+}
+
+/* ===== Keyboard focus =====
+   One ring in the accent colour for anything that takes focus. In the base
+   layer at zero specificity, so a component that draws its own focus look
+   (focus:outline-none, the TV focus scale, inputs) still wins. */
+@layer base {
+  :where(
+    button,
+    a,
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="option"],
+    summary,
+    input,
+    textarea,
+    select,
+    [tabindex]:not([tabindex="-1"])
+  ):focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
+
+/* ===== Buttons a mouse reveals =====
+   Small row buttons (Sync, Remove, Reload, a tag's ✕) appear when a mouse is
+   over their row. Touch screens and TVs have no hover, so there they always
+   show. html[data-tv] is set by useIsTV, since some TV browsers claim a
+   mouse. A row reveals them through .group (or .reveal-host for a named
+   Tailwind group); keyboard focus reveals them too. */
+@media (hover: hover) and (pointer: fine) {
+  html:not([data-tv]) .hover-reveal {
+    opacity: 0;
+  }
+  html:not([data-tv]) :is(.group, .reveal-host):hover .hover-reveal,
+  html:not([data-tv]) .hover-reveal:focus-within {
+    opacity: 1;
+  }
+}
+
+/* TV: a window's buttons and fields, and the controls of a remote area like
+   the Settings tabs, are reached with the remote's own focus
+   (components/tv/useTVModal, TVControlZone), so they show the same thick ring
+   a remote stop does - whatever the control's own outline says. */
+/* TV: the page jumps straight to the remote's focus. Smooth scrolling made
+   every press an animation that the next press interrupted, leaving the
+   focused control off screen in the meantime. */
+html[data-tv] {
+  scroll-behavior: auto;
+}
+html[data-tv]
+  :is([data-tv-modal], [data-tv-zone], [data-tv-toast])
+  :is(a, button, input, select, textarea, [tabindex]):focus {
+  outline: 4px solid var(--color-primary) !important;
+  outline-offset: 2px;
+}
+/* TV: while a message's button holds the remote (components/tv/tvToastRemote), the
+   page's own ring steps aside so only one shows. A plain remote stop draws its
+   ring as an inline shadow; a picture card draws it inside. */
+html[data-tv-toast-held] [data-tv-stop]:not(.tv-row):not(.tv-ring-inside) {
+  box-shadow: none !important;
+}
+html[data-tv-toast-held]
+  .tv-ring-inside[data-tv-focused]
+  > :first-child:not(.cwb-cell)::after,
+html[data-tv-toast-held]
+  .tv-ring-inside[data-tv-focused]
+  > .cwb-cell
+  > .cwb::after {
+  box-shadow: none;
+}
+/* TV, rows in a pop-up menu: the ring sits inside the row's own edge and the
+   row tints. A ring outside the row ran past the menu's edge and was cut off.
+   .tv-row: a TVFocusable menuRow. The rest: menus the remote moves real focus in. */
+.tv-row[data-tv-focused] > :first-child,
+html[data-tv]
+  .popup-panel
+  :is(
+    [role="menuitem"],
+    [role="menuitemradio"],
+    [role="menuitemcheckbox"],
+    [role="option"]
+  ):focus,
+html[data-tv]
+  .popup-panel:is([data-mh-rows], [data-tv-rows])
+  :is(a, button):focus {
+  outline: none !important;
+  background: color-mix(
+    in srgb,
+    var(--color-primary) 14%,
+    var(--color-surface)
+  );
+  box-shadow: inset 0 0 0 3px var(--color-primary);
+}
+
+/* Motion off for anyone who asks the system for it. */
+/* Reduced motion: the device's own setting, unless the account chose Full
+   (Themes → Layout → Motion), or the account's Reduced on any device.
+   Spinners keep turning: they are how you can tell something is loading. */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) {
+    scroll-behavior: auto;
+  }
+  html:not([data-motion="full"]) *,
+  html:not([data-motion="full"]) *::before,
+  html:not([data-motion="full"]) *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  html:not([data-motion="full"]) .animate-spin {
+    animation-duration: 1s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+html[data-motion="reduced"] {
+  scroll-behavior: auto;
+}
+html[data-motion="reduced"] *,
+html[data-motion="reduced"] *::before,
+html[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+html[data-motion="reduced"] .animate-spin {
+  animation-duration: 1s !important;
+  animation-iteration-count: infinite !important;
+}
+
+/* Text on the solid accent fill. Unlayered so it wins over a text-white
+   utility on the same element: most themes keep white, the bright-accent
+   themes set --color-on-primary-solid dark. */
+.bg-primary-solid,
+.hover\:bg-primary-solid:hover,
+.hover\:bg-primary-solid-hover:hover {
+  color: var(--color-on-primary-solid, #fff);
+}
+
+/* Graveyard: "also remove it from their apps" - a warning that turns red when on. */
+.wipe-app-opt {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  width: 100%;
+  padding: 0.75rem 0.875rem;
+  margin-top: 0.875rem;
+  cursor: pointer;
+  background: var(--color-bg);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 0.75rem;
+}
+.wipe-app-opt-on {
+  background: color-mix(in srgb, var(--color-error) 8%, transparent);
+  border-color: color-mix(in srgb, var(--color-error) 55%, transparent);
+}
+.wipe-app-mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  font-weight: 700;
+  color: var(--color-warning);
+  background: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  border-radius: 0.5625rem;
+}
+.wipe-app-opt-on .wipe-app-mark {
+  color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 18%, transparent);
+}
+.wipe-app-strong {
+  font-weight: 600;
+  color: var(--color-error);
+}
+.wipe-app-switch {
+  position: relative;
+  flex: none;
+  width: 2.5rem;
+  height: 1.375rem;
+  margin-top: 0.25rem;
+  margin-left: auto;
+  background: var(--color-bg-muted);
+  border-radius: 999px;
+}
+.wipe-app-switch i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 1rem;
+  height: 1rem;
+  background: var(--color-text-muted);
+  border-radius: 50%;
+  transition: left 0.15s ease;
+}
+.wipe-app-opt-on .wipe-app-switch {
+  background: var(--color-error);
+}
+.wipe-app-opt-on .wipe-app-switch i {
+  left: 1.3125rem;
+  background: #fff;
+}
+.wipe-app-pill {
+  display: inline-block;
+  padding: 0.125rem 0.5rem;
+  margin-left: 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  vertical-align: 2px;
+  color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-error) 35%, transparent);
+  border-radius: 999px;
+}
+.wipe-app-label {
+  color: var(--color-error);
+}
+
+/* Pop-up messages (components/ui/Toast.tsx). */
+.ss-toast {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  width: min(380px, calc(100vw - 32px));
+  padding: 12px 14px;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--color-text);
+  pointer-events: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-popup-border, rgba(255, 255, 255, 0.12));
+  border-radius: 14px;
+  box-shadow:
+    0 20px 50px -14px rgba(0, 0, 0, 0.85),
+    0 3px 10px rgba(0, 0, 0, 0.45);
+}
+.ss-toast-in {
+  animation: ss-toast-in 0.22s ease-out both;
+}
+.ss-toast-out {
+  animation: ss-toast-out 0.18s ease-in both;
+}
+@keyframes ss-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes ss-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+.ss-toast-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+}
+.ss-toast-poster {
+  flex: none;
+  width: 34px;
+  height: 50px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.ss-toast-text {
+  flex: 1;
+  min-width: 0;
+  padding-top: 1px;
+}
+.ss-toast-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ss-toast-line {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.ss-toast-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.ss-toast-btn {
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--color-surface-border);
+  border-radius: 9px;
+}
+.ss-toast-btn:hover {
+  background: var(--color-surface-hover, rgba(255, 255, 255, 0.06));
+}
+.ss-toast-btn-main {
+  color: #fff;
+  background: var(--color-primary);
+  border-color: transparent;
+}
+.ss-toast-btn-main:hover {
+  background: var(--color-primary);
+  filter: brightness(1.1);
+}
+.ss-toast-x {
+  display: inline-flex;
+  flex: none;
+  padding: 4px;
+  margin: -4px -6px 0 0;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+}
+.ss-toast-x:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover, rgba(255, 255, 255, 0.06));
+}
+.ss-toast-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  background: linear-gradient(
+    90deg,
+    var(--color-primary),
+    var(--color-secondary)
+  );
+  transform-origin: left;
+  animation-name: ss-toast-count;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+@keyframes ss-toast-count {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+/* react-hot-toast pauses every timer while the pointer is over the pop-ups. */
+.ss-toaster:hover .ss-toast-bar {
+  animation-play-state: paused;
+}
+.ss-toast-spin {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 1px;
+  border: 2px solid var(--color-surface-border);
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: ss-spin 0.8s linear infinite;
+}
+@keyframes ss-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* Phones: full width at the bottom, clear of the account button. */
+@media (max-width: 767px) {
+  .ss-toaster {
+    right: 16px !important;
+    bottom: 74px !important;
+    left: 16px !important;
+  }
+  .ss-toast {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) :is(.ss-toast-in, .ss-toast-out) {
+    animation-duration: 0.01ms;
+  }
+}
+
+/* Arranging a page (components/ui/Arrange.tsx). */
+.arrange-btn {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+  cursor: pointer;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 12px;
+}
+.arrange-btn:hover {
+  background: var(--color-surface-hover);
+}
+.arrange-btn-on {
+  color: #fff;
+  background: var(--color-primary);
+  border-color: transparent;
+}
+.arrange-btn-on:hover {
+  background: var(--color-primary);
+  filter: brightness(1.08);
+}
+.arrange-bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 14px;
+  margin: 6px 0 14px;
+  background: var(--color-primary-muted);
+  border: 1px dashed var(--color-primary);
+  border-radius: 14px;
+}
+.arrange-pill {
+  flex: none;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+  cursor: pointer;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 10px;
+}
+.arrange-pill:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.arrange-pill {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+}
+.arrange-bar-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 639px) {
+  .arrange-bar {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+  .arrange-bar-actions {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+  .arrange-bar-actions .arrange-pill {
+    padding-right: 4px;
+    padding-left: 4px;
+  }
+}
+.arrange-pill-main {
+  padding: 6px 14px;
+  color: #fff;
+  background: var(--color-primary);
+  border-color: transparent;
+}
+.arrange-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 9px;
+}
+.arrange-icon:hover:not(:disabled) {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+.arrange-icon:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+.arrange-icon-plain {
+  width: 32px;
+  height: 32px;
+  background: transparent;
+  border-color: transparent;
+}
+.arrange-fold {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+}
+.arrange-fold:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+.arrange-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: 240px;
+  padding: 6px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-popup-border, var(--color-surface-border));
+  border-radius: 14px;
+  box-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.8);
+}
+.arrange-menu-item {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 9px 10px;
+  font-size: 14px;
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+}
+.arrange-menu-item:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+.arrange-menu-item:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.arrange-section-on {
+  outline: 1px dashed color-mix(in srgb, var(--color-primary) 50%, transparent);
+  outline-offset: 6px;
+  border-radius: 14px;
+}
+.arrange-tray {
+  padding: 14px 16px;
+  margin-top: 22px;
+  border: 1px dashed var(--color-surface-border);
+  border-radius: 14px;
+}
+.arrange-chip {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text);
+  cursor: pointer;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 999px;
+}
+.arrange-chip:hover {
+  background: var(--color-surface-hover);
+}
+.arrange-hidden-line {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  margin-top: 18px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+.arrange-hidden-line:hover {
+  color: var(--color-text);
+}
+.arrange-folded {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 16px;
+}
+/* Themes → Layout → Arrange the menu (components/settings/MenuArranger.tsx). */
+.menu-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--color-surface-hover);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 11px;
+}
+.menu-seg button {
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+}
+.menu-seg button.on {
+  color: var(--color-text);
+  background: var(--color-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.menu-seg[aria-disabled="true"] {
+  opacity: 0.5;
+}
+.menu-seg button:disabled {
+  cursor: default;
+}
+.menu-where {
+  padding: 2px 9px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  border: 1px solid var(--color-surface-border);
+  border-radius: 999px;
+}
+@media (max-width: 420px) {
+  .menu-where {
+    display: none;
+  }
+}
+/* One-row bar, scrolled: the bell and palette dock at its right end, so the links stop short of them. */
+.nebula-inline-docked {
+  padding-right: 96px;
+}
+
+/* Page design v2 (components/v2). */
+.v2-status {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 500;
+}
+.v2-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+}
+.v2-dot-live {
+  box-shadow: 0 0 0 3px
+    color-mix(in srgb, var(--color-success, #22c55e) 25%, transparent);
+}
+.v2-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--color-surface-border);
+  border-radius: 999px;
+}
+/* A separated profile's "Sam's profile" (components/user/ProfileOwnerPill). */
+.profile-owner-pill {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--color-text-muted);
+  border-color: color-mix(in srgb, var(--color-text-muted) 35%, transparent);
+}
+a:hover > .profile-owner-pill,
+[role="link"]:hover > .profile-owner-pill {
+  border-color: color-mix(in srgb, var(--color-primary) 60%, transparent);
+}
+.v2-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  padding: 18px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 18px;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+.v2-link {
+  display: block;
+  border-radius: 18px;
+}
+.v2-link:hover .v2-card {
+  border-color: color-mix(
+    in srgb,
+    var(--color-primary) 45%,
+    var(--color-surface-border)
+  );
+}
+.v2-link:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.v2-card-foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-top: 12px;
+  margin-top: auto;
+  border-top: 1px solid var(--color-surface-border);
+}
+.v2-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+@media (min-width: 600px) {
+  .v2-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1100px) {
+  .v2-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1700px) {
+  .v2-grid:not(.v2-grid-3) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (min-width: 2300px) {
+  .v2-grid:not(.v2-grid-3) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (min-width: 3000px) {
+  .v2-grid:not(.v2-grid-3) {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+.v2-list {
+  overflow: hidden;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 18px;
+}
+.v2-row {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 16px;
+  color: inherit;
+  border-top: 1px solid var(--color-surface-border);
+}
+.v2-row:first-child {
+  border-top: 0;
+}
+.v2-row:hover {
+  background: var(--color-surface-hover);
+}
+@media (max-width: 899px) {
+  .v2-col {
+    display: none;
+  }
+}
+.v2-btn {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 13px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+  cursor: pointer;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 10px;
+}
+.v2-btn:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+.v2-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.v2-btn-main {
+  color: #fff;
+  background: var(--color-primary);
+  border-color: transparent;
+}
+/* On a phone, buttons that share a row stretch to fill it (.v2-btn's own flex: none wins over utilities). */
+@media (max-width: 639px) {
+  .v2-btn.v2-fill {
+    flex: 1 1 0;
+  }
+  .v2-btn.v2-fill-2 {
+    flex: 2 1 0;
+  }
+}
+.v2-btn-main:hover:not(:disabled) {
+  background: var(--color-primary);
+  filter: brightness(1.08);
+}
+/* Arranged sections stack with room between them. */
+.arrange-section + .arrange-section {
+  margin-top: 26px;
+}
+
+/* Density: Compact (Themes → Layout; set on <html> by lib/arrange.tsx). */
+html[data-density="compact"] .ss-card.p-5 {
+  padding: 0.875rem;
+}
+html[data-density="compact"] .ss-card.p-4 {
+  padding: 0.75rem;
+}
+html[data-density="compact"] .ss-card.p-3 {
+  padding: 0.5rem;
+}
+html[data-density="compact"] .v2-card {
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+}
+html[data-density="compact"] .v2-card-foot {
+  padding-top: 8px;
+}
+html[data-density="compact"] .v2-grid {
+  gap: 10px;
+}
+html[data-density="compact"] .v2-row {
+  gap: 12px;
+  padding: 8px 14px;
+}
+html[data-density="compact"] .arrange-section + .arrange-section {
+  margin-top: 16px;
+}
+html[data-density="compact"] .ss-toast {
+  padding: 9px 12px;
+}
+.arrange-icon-on {
+  color: var(--color-primary);
+  border-color: color-mix(in srgb, var(--color-primary) 55%, transparent);
+}
+
+/* v2 detail pages (components/v2/V2Detail.tsx). */
+.v2-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 18px;
+  align-items: center;
+  margin: 6px 0 18px;
+}
+.v2-detail-head-wash {
+  padding: 18px;
+  border: 1px solid var(--color-surface-border);
+  border-radius: 22px;
+}
+.v2-detail-lead {
+  display: flex;
+  flex: none;
+}
+.v2-detail-id {
+  flex: 1;
+  min-width: 200px;
+}
+.v2-detail-title {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 599px) {
+  .v2-detail-title {
+    font-size: 24px;
+  }
+  .v2-detail-actions {
+    flex-basis: 100%;
+  }
+}
+.v2-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.v2-numbers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 18px;
+}
+@media (min-width: 600px) {
+  .v2-numbers {
+    grid-template-columns: repeat(var(--v2-n), minmax(0, 1fr));
+  }
+}
+.v2-number {
+  margin-top: 2px;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.v2-box {
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 18px;
+}
+.v2-box-pad {
+  padding: 14px 18px;
+}
+.v2-tool {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  width: 100%;
+  padding: 14px 16px;
+  color: inherit;
+  cursor: default;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 16px;
+}
+button.v2-tool {
+  cursor: pointer;
+}
+button.v2-tool:hover {
+  border-color: color-mix(
+    in srgb,
+    var(--color-primary) 45%,
+    var(--color-surface-border)
+  );
+}
+.v2-tool-icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  color: var(--color-text-muted);
+  background: var(--color-surface-hover);
+  border-radius: 11px;
+}
+.v2-tiles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+@media (min-width: 600px) {
+  .v2-tiles-2,
+  .v2-tiles-3,
+  .v2-tiles-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1100px) {
+  .v2-tiles-3,
+  .v2-tiles-4 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1700px) {
+  .v2-tiles-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+html[data-density="compact"] .v2-numbers,
+html[data-density="compact"] .v2-box-pad {
+  padding: 10px 14px;
+}
+html[data-density="compact"] .v2-tool {
+  padding: 10px 12px;
+}
+
+/* Safari and iPhone paint every <select> as a native white box whatever its
+   colours, so the chosen value can't be read on a dark theme. Drawn by hand
+   instead, with its own arrow (!important so a select's inline `background`
+   shorthand doesn't wipe the arrow). Selects that draw their own chevron say
+   so with .appearance-none and are left alone. */
+select:not(.appearance-none) {
+  padding-right: 2.1rem !important;
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%239ca3af'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.06l3.71-3.83a.75.75 0 1 1 1.08 1.04l-4.25 4.39a.75.75 0 0 1-1.08 0L5.21 8.27a.75.75 0 0 1 .02-1.06Z' clip-rule='evenodd'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 0.6rem center !important;
+  background-size: 16px !important;
+}
+
+/* On a touch screen the small section controls (fold, move, hide, pin, ⋯)
+   get a finger-sized tap area around them without changing how they look. */
+@media (pointer: coarse) {
+  .arrange-icon,
+  .arrange-fold {
+    position: relative;
+  }
+  .arrange-icon::after,
+  .arrange-fold::after {
+    position: absolute;
+    inset: -7px;
+    content: "";
+  }
+}
+
+/* Phones and tablets: room at the foot of every page so the floating account
+   picture (bottom left) never sits on the last card, line or button. */
+@media (max-width: 1023px) {
+  body {
+    padding-bottom: 76px;
+  }
+}
+
+/* iPhone zooms the page in on any text field under 16px; phones get 16px. */
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* Arrange, round 2: drag, empty sections, per-number eye, width and card size (components/ui/Arrange.tsx, lib/arrange.tsx). */
+.arrange-grip {
+  color: var(--color-primary);
+  touch-action: none;
+  cursor: grab;
+}
+.arrange-grip:active {
+  cursor: grabbing;
+}
+.arrange-lifted {
+  outline: 1px solid var(--color-primary);
+  outline-offset: 6px;
+  background: var(--color-bg);
+  border-radius: 14px;
+  box-shadow: 0 24px 54px -12px rgba(0, 0, 0, 0.8);
+  opacity: 0.97;
+}
+.arrange-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 92px;
+  padding: 16px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  text-align: center;
+  border: 1px dashed color-mix(in srgb, var(--color-primary) 55%, transparent);
+  border-radius: 16px;
+}
+.arrange-seg {
+  display: inline-flex;
+  padding: 2px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 9px;
+}
+.arrange-seg button {
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+}
+.arrange-seg button:hover:not(.on) {
+  color: var(--color-text);
+}
+.arrange-seg button.on {
+  color: #fff;
+  background: var(--color-primary);
+}
+.v2-numbers-cell {
+  position: relative;
+}
+.v2-numbers-eye {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 28px;
+  height: 28px;
+}
+@media (max-width: 599px) {
+  .v2-numbers-arranging .v2-numbers-cell {
+    padding-right: 36px;
+  }
+}
+/* Stretch to size (Arrange → the round handle on a card's corner). --cw is the
+   card width from 600px wide up: the grid fits as many as there's room for, so
+   rows always end flush. --cp is cards per row on a phone. */
+@media (min-width: 600px) {
+  .v2-grid[data-cw],
+  .v2-tiles[data-cw],
+  .arrange-cardgrid[data-cw] {
+    display: grid;
+    grid-template-columns: repeat(
+        auto-fill,
+        minmax(min(100%, var(--cw)), 1fr)
+      ) !important;
+  }
+  .arrange-cardrow[data-cw] {
+    grid-auto-columns: min(var(--cw), 100%) !important;
+  }
+  .v2-grid[data-cards="S"] .v2-card {
+    gap: 6px;
+    padding: 10px 12px;
+  }
+  .v2-grid[data-cards="S"] .v2-card-foot {
+    justify-content: flex-end;
+    padding-top: 6px;
+  }
+  .v2-grid[data-cards="S"] .v2-card-foot > span:first-child {
+    display: none;
+  }
+  .v2-grid[data-cards="S"] .text-\[17px\],
+  .v2-grid[data-cards="S"] .text-lg {
+    font-size: 14.5px;
+  }
+  .v2-grid[data-cards="L"] .v2-card {
+    gap: 14px;
+    padding: 22px 24px;
+  }
+  .v2-grid[data-cards="L"] .text-\[17px\],
+  .v2-grid[data-cards="L"] .text-lg {
+    font-size: 20px;
+  }
+}
+@media (max-width: 599px) {
+  .v2-grid[data-cp],
+  .v2-tiles[data-cp],
+  .arrange-cardgrid[data-cp] {
+    display: grid;
+    grid-template-columns: repeat(var(--cp), minmax(0, 1fr)) !important;
+  }
+  .arrange-cardrow[data-cp] {
+    grid-auto-columns: calc(
+      (100% - (var(--cp) - 1) * 12px) /
+      var(--cp)
+    ) !important;
+  }
+  .v2-grid[data-cards-phone="S"] {
+    gap: 10px;
+  }
+  .v2-grid[data-cards-phone="S"] .v2-card {
+    gap: 6px;
+    padding: 10px 12px;
+  }
+  .v2-grid[data-cards-phone="S"] .v2-card-foot {
+    justify-content: flex-end;
+    padding-top: 6px;
+  }
+  .v2-grid[data-cards-phone="S"] .v2-card-foot > span:first-child {
+    display: none;
+  }
+  .v2-grid[data-cards-phone="S"] .text-\[17px\],
+  .v2-grid[data-cards-phone="S"] .text-lg {
+    font-size: 14.5px;
+  }
+}
+/* Continue Watching banner cards (components/dashboard/ContinueBanners.tsx):
+   sized by their own width, so Arrange's stretch handle tightens or grows them. */
+/* TV focus on picture cards (TVFocusable ringInside): a ring inside the
+   card's own edge and a little brighter, never bigger - nothing is cut off.
+   A Continue Watching card with lines under it (.cwb-cell) rings the card, not the lines. */
+.tv-ring-inside > :first-child:not(.cwb-cell),
+.tv-ring-inside > .cwb-cell > .cwb {
+  transition: filter 0.15s;
+}
+.tv-ring-inside[data-tv-focused] > :first-child:not(.cwb-cell),
+.tv-ring-inside[data-tv-focused] > .cwb-cell > .cwb {
+  filter: brightness(1.12);
+}
+.tv-ring-inside[data-tv-focused] > :first-child:not(.cwb-cell)::after,
+.tv-ring-inside[data-tv-focused] > .cwb-cell > .cwb::after {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+  content: "";
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 4px var(--color-primary),
+    inset 0 0 0 6px rgba(0, 0, 0, 0.55);
+}
+/* A picture filling a rounded card, under a shading layer: its own corners a
+   touch rounder than the card's, so its curve sits under the shading. With
+   both clipped at the same curve, half-covered pixels let the picture leak
+   past the shading - light curves on the corners only. --art-r: the card's radius. */
+.art-fill {
+  border-radius: calc(var(--art-r, 16px) + 3px);
+}
+.cwb {
+  container-type: inline-size;
+}
+.cwb-title {
+  font-size: 18px;
+}
+@container (max-width: 230px) {
+  .cwb-title {
+    font-size: 15px;
+  }
+  .cwb-line {
+    display: none;
+  }
+  .cwb-chip {
+    font-size: 10.5px;
+  }
+  .cwb-play {
+    padding: 3px 10px;
+    font-size: 11px;
+  }
+}
+@container (min-width: 380px) {
+  .cwb-title {
+    font-size: 21px;
+  }
+}
+.stretch-handle {
+  position: absolute;
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin: -15px 0 0 -15px;
+  color: #fff;
+  touch-action: none;
+  cursor: nwse-resize;
+  background: var(--color-primary);
+  border: 0;
+  border-radius: 999px;
+  box-shadow:
+    0 0 0 3px var(--color-bg, #0b0d14),
+    0 4px 14px rgba(0, 0, 0, 0.45);
+}
+.stretch-handle-on {
+  transform: scale(1.12);
+}
+.stretch-handle:focus-visible {
+  outline: 2px solid var(--color-text);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .stretch-handle {
+    width: 36px;
+    height: 36px;
+    margin: -18px 0 0 -18px;
+  }
+}
+.stretch-ghost {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+  border: 2px dashed var(--color-primary);
+  border-radius: 16px;
+}
+.stretch-label {
+  position: absolute;
+  z-index: 21;
+  padding: 7px 13px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--color-primary);
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+/* Catalogs' Collections pills: --ps (the logo's size) sizes one pill; while a
+   pill is dragged, each row shows spots it can land on. */
+.collection-pill-size .collection-pill {
+  flex: none;
+}
+.collection-pill-size[data-ps] .collection-pill {
+  flex: none !important;
+  gap: calc(var(--ps) * 0.25) !important;
+  padding: calc(var(--ps) * 0.16) calc(var(--ps) * 0.45) calc(var(--ps) * 0.16)
+    calc(var(--ps) * 0.16) !important;
+}
+.collection-pill-size[data-ps] .collection-pill-word {
+  font-size: calc(var(--ps) * 0.45) !important;
+}
+.collection-pill-size[data-ps] .collection-pill > span:first-child {
+  border-radius: calc(var(--ps) * 0.32) !important;
+}
+.collection-spot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--color-primary) 80%, white);
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  border-radius: 999px;
+}
+.collection-spot-on {
+  color: #fff;
+  background: color-mix(in srgb, var(--color-primary) 32%, transparent);
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+}
+/* Sections that carry their own width sit in a grid: no stacking margin on top of its gap. */
+.grid > .arrange-section + .arrange-section {
+  margin-top: 0;
+}
+/* Tasks: each tile while arranging gets a small floating strip (grip, pin, arrows, eye). */
+.arrange-tile-on {
+  border-radius: 16px;
+}
+.arrange-tile-strip {
+  position: absolute;
+  top: -12px;
+  right: 10px;
+  z-index: 5;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 3px 5px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 12px;
+  box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.7);
+}
+.arrange-pinned {
+  position: absolute;
+  top: -10px;
+  left: 10px;
+  z-index: 5;
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--color-primary);
+  border-radius: 999px;
+}
+.arrange-tile-on:has(.arrange-pinned) .v2-tool {
+  border-color: var(--color-primary);
+}
+.arrange-drop {
+  outline: 2px dashed var(--color-primary);
+  outline-offset: 6px;
+  border-radius: 14px;
+}
+@media (max-width: 1023px) {
+  .arrange-seg-width {
+    display: none;
+  }
+}
+
+/* Effects (Themes → Layout → Effects; lib/effects.ts). <html data-fx-off>
+   lists the ones switched off, and holds all of them when motion is Reduced.
+   None of them run on a TV. */
+
+/* Pressing things: only what does something when pressed - a card that opens
+   (it sits in a .v2-link) and buttons. Panels and plain cards never move. */
+html:not([data-tv]):not([data-fx-off~="press"]) .v2-link .v2-card {
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    transform 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+html:not([data-tv]):not([data-fx-off~="press"])
+  .v2-link:active:not(:has(button:active, input:active, select:active))
+  .v2-card {
+  background: var(--color-surface-hover);
+  transform: scale(0.985);
+  transition-duration: 0.06s;
+}
+html:not([data-tv]):not([data-fx-off~="press"]) :is(.v2-btn, .ss-toast-btn) {
+  transition:
+    transform 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.3),
+    background 0.15s ease,
+    filter 0.15s ease;
+}
+html:not([data-tv]):not([data-fx-off~="press"])
+  :is(.v2-btn, .ss-toast-btn):active:not(:disabled) {
+  transform: scale(0.94);
+  transition-duration: 0.05s;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .v2-link:active .v2-card,
+  html:not([data-motion="full"]) :is(.v2-btn, .ss-toast-btn):active {
+    transform: none;
+  }
+}
+html[data-motion="reduced"] .v2-link:active .v2-card,
+html[data-motion="reduced"] :is(.v2-btn, .ss-toast-btn):active {
+  transform: none;
+}
+
+/* Removing and putting back: a ring on the card that just arrived. */
+html:not([data-fx-off~="remove"]) [data-fx-back] .v2-card,
+html:not([data-fx-off~="remove"]) .v2-row[data-fx-back] {
+  animation: fx-here 1.4s ease-out both;
+}
+@keyframes fx-here {
+  0%,
+  55% {
+    box-shadow:
+      0 0 0 2px var(--color-primary),
+      0 0 0 6px var(--color-primary-muted, rgba(139, 126, 200, 0.15));
+  }
+  100% {
+    box-shadow:
+      0 0 0 2px transparent,
+      0 0 0 6px transparent;
+  }
+}
+html:not([data-fx-off~="remove"]) .v2-row[data-fx-back] {
+  animation-name: fx-here-row;
+}
+@keyframes fx-here-row {
+  0%,
+  55% {
+    box-shadow: inset 0 0 0 2px var(--color-primary);
+  }
+  100% {
+    box-shadow: inset 0 0 0 2px transparent;
+  }
+}
+
+/* Clearing lists: the bell's rows sweep away, then a drawn tick. */
+html:not([data-fx-off~="clear"]) .fx-sweep {
+  animation: fx-sweep 0.19s ease-in both;
+}
+@keyframes fx-sweep {
+  to {
+    opacity: 0;
+    transform: translateX(-36px);
+  }
+}
+html:not([data-fx-off~="clear"]) .fx-allclear {
+  animation: fx-rise 0.24s ease-out both;
+}
+@keyframes fx-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+html:not([data-fx-off~="clear"]) .fx-allclear .fx-tick path {
+  stroke-dasharray: 30;
+  stroke-dashoffset: 30;
+  animation: fx-draw 0.32s 0.12s ease-out forwards;
+}
+@keyframes fx-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Sync result: one ring from the dot when a sync lands, one nudge when it can't. */
+.v2-dot {
+  position: relative;
+}
+html:not([data-fx-off~="sync"]) .fx-ring::after {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+  border: 2px solid var(--color-success, #22c55e);
+  border-radius: 50%;
+  animation: fx-ring 0.7s ease-out both;
+}
+@keyframes fx-ring {
+  from {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(3.2);
+  }
+}
+html:not([data-fx-off~="sync"]) .fx-word {
+  display: inline-block;
+  animation: fx-word 0.22s ease-out both;
+}
+@keyframes fx-word {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+html:not([data-fx-off~="sync"]) .fx-nudge {
+  animation: fx-nudge 0.3s ease-in-out both;
+}
+.fx-ring {
+  position: relative;
+}
+@keyframes fx-nudge {
+  25% {
+    transform: translateX(-4px);
+  }
+  60% {
+    transform: translateX(3px);
+  }
+}
+
+/* Sliding switches: drawn only while it slides (see watchSwitches). */
+.menu-seg[data-fx-thumb] {
+  position: relative;
+}
+.menu-seg[data-fx-thumb] > button {
+  position: relative;
+  z-index: 1;
+}
+.menu-seg[data-fx-thumb] > button.on {
+  background: transparent;
+  box-shadow: none;
+}
+.menu-seg[data-fx-thumb]::before {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: var(--seg-x, 0);
+  width: var(--seg-w, 0);
+  content: "";
+  background: var(--color-surface);
+  border-radius: 8px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.menu-seg[data-fx-slide]::before {
+  transition:
+    left 0.17s cubic-bezier(0.3, 0.8, 0.3, 1),
+    width 0.17s cubic-bezier(0.3, 0.8, 0.3, 1);
+}
+
+/* Loading line: a slow page opening (components/ui/LoadingLine.tsx). */
+.fx-loadline {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 10050;
+  width: 0;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    var(--color-primary),
+    var(--color-secondary, var(--color-primary))
+  );
+  animation: fx-line 0.9s ease-out forwards;
+}
+@keyframes fx-line {
+  to {
+    width: 86%;
+  }
+}
+
+/* Effects on the Classic design. A card that opens (.tap-card on a Card)
+   dips while pressed; `scale` rather than transform, so it adds to the lift
+   the card already has under a mouse. Buttons, links and inputs on the card
+   keep their own press. */
+html:not([data-tv]):not([data-fx-off~="press"]) .ss-card.tap-card {
+  transition: scale 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+html:not([data-tv]):not([data-fx-off~="press"])
+  .ss-card.tap-card:active:not(
+    :has(button:active, input:active, select:active, label:active, a:active)
+  ) {
+  scale: 0.985;
+  transition-duration: 0.06s;
+}
+html:not([data-tv]):not([data-fx-off~="press"]) .fx-press {
+  transition: scale 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+html:not([data-tv]):not([data-fx-off~="press"])
+  .fx-press:active:not(:disabled) {
+  scale: 0.94;
+  transition-duration: 0.05s;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .ss-card.tap-card:active,
+  html:not([data-motion="full"]) .fx-press:active {
+    scale: none;
+  }
+}
+html[data-motion="reduced"] .ss-card.tap-card:active,
+html[data-motion="reduced"] .fx-press:active {
+  scale: none;
+}
+/* The ring on a Classic card that just came back. */
+html:not([data-fx-off~="remove"]) [data-fx-back] .ss-card {
+  animation: fx-here 1.4s ease-out both;
+}
+/* The Sync button on a Classic card. */
+.card-sync-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text);
+  cursor: pointer;
+  background: var(--color-surface-hover);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 999px;
+}
+.card-sync-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* ---- Effects, second batch (lib/effects.ts): the opening splash, counting
+   numbers, Now Playing. Off on a TV and with their switch off. ---- */
+/* Opening the app: drawn by the server, shown only when the script in <head>
+   asked for it (lib/splash.ts), ended by components/ui/SplashScreen. Should
+   the page's script never run, it removes itself after five seconds. */
+.ss-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: none;
+  place-items: center;
+  animation: ss-splash-end 0s 5s forwards;
+}
+html[data-splash] .ss-splash {
+  display: grid;
+}
+@keyframes ss-splash-end {
+  to {
+    visibility: hidden;
+  }
+}
+.ss-splash.clear {
+  pointer-events: none;
+  background: transparent !important;
+}
+.ss-splash.clear .ss-splash-word {
+  visibility: hidden;
+}
+.ss-splash-mid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+}
+.ss-splash-badge {
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 84px;
+  background: linear-gradient(
+    135deg,
+    var(--color-primary),
+    var(--color-secondary)
+  );
+  border-radius: 22px;
+  transform-origin: 0 0;
+  animation: ss-splash-click 0.2s 0.33s ease-out both;
+}
+.ss-splash-badge svg {
+  width: 70%;
+  height: 70%;
+  overflow: visible;
+}
+.ss-splash-l1 {
+  animation: ss-splash-l1 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+.ss-splash-l2 {
+  animation: ss-splash-l2 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+@keyframes ss-splash-l1 {
+  from {
+    transform: translate(-70px, -46px);
+  }
+}
+@keyframes ss-splash-l2 {
+  from {
+    transform: translate(70px, 46px);
+  }
+}
+@keyframes ss-splash-click {
+  40% {
+    scale: 1.07;
+  }
+}
+.ss-splash-word {
+  font-size: 26px;
+  font-weight: 700;
+  -webkit-text-fill-color: transparent;
+  letter-spacing: -0.02em;
+  background: linear-gradient(
+    135deg,
+    var(--color-text) 0%,
+    var(--color-primary) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: ss-splash-word 0.24s 0.3s cubic-bezier(0.16, 0.8, 0.24, 1) both;
+}
+@keyframes ss-splash-word {
+  from {
+    transform: translateY(12px);
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+/* Counting numbers (components/ui/FxNumber): a changed digit rolls over. */
+.fx-num {
+  display: inline-flex;
+  overflow: clip;
+  white-space: pre;
+}
+.fx-digit {
+  position: relative;
+  display: inline-block;
+}
+.fx-digit > span {
+  display: block;
+  animation: fx-tick-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.fx-digit::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  content: attr(data-old);
+  animation: fx-tick-out 0.26s ease-in both;
+}
+/* Effects → Press-and-hold ring (watchHoldRing): fills around the finger while a card is held. */
+.fx-hold-ring {
+  position: fixed;
+  z-index: 9999;
+  width: 64px;
+  height: 64px;
+  margin: -32px 0 0 -32px;
+  pointer-events: none;
+}
+.fx-hold-ring circle {
+  fill: none;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+.fx-hold-ring .track {
+  stroke: color-mix(in srgb, var(--color-text) 18%, transparent);
+}
+.fx-hold-ring .fill {
+  stroke: var(--color-primary);
+  transform: rotate(-90deg);
+  transform-origin: 32px 32px;
+}
+/* Pages and cards → Recent searches: the pills under an empty search box (RecentSearches). */
+.recent-pill {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 9999px;
+  transition:
+    border-color 0.12s,
+    background-color 0.12s;
+}
+.recent-pill svg {
+  opacity: 0.6;
+}
+.recent-pill[data-hot] {
+  background: color-mix(
+    in srgb,
+    var(--color-primary) 18%,
+    var(--color-surface)
+  );
+  border-color: var(--color-primary);
+}
+@media (hover: hover) {
+  .recent-pill:hover {
+    border-color: var(--color-primary);
+  }
+}
+@keyframes fx-tick-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes fx-tick-out {
+  to {
+    transform: translateY(-100%);
+  }
+}
+/* Now Playing: the progress bar moves to its new place instead of jumping. */
+html:not([data-tv]):not([data-fx-off~="nowplaying"]) .fx-bar {
+  transition: width 0.9s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+/* Poster to detail (lib/posterGrow): the window's shadow while it grows - its
+   own is cut off by the shape it is shown through - and the trailer button,
+   which waits until the window has arrived. */
+.fx-grow-shadow {
+  position: fixed;
+  display: none;
+  pointer-events: none;
+  border-radius: 16px;
+  box-shadow:
+    0 20px 50px -14px rgba(0, 0, 0, 0.85),
+    0 3px 10px rgba(0, 0, 0, 0.45);
+}
+[data-fx-morphing] [data-fx-wait] {
+  visibility: hidden;
+}
+
+/* ---- Effects, third batch: on/off switches, the bell, marks. Each moves only
+   after it has been pressed (data-fx-touched, lib/effects watchTouches) or
+   when something arrives - never just because a page opened. ---- */
+@keyframes fx-knob-a {
+  30% {
+    scale: 1.22 0.86;
+  }
+  70% {
+    scale: 0.95 1.04;
+  }
+}
+@keyframes fx-knob-b {
+  30% {
+    scale: 1.22 0.86;
+  }
+  70% {
+    scale: 0.95 1.04;
+  }
+}
+html:not([data-tv]):not([data-fx-off~="toggles"])
+  [data-fx-tgl][data-fx-touched]:is(
+    [aria-pressed="true"],
+    [aria-checked="true"]
+  )
+  > span {
+  animation: fx-knob-a 0.3s ease-out;
+}
+html:not([data-tv]):not([data-fx-off~="toggles"])
+  [data-fx-tgl][data-fx-touched]:is(
+    [aria-pressed="false"],
+    [aria-checked="false"]
+  )
+  > span {
+  animation: fx-knob-b 0.3s ease-out;
+}
+/* the New design's switch moves its knob by position: give that the overshoot */
+html:not([data-tv]):not([data-fx-off~="toggles"])
+  [role="switch"][data-fx-tgl][data-fx-touched]
+  > span {
+  transition:
+    left 0.3s cubic-bezier(0.3, 1.9, 0.5, 1),
+    top 0.15s;
+}
+@keyframes fx-bell-rock {
+  15% {
+    rotate: 16deg;
+  }
+  35% {
+    rotate: -13deg;
+  }
+  55% {
+    rotate: 8deg;
+  }
+  75% {
+    rotate: -4deg;
+  }
+}
+@keyframes fx-bell-rock-b {
+  15% {
+    rotate: 16deg;
+  }
+  35% {
+    rotate: -13deg;
+  }
+  55% {
+    rotate: 8deg;
+  }
+  75% {
+    rotate: -4deg;
+  }
+}
+@keyframes fx-bell-count {
+  from {
+    scale: 0.2;
+  }
+}
+@keyframes fx-bell-count-b {
+  from {
+    scale: 0.2;
+  }
+}
+html:not([data-tv]):not([data-fx-off~="bell"]) .fx-bell-a > svg {
+  transform-origin: 50% 10%;
+  animation: fx-bell-rock 0.62s ease-out;
+}
+html:not([data-tv]):not([data-fx-off~="bell"]) .fx-bell-b > svg {
+  transform-origin: 50% 10%;
+  animation: fx-bell-rock-b 0.62s ease-out;
+}
+html:not([data-tv]):not([data-fx-off~="bell"]) .fx-bell-a > span {
+  animation: fx-bell-count 0.32s cubic-bezier(0.3, 1.7, 0.5, 1) both;
+}
+html:not([data-tv]):not([data-fx-off~="bell"]) .fx-bell-b > span {
+  animation: fx-bell-count-b 0.32s cubic-bezier(0.3, 1.7, 0.5, 1) both;
+}
+@keyframes fx-mark-pop {
+  35% {
+    scale: 1.35;
+  }
+}
+@keyframes fx-mark-draw {
+  from {
+    stroke-dashoffset: 120;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+html:not([data-tv]):not([data-fx-off~="marks"])
+  [data-fx-mark][data-fx-touched][aria-pressed="true"]
+  > svg {
+  animation: fx-mark-pop 0.34s cubic-bezier(0.3, 1.8, 0.5, 1);
+}
+html:not([data-tv]):not([data-fx-off~="marks"])
+  [data-fx-mark][data-fx-touched][aria-pressed="true"]
+  > svg[fill="none"]
+  path {
+  stroke-dasharray: 120;
+  animation: fx-mark-draw 0.42s ease-out;
+}
+
+/* ---- Drag and drop (lib/effects watchDrags): lifted while held, a small settle on landing. ---- */
+@keyframes fx-drag-lift {
+  from {
+    scale: 1;
+  }
+}
+@keyframes fx-drag-settle {
+  from {
+    scale: 1.03;
+  }
+  55% {
+    scale: 0.985;
+  }
+}
+html:not([data-tv]):not([data-fx-off~="drag"]) [data-fx-drag="held"] {
+  box-shadow:
+    0 18px 34px -8px rgba(0, 0, 0, 0.65),
+    0 0 0 2px var(--color-primary) !important;
+  scale: 1.03;
+  animation: fx-drag-lift 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+html:not([data-tv]):not([data-fx-off~="drag"]) [data-fx-drag="settle"] {
+  animation: fx-drag-settle 0.32s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+/* ---- Settings → Themes → Layout: named groups that fold (components/settings/SettingsGroup). ---- */
+/* Working line (components/ui/WorkLine.tsx): a thin line runs along the top
+   of a card while it syncs or is checked, then fills and settles. */
+.fx-work {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: none;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: inherit;
+}
+html:not([data-tv]):not([data-fx-off~="working"]) .fx-work {
+  display: block;
+}
+.fx-work::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 3px;
+  content: "";
+  background: color-mix(
+    in srgb,
+    var(--color-primary) 28%,
+    var(--color-bg, #0d1117)
+  );
+}
+.fx-work::before {
+  position: absolute;
+  top: 0;
+  left: -34%;
+  z-index: 1;
+  width: 34%;
+  height: 3px;
+  content: "";
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--color-primary),
+    #fff,
+    var(--color-secondary),
+    transparent
+  );
+  box-shadow: 0 0 10px color-mix(in srgb, var(--color-primary) 70%, transparent);
+  animation: fx-work-run 0.9s linear infinite;
+}
+.fx-work[data-phase="done"] {
+  animation: fx-work-out 0.25s 0.38s ease-in both;
+}
+.fx-work[data-phase="done"]::before {
+  left: 0;
+  width: 100%;
+  background: linear-gradient(
+    90deg,
+    var(--color-primary),
+    var(--color-secondary)
+  );
+  box-shadow: none;
+  transform-origin: left;
+  animation: fx-work-fill 0.35s ease-out both;
+}
+@keyframes fx-work-run {
+  to {
+    left: 100%;
+  }
+}
+@keyframes fx-work-fill {
+  from {
+    transform: scaleX(0.3);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes fx-work-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Jump to what you added: the same ring as a card that came back, played once the page has glided to it. */
+html:not([data-tv]):not([data-fx-off~="arrival"]) [data-fx-found] .v2-card,
+html:not([data-tv]):not([data-fx-off~="arrival"]) [data-fx-found] .ss-card,
+html:not([data-tv]):not([data-fx-off~="arrival"])
+  [data-fx-found]:not(:has(.v2-card, .ss-card)):not(.v2-row) {
+  animation: fx-here 1.4s ease-out both;
+}
+html:not([data-tv]):not([data-fx-off~="arrival"]) .v2-row[data-fx-found] {
+  animation: fx-here-row 1.4s ease-out both;
+}
+
+/* Show what a sync changed: a green edge and a label on a new addon, a label on one taken off. */
+html:not([data-tv]):not([data-fx-off~="diff"]) .fx-new {
+  position: relative;
+  animation: fx-new-in 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.1) both;
+}
+html:not([data-tv]):not([data-fx-off~="diff"]) .fx-new::after {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+  border-radius: inherit;
+  box-shadow:
+    inset 3px 0 0 var(--color-success, #34d399),
+    0 0 0 1px color-mix(in srgb, var(--color-success, #34d399) 45%, transparent);
+  animation: fx-new-glow 3s ease-out both;
+}
+html:not([data-tv]):not([data-fx-off~="diff"]) .fx-gone {
+  opacity: 0.55;
+  transition: opacity 0.3s;
+}
+html:not([data-tv]):not([data-fx-off~="diff"]) .fx-gone [data-fx-name] {
+  text-decoration: line-through;
+}
+@keyframes fx-new-in {
+  from {
+    transform: translateX(16px);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes fx-new-glow {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.fx-pill {
+  display: inline-block;
+  padding: 1px 8px;
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  vertical-align: middle;
+  white-space: nowrap;
+  text-decoration: none;
+  border-radius: 999px;
+}
+.fx-pill-add {
+  color: var(--color-success, #34d399);
+  background: color-mix(
+    in srgb,
+    var(--color-success, #34d399) 18%,
+    transparent
+  );
+}
+.fx-pill-gone {
+  color: var(--color-error, #ef4444);
+  background: color-mix(in srgb, var(--color-error, #ef4444) 18%, transparent);
+}
+
+/* Theme spreads from your pick: the new look is revealed in a circle from the swatch (lib/effects.ts, fxThemeSpread). */
+html.fx-spread::view-transition-old(root),
+html.fx-spread::view-transition-new(root) {
+  mix-blend-mode: normal;
+  animation: none;
+}
+html.fx-spread::view-transition-new(root) {
+  animation: fx-reveal 0.65s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+@keyframes fx-reveal {
+  from {
+    clip-path: circle(0 at var(--fx-x, 50%) var(--fx-y, 50%));
+  }
+  to {
+    clip-path: circle(var(--fx-r, 150%) at var(--fx-x, 50%) var(--fx-y, 50%));
+  }
+}
+
+/* Wrong entry shake: a red edge for a moment (the shake itself is played by fxWrong). */
+html:not([data-tv]):not([data-fx-off~="fields"]) [data-fx-bad] {
+  box-shadow: 0 0 0 2px var(--color-error, #ef4444) !important;
+}
+
+/* Swipe messages away: a message follows a finger sideways (it keeps scrolling the page up and down), and holding one pauses every timer. */
+html:not([data-tv]):not([data-fx-off~="toastswipe"]) .ss-toast {
+  touch-action: pan-y;
+}
+html:is([data-toast-held], [data-tv-toast-held]) .ss-toast-bar {
+  animation-play-state: paused;
+}
+
+/* Cards rise under the pointer: a card that opens rises a little, with a deeper
+   shadow, while a mouse rests on it. A computer only (a phone has no pointer and
+   a TV has the focus ring). A Classic interactive card already rises by itself
+   (.fx-rises), so it only gets the shadow. */
+@media (hover: hover) and (pointer: fine) {
+  html:not([data-tv]):not([data-fx-off~="lift"]) .v2-link .v2-card {
+    transition:
+      border-color 0.15s ease,
+      background 0.15s ease,
+      transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.2),
+      box-shadow 0.18s ease-out;
+  }
+  html:not([data-tv]):not([data-fx-off~="lift"])
+    .v2-link:hover:not(:active)
+    .v2-card {
+    box-shadow:
+      0 18px 32px -18px rgba(0, 0, 0, 0.95),
+      0 0 0 1px color-mix(in srgb, var(--color-primary) 28%, transparent);
+    transform: translateY(-3px);
+  }
+  html:not([data-tv]):not([data-fx-off~="lift"]) .ss-card.tap-card {
+    transition:
+      scale 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.2),
+      translate 0.18s ease-out,
+      box-shadow 0.18s ease-out;
+  }
+  html:not([data-tv]):not([data-fx-off~="lift"])
+    .ss-card.tap-card:not(.fx-rises):hover:not(:active) {
+    translate: 0 -3px;
+  }
+  html:not([data-tv]):not([data-fx-off~="lift"]) .ss-card.fx-rises {
+    transition: box-shadow 0.18s ease-out;
+  }
+  html:not([data-tv]):not([data-fx-off~="lift"])
+    :is(.ss-card.tap-card, .ss-card.fx-rises):hover:not(:active) {
+    box-shadow:
+      0 18px 32px -18px rgba(0, 0, 0, 0.95),
+      0 0 0 1px color-mix(in srgb, var(--color-primary) 28%, transparent) !important;
+  }
+}
+
+/* Tap anywhere on a setting: the row lights under the mouse (lib/effects.ts, watchRowTaps). */
+html:not([data-tv]):not([data-help-off~="rowtap"]) [data-row-lit] {
+  cursor: pointer;
+  background: color-mix(in srgb, var(--color-primary) 9%, transparent);
+  border-radius: 10px;
+}
+
+/* Paste button in link and key fields (components/ui/PasteButton.tsx). */
+.paste-btn {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 11px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--color-primary);
+  cursor: pointer;
+  background: color-mix(in srgb, var(--color-primary) 20%, transparent);
+  border: 0;
+  border-radius: 10px;
+}
+.paste-btn:hover {
+  background: color-mix(in srgb, var(--color-primary) 30%, transparent);
+}
+.paste-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+/* A plain input in a relative box makes room for the button while it shows. */
+:has(> .paste-btn) > input:not([data-paste-room]) {
+  padding-right: 6.75rem;
+}
+
+.set-fold {
+  border-top: 1px solid var(--color-surface-border);
+}
+.set-fold-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 14px 4px;
+  color: var(--color-text);
+  text-align: left;
+  border-radius: 12px;
+}
+.set-fold-head:hover {
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+.set-fold-head:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.set-fold-ic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  color: var(--color-primary);
+  background: var(--color-primary-muted);
+  border-radius: 10px;
+}
+.set-fold-name {
+  flex: 1;
+  min-width: 0;
+}
+.set-fold-name > b {
+  display: block;
+  font-size: 16.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+.set-fold-name > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+.set-fold.open .set-fold-name > b {
+  color: var(--color-primary);
+}
+.set-fold-count {
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  border: 1px solid var(--color-surface-border);
+  border-radius: 999px;
+}
+.set-fold-chev {
+  flex: none;
+  color: var(--color-text-muted);
+  transition: rotate 0.15s;
+}
+.set-fold.open .set-fold-chev {
+  rotate: 90deg;
+}
+.set-fold-body {
+  padding: 0 4px 10px 50px;
+}
+.set-label {
+  padding: 12px 0 2px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  border: 0 !important;
+}
+@media (max-width: 640px) {
+  .set-fold-body {
+    padding-left: 4px;
+  }
+  .set-fold-count {
+    display: none;
+  }
+}
+/* ---- The notification sound picker (components/settings/NotificationSound). ---- */
+.sound-pick.on {
+  background: var(--color-primary-muted);
+  border-color: var(--color-primary);
+}
+
+/* ---- Back to top and pull to refresh (components/ui/PageGestures). ---- */
+.to-top {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 40;
+  display: grid;
+  visibility: hidden;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-popup-border);
+  border-radius: 999px;
+  box-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.7);
+  transform: translateY(calc(100% + 48px));
+  transition:
+    transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2),
+    bottom 0.2s,
+    visibility 0s 0.22s;
+}
+.to-top.show {
+  visibility: visible;
+  transform: none;
+  transition:
+    transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2),
+    bottom 0.2s,
+    visibility 0s;
+}
+.to-top:hover {
+  background: var(--color-surface-hover);
+}
+/* clear of a toast while one is showing */
+body:has(.ss-toast) .to-top {
+  bottom: calc(104px + env(safe-area-inset-bottom));
+}
+html[data-pull] {
+  overscroll-behavior-y: contain;
+}
+.pull-mark {
+  position: fixed;
+  top: env(safe-area-inset-top);
+  left: 50%;
+  z-index: 60;
+  pointer-events: none;
+  transform: translate(-50%, -56px);
+  transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.pull-badge {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  background: linear-gradient(
+    135deg,
+    var(--color-primary),
+    var(--color-secondary)
+  );
+  border-radius: 11px;
+  box-shadow: 0 8px 20px -6px rgba(0, 0, 0, 0.7);
+  scale: 0.8;
+  transition: scale 0.15s;
+}
+.pull-badge svg {
+  width: 70%;
+  height: 70%;
+}
+.pull-mark.armed .pull-badge {
+  scale: 1;
+}
+/* Settings → Notifications → One notification for several episodes (lib/bellFold.ts): the count and arrow on a folded row, and its rows set in under it. */
+.bell-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  margin-left: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  vertical-align: 1px;
+  color: var(--color-text);
+  background: color-mix(in srgb, var(--color-primary) 28%, transparent);
+  border-radius: 999px;
+}
+.bell-chev {
+  display: inline-block;
+  margin-left: 6px;
+  vertical-align: -3px;
+  color: var(--color-text-muted);
+  transition: transform 0.2s;
+}
+.bell-fold-open .bell-chev {
+  transform: rotate(180deg);
+}
+.bell-sub {
+  padding-left: 10px;
+  margin-left: 18px;
+  border-left: 2px solid
+    color-mix(in srgb, var(--color-primary) 40%, transparent);
+}
+[data-fx-off~="fold"] .bell-chev {
+  transition: none;
+}
+
+/* Pages and cards → Half-filled windows come back (DraftBar): the line on top of a window that kept its typing. */
+.draft-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 12px;
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--color-text);
+  text-align: left;
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 30%, transparent);
+  border-radius: 12px;
+}
+.draft-bar .grow {
+  flex: 1;
+  min-width: 150px;
+}
+.draft-bar button {
+  font-weight: 600;
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.draft-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* Pages and cards → Next and previous person (PeopleNav): the pill beside the bell. */
+.people-nav {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  padding: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 999px;
+}
+/* Phones go by swipe; the pill is a computer's. */
+@media (max-width: 767.98px) {
+  .people-nav {
+    display: none;
+  }
+}
+.people-nav button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: var(--color-text);
+  border-radius: 999px;
+}
+.people-nav button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-primary) 18%, transparent);
+}
+.people-nav button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+.people-nav button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+.people-nav-count {
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Pages and cards → Swipe from the edge to go back (installed iPhone app): the arrow that fills in at the edge. */
+.edge-back {
+  position: fixed;
+  top: 50%;
+  left: 12px;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-top: -19px;
+  color: var(--color-text);
+  pointer-events: none;
+  background: color-mix(in srgb, var(--color-text) 12%, var(--color-bg));
+  border-radius: 9999px;
+  opacity: 0;
+  scale: 0.6;
+  transition:
+    opacity 0.2s,
+    scale 0.15s,
+    background-color 0.15s;
+}
+.edge-back.armed {
+  background: color-mix(in srgb, var(--color-primary) 35%, var(--color-bg));
+}
+.pull-mark.spin .pull-badge {
+  animation: pull-spin 0.7s linear infinite;
+}
+@keyframes pull-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+/* ---- Sync All while it runs: fills from the left as people finish. ---- */
+.sync-all-run {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-primary) 30%, transparent) var(--done, 0%),
+    transparent var(--done, 0%)
+  ) !important;
+}
+/* ---- Peek at a person (components/user/PersonPeek). ---- */
+.person-peek {
+  position: fixed;
+  z-index: 45;
+  padding: 14px;
+  border-radius: 16px;
+  animation: person-peek-in 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+@keyframes person-peek-in {
+  from {
+    scale: 0.92;
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+.person-peek-art {
+  position: relative;
+  height: 86px;
+  margin: 10px 0 8px;
+  overflow: hidden;
+  background: var(--color-surface-hover);
+  border-radius: 10px;
+}
+.person-peek-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+}
+.person-peek-art i {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--color-primary),
+    var(--color-secondary)
+  );
+}
+.person-peek-line {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 3px 0;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+.person-peek-line b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+.person-peek-eq {
+  display: inline-flex;
+  gap: 2px;
+  align-items: flex-end;
+  height: 11px;
+  margin-right: 6px;
+}
+.person-peek-eq i {
+  width: 3px;
+  background: var(--color-success);
+  border-radius: 1px;
+  animation: person-peek-eq 0.9s ease-in-out infinite;
+}
+.person-peek-eq i:nth-child(2) {
+  animation-delay: -0.3s;
+}
+.person-peek-eq i:nth-child(3) {
+  animation-delay: -0.6s;
+}
+@keyframes person-peek-eq {
+  0%,
+  100% {
+    height: 3px;
+  }
+  50% {
+    height: 11px;
+  }
+}
+
+/* ---- Offline strip, shortcut sheet, keyboard jumps, the finished-setup moment (components/ui/QuickTouches). ---- */
+.offline-strip {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top));
+  left: 50%;
+  z-index: 70;
+  max-width: calc(100vw - 24px);
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--color-text);
+  background: color-mix(
+    in srgb,
+    var(--color-warning) 18%,
+    var(--color-surface)
+  );
+  border: 1px solid color-mix(in srgb, var(--color-warning) 50%, transparent);
+  border-radius: 10px;
+  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.7);
+  translate: -50% 0;
+  animation: offline-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.offline-strip.back {
+  background: color-mix(
+    in srgb,
+    var(--color-success) 16%,
+    var(--color-surface)
+  );
+  border-color: color-mix(in srgb, var(--color-success) 50%, transparent);
+}
+@keyframes offline-in {
+  from {
+    transform: translateY(-16px);
+  }
+}
+.shortcut-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 16px 16px;
+}
+.shortcut-sheet {
+  width: min(540px, 100%);
+  padding: 18px;
+  border-radius: 18px;
+  animation: person-peek-in 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+.shortcut-keys {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 24px;
+  font-size: 13.5px;
+  color: var(--color-text);
+}
+.shortcut-keys > div {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--color-surface-border);
+}
+.shortcut-keys kbd,
+.jump-chip kbd {
+  padding: 2px 7px;
+  margin-left: 3px;
+  font: 600 12px inherit;
+  font-family: inherit;
+  background: var(--color-surface-hover);
+  border: 1px solid var(--color-surface-border);
+  border-radius: 6px;
+}
+.jump-chip {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 60;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--color-text);
+  border-radius: 10px;
+}
+@media (max-width: 640px) {
+  .shortcut-keys {
+    grid-template-columns: 1fr;
+  }
+}
+.all-set {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.all-set-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  padding: 24px 34px;
+  text-align: center;
+  pointer-events: auto;
+  border-radius: 20px;
+  animation: person-peek-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+.all-set-badge {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  background: linear-gradient(
+    135deg,
+    var(--color-primary),
+    var(--color-secondary)
+  );
+  border-radius: 18px;
+  animation: ss-splash-click 0.2s 0.36s ease-out both;
+}
+.all-set-badge svg {
+  width: 70%;
+  height: 70%;
+  overflow: visible;
+}
+.all-set-l1 {
+  animation: ss-splash-l1 0.34s 0.05s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+.all-set-l2 {
+  animation: ss-splash-l2 0.34s 0.05s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+.all-set-line {
+  animation: fx-rise 0.26s 0.4s ease-out both;
+}
+/* ---- Copy with a tick (lib/clipboard.ts): a green tick over the pressed button's own icon. ---- */
+[data-copied] {
+  position: relative;
+}
+[data-copied] > svg,
+[data-copied] > span > svg {
+  visibility: hidden;
+}
+[data-copied]::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  content: "";
+  background: var(--color-success);
+  -webkit-mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 10.5l3.6 3.6L15.5 6.5'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 10.5l3.6 3.6L15.5 6.5'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  translate: -50% -50%;
+  animation: copy-tick 0.26s ease-out both;
+}
+[data-copied]:has(> svg ~ *)::after,
+[data-copied]:has(> span > svg)::after {
+  left: 0;
+  margin-left: 0.6em;
+  translate: 0 -50%;
+}
+@keyframes copy-tick {
+  from {
+    clip-path: inset(0 100% 0 0);
+    scale: 0.7;
+  }
+  60% {
+    scale: 1.2;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    scale: 1;
+  }
+}
+/* ---- Posters that sharpen in (components/ui/PosterCard). ---- */
+.poster-wash {
+  position: absolute;
+  inset: -8%;
+  background-position: center;
+  background-size: cover;
+  filter: blur(14px) saturate(1.2);
+}
+.poster-in {
+  opacity: 0;
+  filter: blur(12px);
+  scale: 1.08;
+}
+.poster-in.on {
+  opacity: 1;
+  filter: none;
+  scale: 1;
+  transition:
+    filter 0.42s ease-out,
+    scale 0.42s ease-out,
+    transform 0.7s;
+}
+/* ---- Sticky filters (components/ui/PageToolbar): the toolbar stays under the top bar; tucks away on a fast scroll down. ---- */
+html:not([data-tv]) .page-toolbar-stick {
+  position: sticky;
+  z-index: 20;
+  transition:
+    translate 0.2s ease,
+    box-shadow 0.2s;
+}
+/* Its backing is drawn without changing how much room it takes, so nothing below jumps as it sticks. */
+html:not([data-tv]) .page-toolbar-stick.stuck {
+  padding: 8px 10px;
+  margin: -8px -10px calc(2rem - 8px);
+  background: var(--color-surface);
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 1px var(--color-surface-border),
+    0 12px 24px -14px rgba(0, 0, 0, 0.85);
+}
+html:not([data-tv]) .page-toolbar-stick.tucked {
+  translate: 0 calc(-100% - 140px);
+}
+/* Pages and cards → Top bar tucks away on phones (lib/topbarTuck.ts): the bar
+   and the buttons floating on it slide up together, and the stuck toolbar
+   glides up into the space while they move. Without motion they just go. */
+[data-nebula-topbar],
+[data-topbar-pinned] {
+  transition: translate 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+html[data-topbar-tucked] [data-nebula-topbar],
+html[data-topbar-tucked] [data-topbar-pinned] {
+  translate: 0 var(--topbar-tuck, -140px);
+}
+html[data-topbar-gliding]:not([data-tv]):not([data-motion="reduced"])
+  .page-toolbar-stick {
+  transition:
+    translate 0.2s ease,
+    box-shadow 0.2s,
+    top 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+html[data-motion="reduced"] [data-nebula-topbar],
+html[data-motion="reduced"] [data-topbar-pinned] {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) [data-nebula-topbar],
+  html:not([data-motion="full"]) [data-topbar-pinned] {
+    transition: none;
+  }
+  html[data-topbar-gliding]:not([data-tv]):not([data-motion="full"])
+    .page-toolbar-stick {
+    transition:
+      translate 0.2s ease,
+      box-shadow 0.2s;
+  }
+}
+/* ---- Swipe a card for actions (components/ui/SwipeActions), touch screens. ---- */
+.swipe-wrap {
+  position: relative;
+  height: 100%;
+}
+.swipe-wrap > :last-child {
+  position: relative;
+  z-index: 1;
+  touch-action: pan-y;
+}
+.swipe-acts {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  visibility: hidden;
+  overflow: hidden;
+  border-radius: 0 14px 14px 0;
+}
+.swipe-wrap.live .swipe-acts {
+  visibility: visible;
+}
+.swipe-acts button {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  background: color-mix(
+    in srgb,
+    var(--color-text-muted) 45%,
+    var(--color-surface)
+  );
+}
+.swipe-acts button.main {
+  background: var(--color-primary-solid, var(--color-primary));
+}
+/* ---- Number scrubbing (Metrics' watch-time chart): the figure that follows the pointer. ---- */
+.chart-readout {
+  position: absolute;
+  top: 0;
+  left: 64px;
+  z-index: 2;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  pointer-events: none;
+}
+.chart-readout b {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+.chart-readout span {
+  font-size: 12.5px;
+  color: var(--color-text-muted);
+}
+/* ---- Empty lists (components/ui/EmptyState): a small drawing, a line, and the one thing to do. ---- */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  padding: 26px 16px;
+  text-align: center;
+}
+.empty-state.tight {
+  padding: 22px 16px;
+}
+.empty-state svg {
+  width: 92px;
+  height: 70px;
+}
+.empty-state-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.empty-state-line {
+  max-width: 300px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-text-muted);
+}
+.empty-state-float {
+  animation: empty-state-float 2.6s ease-in-out infinite;
+}
+@keyframes empty-state-float {
+  50% {
+    transform: translateY(-4px);
+  }
+}
+/* ---- The app's own tooltip (components/ui/Tooltips): one box for the whole app, under what it names, pointer touching it. ---- */
+.ss-tip {
+  position: fixed;
+  z-index: 9999;
+  max-width: min(280px, calc(100vw - 12px));
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: #fff;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  background: #0b0c10;
+  border: 1px solid var(--color-popup-border, rgba(255, 255, 255, 0.18));
+  border-radius: 8px;
+  box-shadow: 0 8px 22px -8px rgba(0, 0, 0, 0.7);
+}
+.ss-tip::before {
+  position: absolute;
+  top: -5px;
+  left: var(--tip-x, 50%);
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  content: "";
+  background: #0b0c10;
+  border-top: 1px solid var(--color-popup-border, rgba(255, 255, 255, 0.18));
+  border-left: 1px solid var(--color-popup-border, rgba(255, 255, 255, 0.18));
+  transform: rotate(45deg);
+}
+.ss-tip[data-above]::before {
+  top: auto;
+  bottom: -5px;
+  transform: rotate(225deg);
+}
+/* ---- Drag a window down (components/ui/Modal): the finger moves it, so the browser must not also scroll the page with it. ---- */
+[role="dialog"][data-sheet-gone] {
+  pointer-events: none;
+}
+/* ---- Back where you were (components/layout/ScrollToTopOnNavigate): the card you had opened, marked for a moment. ---- */
+.back-mark {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: 14px;
+}
+/* ---- A person's own Settings on a TV (user/settings): the cards fill the screen in two columns. ---- */
+.tv-settings-columns {
+  column-count: 2;
+  column-gap: 1.5rem;
+}
+.tv-settings-columns > * {
+  margin: 0 0 1.5rem;
+  break-inside: avoid;
 }
 
 /* Shared airing-date controls keep selected, hover and press feedback distinct. */

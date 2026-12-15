@@ -1,5 +1,19 @@
 const express = require("express");
-const { runCheck } = require("../utils/vaultCheckers");
+const {
+    runCheck,
+    effectiveTestType,
+    storableExpiry,
+    END_DATE_FROM_SERVICE,
+} = require("../utils/vaultCheckers");
+const {
+    cleanDashboardUrl,
+    vaultFieldProblem,
+    normalizeCostCycle,
+    billingRulePatch,
+} = require("../utils/vaultFields");
+const { renewedFrom } = require("../utils/vaultRenewal");
+const { INSTANCE_TYPE } = require("../utils/config");
+const vaultAccess = require("../utils/vaultAccess");
 
 const CATEGORIES = [
     "debrid",
@@ -10,9 +24,15 @@ const CATEGORIES = [
     "metadata",
     "ai",
     "vpn",
+    "iptv",
     "aiostreams",
+    "jellyfin",
+    "note",
     "custom",
 ];
+
+// Kinds that hold a single key an addon's settings can take (not logins, playlists or notes).
+const KEY_CATEGORIES = ["debrid", "usenet_indexer", "metadata", "ai", "custom"];
 
 module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
     const router = express.Router();
@@ -74,6 +94,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 entries: entries.map((e) => ({
                     autoRemoveAfterDays: e.autoRemoveAfterDays,
                     autoRemoveEnabled: e.autoRemoveEnabled,
+                    autoRenew: e.autoRenew,
                     backupEntryId: e.backupEntryId,
                     category: e.category,
                     cost: e.cost,
@@ -90,6 +111,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                     position: e.position,
                     provider: e.provider,
                     secretLabel: e.secretLabel,
+                    snoozedUntil: e.snoozedUntil,
                     testType:
                         e.category === "ai" && e.testType === "manual"
                             ? "openai_compatible"
@@ -101,6 +123,66 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
         } catch (error) {
             console.error("Error listing vault entries:", error);
             res.status(500).json({ error: "Failed to list vault entries" });
+        }
+    });
+
+    // GET /api/vault/usage-counts - for each entry, how many of this account's
+    // addons carry its key inside their address (the same matching the key
+    // rotation uses, utils/keyRotation.js). Entries used nowhere, and notes, are
+    // left out. Local data only; no key is ever sent back.
+    // NOTE: registered before GET /:id, otherwise "usage-counts" is read as an id.
+    router.get("/usage-counts", async (req, res) => {
+        try {
+            const accountId = getAccountId(req) || "default";
+            const { getDecryptedManifestUrl } = require("../utils/encryption");
+            const counts = await require("../utils/vaultUsage").usageCounts(
+                prisma,
+                accountId,
+                req,
+                { decrypt, getDecryptedManifestUrl }
+            );
+            res.json({ counts });
+        } catch (error) {
+            console.error("Error counting vault key usage:", error);
+            res.status(500).json({ error: "Failed to count where keys are used" });
+        }
+    });
+
+    // GET /api/vault/key-picker - the keys an addon's Edit config can fill a
+    // field from: id, name, kind and the LAST FOUR characters only, so the list
+    // can tell two keys of one kind apart. The whole value still comes only from
+    // /:id/reveal (counted and recorded there). Account-scoped; keys whose last
+    // four would be most of the key show no tail.
+    // NOTE: registered before GET /:id, otherwise "key-picker" is read as an id.
+    router.get("/key-picker", async (req, res) => {
+        try {
+            const accountId = getAccountId(req) || "default";
+            const entries = await prisma.vaultEntry.findMany({
+                orderBy: [{ position: "asc" }, { updatedAt: "desc" }],
+                where: { accountId, category: { in: KEY_CATEGORIES }, isActive: true },
+            });
+            res.json({
+                entries: entries.map((e) => {
+                    let tail = "";
+                    try {
+                        const s = decrypt(e.encryptedSecret, req);
+                        if (typeof s === "string" && s.length >= 12) {
+                            tail = s.slice(-4);
+                        }
+                    } catch {}
+                    return {
+                        category: e.category,
+                        id: e.id,
+                        name: e.name,
+                        provider: e.provider,
+                        tail,
+                        testType: e.testType,
+                    };
+                }),
+            });
+        } catch (error) {
+            console.error("Error listing vault keys:", error);
+            res.status(500).json({ error: "Failed to list vault keys" });
         }
     });
 
@@ -129,6 +211,9 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
     // POST /api/vault/:id/reveal - decrypt and return the real secret value.
     // POST (not GET) so it goes through the CSRF guard, isn't cached, and never
     // appears in browser history / referer headers / intermediate proxy logs.
+    // body.purpose says why, for the key's History: 'copy' (Copy), 'move'
+    // (Move to Addons), anything else is Shown. Every one counts toward the
+    // show/copy limit (utils/vaultAccess.js).
     router.post("/:id/reveal", async (req, res) => {
         try {
             const accountId = getAccountId(req) || "default";
@@ -138,16 +223,131 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
             if (!entry) {
                 return res.status(404).json({ error: "Vault entry not found" });
             }
+            if (!vaultAccess.takeRevealSlot(accountId)) {
+                return res.status(429).json({ error: vaultAccess.LIMIT_MESSAGE });
+            }
             let secret;
             try {
                 secret = decrypt(entry.encryptedSecret, req);
             } catch {
                 return res.status(500).json({ error: "Failed to decrypt secret" });
             }
+            const purpose = req.body?.purpose;
+            const action = purpose === "copy" ? "copied" : purpose === "move" ? "moved" : "shown";
+            await vaultAccess.recordVaultAccess(prisma, {
+                accountId,
+                action,
+                entryId: entry.id,
+                req,
+            });
             res.json({ secret });
         } catch (error) {
             console.error("Error revealing vault entry:", error);
             res.status(500).json({ error: "Failed to reveal vault entry" });
+        }
+    });
+
+    // GET /api/vault/:id/history - each time this key was shown, copied,
+    // changed or added, newest first (utils/vaultAccess.js).
+    router.get("/:id/history", async (req, res) => {
+        try {
+            const accountId = getAccountId(req) || "default";
+            const entry = await prisma.vaultEntry.findFirst({
+                select: { id: true },
+                where: { accountId, id: req.params.id },
+            });
+            if (!entry) {
+                return res.status(404).json({ error: "Vault entry not found" });
+            }
+            res.json({
+                entries: await vaultAccess.listVaultHistory(prisma, {
+                    accountId,
+                    entryId: entry.id,
+                }),
+            });
+        } catch (error) {
+            console.error("Error reading vault entry history:", error);
+            res.status(500).json({ error: "Failed to read the history" });
+        }
+    });
+
+    // GET /api/vault/:id/used-by - the addons (with the groups each is in) and
+    // the people's AIOStreams configurations that carry this entry's key.
+    // Read-only; the AIOStreams side is cut off after 8 seconds and lists only
+    // the configurations that answered in time.
+    router.get("/:id/used-by", async (req, res) => {
+        try {
+            const accountId = getAccountId(req) || "default";
+            const entry = await prisma.vaultEntry.findFirst({
+                where: { accountId, id: req.params.id },
+            });
+            if (!entry) {
+                return res.status(404).json({ error: "Vault entry not found" });
+            }
+            const usage = require("../utils/vaultUsage");
+            let plain = null;
+            try {
+                plain = decrypt(entry.encryptedSecret, req);
+            } catch {
+                return res.status(500).json({ error: "Failed to decrypt secret" });
+            }
+            const secret = usage.matchableSecret(entry.category, plain);
+            if (!secret) {
+                return res.json({ addons: [], aioConfigs: [] });
+            }
+            const { getDecryptedManifestUrl } = require("../utils/encryption");
+            const [addons, aioConfigs] = await Promise.all([
+                usage.addonsUsing(prisma, accountId, req, { getDecryptedManifestUrl, secret }),
+                usage
+                    .aioConfigsUsing(prisma, accountId, { decrypt, secret, timeoutMs: 8000 })
+                    .catch(() => []),
+            ]);
+            res.json({ addons, aioConfigs });
+        } catch (error) {
+            console.error("Error finding where a vault key is used:", error);
+            res.status(500).json({ error: "Failed to find where this key is used" });
+        }
+    });
+
+    // POST /api/vault/:id/renewed - "I paid for the next period": moves the end
+    // date one period past the later of the current date and today, and ends any
+    // snooze. Not for entries whose end date comes from the service itself.
+    router.post("/:id/renewed", async (req, res) => {
+        try {
+            const accountId = getAccountId(req) || "default";
+            const entry = await prisma.vaultEntry.findFirst({
+                where: { accountId, id: req.params.id },
+            });
+            if (!entry) {
+                return res.status(404).json({ error: "Vault entry not found" });
+            }
+            if (entry.costCycle !== "monthly" && entry.costCycle !== "yearly") {
+                return res
+                    .status(400)
+                    .json({ error: "Only a monthly or yearly entry has a renewal date to move" });
+            }
+            if (!entry.expiresAt) {
+                return res
+                    .status(400)
+                    .json({ error: "This entry has no end date yet; set one first" });
+            }
+            if (END_DATE_FROM_SERVICE.has(effectiveTestType(entry))) {
+                return res.status(400).json({
+                    error: "This service reports its own end date, so the next check will set it",
+                });
+            }
+            const expiresAt = renewedFrom(entry.expiresAt, entry.costCycle, new Date());
+            await prisma.vaultEntry.update({
+                data: { expiresAt, snoozedUntil: null },
+                where: { id: entry.id },
+            });
+            res.json({
+                expiresAt: expiresAt.toISOString(),
+                previousExpiresAt: new Date(entry.expiresAt).toISOString(),
+            });
+        } catch (error) {
+            console.error("Error renewing vault entry:", error);
+            res.status(500).json({ error: "Failed to renew vault entry" });
         }
     });
 
@@ -229,6 +429,7 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 costCycle,
                 expiresAt,
                 notifyDaysBefore,
+                autoRenew,
             } = req.body || {};
 
             if (!(name && category && secret)) {
@@ -239,6 +440,22 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                     .status(400)
                     .json({ error: `category must be one of: ${CATEGORIES.join(", ")}` });
             }
+            if (typeof name !== "string" || typeof secret !== "string") {
+                return res.status(400).json({ error: "name and secret must be text" });
+            }
+            if (provider !== undefined && provider !== null && typeof provider !== "string") {
+                return res.status(400).json({ error: "provider must be text" });
+            }
+            const cleanUrl = cleanDashboardUrl(dashboardUrl);
+            if (cleanUrl === null) {
+                return res
+                    .status(400)
+                    .json({ error: "dashboardUrl must be an http or https address" });
+            }
+            const fieldProblem = vaultFieldProblem(req.body || {});
+            if (fieldProblem) {
+                return res.status(400).json({ error: fieldProblem });
+            }
 
             const maxPositionEntry = await prisma.vaultEntry.findFirst({
                 orderBy: { position: "desc" },
@@ -247,25 +464,33 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
             });
             const nextPosition = (maxPositionEntry?.position ?? -1) + 1;
 
-            const entry = await prisma.vaultEntry.create({
-                data: {
-                    accountId,
-                    category,
-                    cost: typeof cost === "number" && cost >= 0 ? cost : null,
-                    costCycle: costCycle === "yearly" ? "yearly" : "monthly",
-                    dashboardUrl: dashboardUrl || null,
-                    encryptedSecret: encrypt(secret, req),
-                    expiresAt: expiresAt ? new Date(expiresAt) : null,
-                    name,
-                    notifyDaysBefore: typeof notifyDaysBefore === "number" ? notifyDaysBefore : 3,
-                    position: nextPosition,
-                    provider: provider || null,
-                    secretLabel: secretLabel || "API Key",
-                    testConfig: testConfig ? JSON.stringify(testConfig) : null,
-                    testType: testType || "manual",
-                },
-            });
+            const data = {
+                accountId,
+                autoRenew: autoRenew === true,
+                category,
+                cost: typeof cost === "number" && cost >= 0 ? cost : null,
+                costCycle: normalizeCostCycle(costCycle),
+                dashboardUrl: cleanUrl || null,
+                encryptedSecret: encrypt(secret, req),
+                expiresAt: expiresAt ? new Date(expiresAt) : null,
+                name,
+                notifyDaysBefore: typeof notifyDaysBefore === "number" ? notifyDaysBefore : 3,
+                position: nextPosition,
+                provider: provider || null,
+                secretLabel: secretLabel || "API Key",
+                testConfig: testConfig ? JSON.stringify(testConfig) : null,
+                testType: testType || "manual",
+            };
+            // Notes, one-time and free entries carry no date, check or renewal.
+            Object.assign(data, billingRulePatch(data));
+            const entry = await prisma.vaultEntry.create({ data });
 
+            await vaultAccess.recordVaultAccess(prisma, {
+                accountId,
+                action: "added",
+                entryId: entry.id,
+                req,
+            });
             res.status(201).json({ id: entry.id, name: entry.name });
         } catch (error) {
             console.error("Error creating vault entry:", error);
@@ -339,12 +564,32 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 autoRemoveEnabled,
                 autoRemoveAfterDays,
                 backupEntryId,
+                autoRenew,
             } = req.body || {};
 
             if (category && !CATEGORIES.includes(category)) {
                 return res
                     .status(400)
                     .json({ error: `category must be one of: ${CATEGORIES.join(", ")}` });
+            }
+
+            // Wrong types are the caller's mistake (400), not a server error.
+            if (name !== undefined && (typeof name !== "string" || !name.trim())) {
+                return res.status(400).json({ error: "name must be non-empty text" });
+            }
+            if (provider !== undefined && provider !== null && typeof provider !== "string") {
+                return res.status(400).json({ error: "provider must be text" });
+            }
+            const fieldProblem = vaultFieldProblem(req.body || {});
+            if (fieldProblem) {
+                return res.status(400).json({ error: fieldProblem });
+            }
+            const cleanUrl =
+                dashboardUrl === undefined ? undefined : cleanDashboardUrl(dashboardUrl);
+            if (cleanUrl === null) {
+                return res
+                    .status(400)
+                    .json({ error: "dashboardUrl must be an http or https address" });
             }
 
             const data = {};
@@ -369,14 +614,17 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
             if (testConfig !== undefined) {
                 data.testConfig = testConfig ? JSON.stringify(testConfig) : null;
             }
-            if (dashboardUrl !== undefined) {
-                data.dashboardUrl = dashboardUrl;
+            if (cleanUrl !== undefined) {
+                data.dashboardUrl = cleanUrl || null;
             }
             if (cost !== undefined) {
                 data.cost = typeof cost === "number" && cost >= 0 ? cost : null;
             }
             if (costCycle !== undefined) {
-                data.costCycle = costCycle === "yearly" ? "yearly" : "monthly";
+                data.costCycle = normalizeCostCycle(costCycle);
+            }
+            if (autoRenew !== undefined) {
+                data.autoRenew = autoRenew === true;
             }
             if (expiresAt !== undefined) {
                 data.expiresAt = expiresAt ? new Date(expiresAt) : null;
@@ -395,8 +643,10 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
             }
             if (autoRemoveAfterDays !== undefined) {
                 data.autoRemoveAfterDays =
-                    typeof autoRemoveAfterDays === "number" && autoRemoveAfterDays > 0
-                        ? autoRemoveAfterDays
+                    typeof autoRemoveAfterDays === "number" &&
+                    Number.isFinite(autoRemoveAfterDays) &&
+                    autoRemoveAfterDays >= 1
+                        ? Math.min(Math.floor(autoRemoveAfterDays), 3650)
                         : 7;
             }
 
@@ -420,6 +670,19 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 }
             }
 
+            // Judge the entry as it will be after this save: notes, one-time and free
+            // entries carry no date, check or renewal, and only monthly/yearly renew.
+            Object.assign(
+                data,
+                billingRulePatch({
+                    autoRenew: data.autoRenew ?? existing.autoRenew,
+                    category: data.category ?? existing.category,
+                    cost: data.cost === undefined ? existing.cost : data.cost,
+                    costCycle: data.costCycle ?? existing.costCycle,
+                    expiresAt: data.expiresAt === undefined ? existing.expiresAt : data.expiresAt,
+                })
+            );
+
             // Captured BEFORE the update overwrites it - the whole point of
             // rotation propagation is knowing what the old value was.
             let oldSecret = null;
@@ -431,7 +694,38 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 }
             }
 
+            // An IPTV login is three parts (server, username, password); any of them
+            // changing is a new login for the AIOStreams setups that carry it.
+            let iptvBefore = null;
+            if ((category || existing.category) === "iptv" && existing.category === "iptv") {
+                let password = oldSecret;
+                if (password === null) {
+                    try {
+                        password = decrypt(existing.encryptedSecret, req);
+                    } catch {
+                        password = null;
+                    }
+                }
+                let cfg = {};
+                try {
+                    cfg = existing.testConfig ? JSON.parse(existing.testConfig) : {};
+                } catch {}
+                iptvBefore = {
+                    password: password || "",
+                    server: cfg.url || "",
+                    username: existing.provider || "",
+                };
+            }
+
             await prisma.vaultEntry.update({ data, where: { id: existing.id } });
+            if (secret && oldSecret !== secret) {
+                await vaultAccess.recordVaultAccess(prisma, {
+                    accountId,
+                    action: "changed",
+                    entryId: existing.id,
+                    req,
+                });
+            }
 
             // Key-rotation propagation - opt-in per account (keyRotationPropagation
             // in Settings, OFF by default). When the secret actually changed, find
@@ -496,7 +790,50 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 }
             }
 
-            res.json({ rotation, success: true });
+            // IPTV logins inside AIOStreams setups of people who switched it on.
+            let iptv = null;
+            if (iptvBefore) {
+                try {
+                    const after = {
+                        password: secret || iptvBefore.password,
+                        server:
+                            testConfig === undefined ? iptvBefore.server : testConfig?.url || "",
+                        username: provider === undefined ? iptvBefore.username : provider || "",
+                    };
+                    const { rotateIptvInAioConfigs } = require("../utils/aioServiceKeys");
+                    iptv = await rotateIptvInAioConfigs(prisma, decrypt, {
+                        accountId,
+                        after,
+                        before: iptvBefore,
+                    });
+                    if (iptv.updated.length || iptv.failed.length) {
+                        const { createNotification } = require("../utils/notificationStore");
+                        const parts = [];
+                        if (iptv.updated.length) {
+                            parts.push(
+                                `Updated the login in ${iptv.updated.length} AIOStreams setup(s) (${iptv.updated.map((a) => a.username).join(", ")})`
+                            );
+                        }
+                        if (iptv.failed.length) {
+                            parts.push(
+                                `${iptv.failed.length} AIOStreams setup(s) couldn't be updated (${iptv.failed.map((a) => a.username).join(", ")}) - AIOStreams may have turned the new login down`
+                            );
+                        }
+                        await createNotification(prisma, accountId, {
+                            body: `${parts.join("; ")}.`,
+                            title: `IPTV login: "${existing.name}" changed`,
+                            type: "task",
+                        }).catch(() => {});
+                    }
+                } catch (e) {
+                    console.warn(
+                        "[Vault] IPTV login update failed (save itself succeeded):",
+                        e?.message
+                    );
+                }
+            }
+
+            res.json({ iptv, rotation, success: true });
         } catch (error) {
             console.error("Error updating vault entry:", error);
             res.status(500).json({ error: "Failed to update vault entry" });
@@ -514,9 +851,13 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 return res.status(404).json({ error: "Vault entry not found" });
             }
             // Into the Trash first (30-day undo, ciphertext archived as-is).
-            await require("../utils/trash").archiveVaultDelete(prisma, accountId, existing.id);
+            const held = await require("../utils/trash").archiveVaultDelete(
+                prisma,
+                accountId,
+                existing.id
+            );
             await prisma.vaultEntry.delete({ where: { id: existing.id } });
-            res.json({ success: true });
+            res.json({ success: true, trashId: held?.id || null });
         } catch (error) {
             console.error("Error deleting vault entry:", error);
             res.status(500).json({ error: "Failed to delete vault entry" });
@@ -546,11 +887,16 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
             // AI entries created before the openai_compatible checker existed carry
             // testType 'manual' - coerced here (and in the list mapping) so they
             // become checkable without anyone having to re-save the key.
-            const effectiveTestType =
-                entry.category === "ai" && entry.testType === "manual"
-                    ? "openai_compatible"
-                    : entry.testType;
-            const result = await runCheck(effectiveTestType, secret, config);
+            // Notes are never checked. The shared rule (effectiveTestType) also covers
+            // Usenet providers, whose connectivity-only check becomes a real sign-in.
+            if (entry.category === "note") {
+                return res.json({
+                    checkedAt: new Date(),
+                    message: "Notes are not checked",
+                    ok: null,
+                });
+            }
+            const result = await runCheck(effectiveTestType(entry), secret, config);
 
             const updateData = {
                 lastCheckedAt: new Date(),
@@ -558,10 +904,37 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
                 lastCheckStatus: result.ok === null ? "unknown" : result.ok ? "ok" : "error",
             };
             // If the checker discovered a real expiration date (Real-Debrid, TorBox), sync it
-            if (result.expiresAt instanceof Date && !Number.isNaN(result.expiresAt)) {
-                updateData.expiresAt = result.expiresAt;
+            // - unless the entry is paid once or free, which has no end date.
+            const foundExpiry = storableExpiry(entry, result);
+            if (foundExpiry) {
+                updateData.expiresAt = foundExpiry;
             }
             await prisma.vaultEntry.update({ data: updateData, where: { id: entry.id } });
+
+            // This write replaces lastCheckStatus, which is what the scheduled
+            // monitor compares against to spot an ok -> error flip. Raise the same
+            // alert and automation events here, or a failure found by the Test
+            // button would never be announced.
+            if (entry.lastCheckStatus === "ok" && result.ok !== true && result.ok !== null) {
+                try {
+                    const acc = await prisma.appAccount.findUnique({
+                        select: { sync: true },
+                        where: { id: accountId },
+                    });
+                    let cfg = acc?.sync;
+                    if (typeof cfg === "string") {
+                        try {
+                            cfg = JSON.parse(cfg);
+                        } catch {
+                            cfg = {};
+                        }
+                    }
+                    const { raiseCheckFailed } = require("../utils/vaultMonitor");
+                    await raiseCheckFailed({ accountId, cfg: cfg || {}, entry, prisma, result });
+                } catch (e) {
+                    console.warn("[Vault] failure alert after manual test failed:", e?.message);
+                }
+            }
 
             res.json({ ...result, checkedAt: updateData.lastCheckedAt });
         } catch (error) {
@@ -579,6 +952,11 @@ module.exports = ({ prisma, getAccountId, encrypt, decrypt }) => {
 
     // POST /api/vault/backup-now - trigger an immediate backup export (in addition to the nightly schedule)
     router.post("/backup-now", async (_req, res) => {
+        // A backup writes every account's decrypted secrets into one file - fine
+        // on a single-household install, never on an instance serving strangers.
+        if (INSTANCE_TYPE === "public") {
+            return res.status(404).json({ error: "Not available on this instance" });
+        }
         try {
             const { performVaultBackupOnce } = require("../utils/vaultBackup");
             await performVaultBackupOnce({ decrypt, prisma });

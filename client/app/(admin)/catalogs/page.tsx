@@ -1,7 +1,9 @@
 "use client";
 
+import { useDndMonitor, useDroppable } from "@dnd-kit/core";
 import {
     ArrowDownTrayIcon,
+    EyeIcon,
     MapPinIcon,
     PencilSquareIcon,
     PhotoIcon,
@@ -14,12 +16,25 @@ import {
 import { MapPinIcon as MapPinIconSolid, PlayIcon } from "@heroicons/react/24/solid";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useId, useState } from "react";
+import {
+    type CSSProperties,
+    Fragment,
+    type Ref,
+    useCallback,
+    useEffect,
+    useId,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import { JellyfinLogo } from "@/components/jellyfin/JellyfinLogo";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
 import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection } from "@/components/layout/PageContainer";
 import { AvatarPickerModal } from "@/components/modals/AvatarPickerModal";
+import { useVaultDrag } from "@/components/providers/VaultDragContext";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Badge,
     Button,
@@ -30,16 +45,23 @@ import {
     PosterThumb,
     useContextMenu,
 } from "@/components/ui";
+import { ArrangeBar, ArrangeButton, ArrangeGrip, HiddenTray } from "@/components/ui/Arrange";
 import { avatarColorFill } from "@/components/ui/Avatar";
 import { BeginnerHint } from "@/components/ui/BeginnerHint";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { toast } from "@/components/ui/Toast";
 import { showDeletedWithUndo } from "@/components/ui/undoToast";
+import { CatalogsV2 } from "@/components/v2/CatalogsV2";
 import { api, type CustomList, type CustomListItem, type DescribedCatalogPreview } from "@/lib/api";
+import { SortableItem, usePageArrangement, usePageDesign } from "@/lib/arrange";
 import { readErrorMessage } from "@/lib/errors";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
 import { useLayoutMode } from "@/lib/layout-mode";
+import { useListRefresh } from "@/lib/listRefresh";
+import { useIsPhoneWidth } from "@/lib/pageHeader";
 import { decodeShareCode, looksLikeShareCode } from "@/lib/shareCodes";
+import { useDefaultViewMode } from "@/lib/viewMode";
 
 // Matches AvatarPickerModal's own color-swatch formula exactly, so a
 // catalog's solid-color cover reads as the same color the picker showed.
@@ -52,6 +74,214 @@ function coverColorStyle(colorIndex: number): React.CSSProperties {
 // a popup - browsing a list's contents is a destination, not a transient
 // action). Titles are ADDED to a list from the "Add to list" control on a
 // title's detail modal elsewhere.
+
+// Catalogs' Collections pills: the logo's size sets the whole pill (the default
+// is the full size), and each side of the title is a drop area while arranging.
+const PILL_MIN = 26;
+const PILL_MAX = 44;
+// A drop spot's id: which row (PC: left / right of the title; phone: above / below it) and where in it.
+const SPOT = "catalog-spot:";
+
+function useDragRegistry() {
+    try {
+        return useVaultDrag();
+    } catch {
+        return null;
+    }
+}
+
+type PillAlign = "left" | "center" | "right";
+type PillRowId = "left" | "right" | "above" | "below";
+const JUSTIFY: Record<PillAlign, string> = {
+    center: "justify-center",
+    left: "justify-start",
+    right: "justify-end",
+};
+const SPOT_ALIGNS: PillAlign[] = ["left", "center", "right"];
+/** A stacked row lines its pills up the same way, one under the other. */
+const ITEMS: Record<PillAlign, string> = {
+    center: "items-center",
+    left: "items-start",
+    right: "items-end",
+};
+const SPOT_LABEL: Record<PillAlign, string> = { center: "Center", left: "Left", right: "Right" };
+
+/** One place a dragged pill can land; it lights up while the pill is over it. */
+function PillSpot({ row, align }: { row: PillRowId; align: PillAlign }) {
+    const { setNodeRef, isOver } = useDroppable({ id: `${SPOT}${row}:${align}` });
+    return (
+        <div className={`collection-spot${isOver ? "collection-spot-on" : ""}`} ref={setNodeRef}>
+            {SPOT_LABEL[align]}
+        </div>
+    );
+}
+
+/**
+ * A row of Collections pills. While a pill is being dragged it shows three
+ * spots to drop on (Left, Center, Right); otherwise just the pills, lined up
+ * the way the last drop said. An empty row only shows while dragging.
+ */
+function PillRow({
+    row,
+    align,
+    dragging,
+    wide,
+    empty,
+    stacked,
+    onStack,
+    children,
+}: {
+    row: PillRowId;
+    align: PillAlign;
+    dragging: boolean;
+    /** One pill under the other instead of side by side. */
+    stacked: boolean;
+    /** Set while arranging a row of two or more pills: shows the Side by side / One under the other switch. */
+    onStack?: (stacked: boolean) => void;
+    /** A row of its own (left of the title, or a phone): it spans the width, so alignment shows. */
+    wide: boolean;
+    empty: boolean;
+    children: React.ReactNode;
+}) {
+    if (empty && !dragging) {
+        return null;
+    }
+    // On a computer the rows sit under the title, left row taking the spare width and the right row at the end.
+    const width = wide
+        ? "w-full"
+        : row === "left"
+          ? "flex-1 min-w-0"
+          : dragging || align !== "right"
+            ? "shrink-0 md:w-[clamp(16rem,30vw,32rem)]"
+            : "shrink-0 md:min-w-max";
+    return (
+        <div className={`collection-pills flex flex-col gap-2 ${width}`} data-ph-keep>
+            {!empty && (
+                <div
+                    className={
+                        stacked
+                            ? `flex flex-col gap-3 ${ITEMS[align]}`
+                            : `flex flex-wrap items-start gap-3 ${JUSTIFY[align]}`
+                    }
+                >
+                    {children}
+                </div>
+            )}
+            {onStack && !dragging && (
+                <div
+                    aria-label="How the pills sit"
+                    className={`flex ${align === "center" ? "justify-center" : align === "right" ? "justify-end" : "justify-start"}`}
+                    role="group"
+                >
+                    <div
+                        className="inline-flex rounded-full border p-[3px]"
+                        style={{
+                            background: "var(--color-surface)",
+                            borderColor: "var(--color-surface-border)",
+                        }}
+                    >
+                        {(
+                            [
+                                [false, "⇆ Side by side"],
+                                [true, "⇅ One under the other"],
+                            ] as const
+                        ).map(([value, label]) => (
+                            <button
+                                aria-pressed={stacked === value}
+                                className={`whitespace-nowrap rounded-full px-3.5 py-1.5 font-semibold text-[13px] transition-colors ${stacked === value ? "seg-on" : "seg-off"}`}
+                                key={label}
+                                onClick={() => onStack(value)}
+                                type="button"
+                            >
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+            {dragging && (
+                <div className="grid w-full grid-cols-3 gap-2">
+                    {SPOT_ALIGNS.map((a) => (
+                        <PillSpot align={a} key={a} row={row} />
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+}
+
+/** The ↔ button beside a pill's grip and eye: drag it sideways (or press the arrows) to make that pill bigger or smaller. */
+function PillResize({
+    size,
+    label,
+    onLive,
+    onDone,
+}: {
+    size: number;
+    label: string;
+    onLive: (n: number | null) => void;
+    onDone: (n: number) => void;
+}) {
+    const fit = (n: number) => Math.max(PILL_MIN, Math.min(PILL_MAX, Math.round(n)));
+    return (
+        <button
+            aria-label={`Size of ${label}: drag sideways, or press the left and right arrows`}
+            className="arrange-icon"
+            onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+            }}
+            onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") {
+                    return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                onDone(fit(size + (e.key === "ArrowRight" ? 2 : -2)));
+            }}
+            onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const btn = e.currentTarget;
+                btn.setPointerCapture(e.pointerId);
+                const x0 = e.clientX;
+                let now = size;
+                const move = (ev: PointerEvent) => {
+                    now = fit(size + (ev.clientX - x0) / 5);
+                    onLive(now);
+                };
+                const up = () => {
+                    btn.removeEventListener("pointermove", move);
+                    btn.removeEventListener("pointerup", up);
+                    btn.removeEventListener("pointercancel", up);
+                    onLive(null);
+                    if (now !== size) {
+                        onDone(now);
+                    }
+                };
+                btn.addEventListener("pointermove", move);
+                btn.addEventListener("pointerup", up);
+                btn.addEventListener("pointercancel", up);
+            }}
+            style={{ cursor: "ew-resize", touchAction: "none" }}
+            title="Drag sideways to resize"
+            type="button"
+        >
+            <svg
+                aria-hidden="true"
+                className="h-4 w-4"
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+                viewBox="0 0 24 24"
+            >
+                <path d="M7 8l-4 4 4 4M17 8l4 4-4 4M3 12h18" />
+            </svg>
+        </button>
+    );
+}
 
 export default function ListsPage() {
     const fieldId1 = useId();
@@ -99,6 +329,15 @@ export default function ListsPage() {
     useEffect(() => {
         load();
     }, [load]);
+
+    // Pages and cards → Lists refresh when you come back: the lists again, quietly (a failed fetch keeps what shows).
+    useListRefresh(
+        async () => {
+            const r = await api.getLists();
+            setLists(Array.isArray(r) ? r : []);
+        },
+        { busy: !loaded }
+    );
 
     useEffect(() => {
         if (!showImport || simklUsersLoaded) {
@@ -176,9 +415,9 @@ export default function ListsPage() {
                 setImportUrl("");
                 setImportName("");
                 setShowImport(false);
-                toast.success(
-                    `Imported "${created.name}" (${result.added} title${result.added === 1 ? "" : "s"})`
-                );
+                toast.success(`Imported ${created.name}`, {
+                    line: `${result.added} title${result.added === 1 ? "" : "s"} added.`,
+                });
                 router.push(`/catalogs/${created.id}`);
             } catch (e) {
                 toast.error(e instanceof Error ? e.message : "Failed to import that code");
@@ -193,11 +432,15 @@ export default function ListsPage() {
             setImportUrl("");
             setImportName("");
             setShowImport(false);
-            toast.success(
-                list.truncated
-                    ? `Imported ${list.items.length} of ${list.totalAvailable} titles (capped at ${list.items.length})`
-                    : `Imported "${list.name}" (${list.items.length} title${list.items.length === 1 ? "" : "s"})`
-            );
+            if (list.truncated) {
+                toast.warning(`Imported ${list.name}`, {
+                    line: `Only the first ${list.items.length} of ${list.totalAvailable} titles fit.`,
+                });
+            } else {
+                toast.success(`Imported ${list.name}`, {
+                    line: `${list.items.length} title${list.items.length === 1 ? "" : "s"} added.`,
+                });
+            }
             router.push(`/catalogs/${list.id}`);
         } catch (e) {
             toast.error(readErrorMessage(e, "Failed to import catalog"));
@@ -219,9 +462,9 @@ export default function ListsPage() {
             setImportName("");
             setSelectedSimklUserId("");
             setShowImport(false);
-            toast.success(
-                `Imported "${list.name}" (${list.items.length} title${list.items.length === 1 ? "" : "s"})`
-            );
+            toast.success(`Imported ${list.name}`, {
+                line: `${list.items.length} title${list.items.length === 1 ? "" : "s"} added.`,
+            });
             router.push(`/catalogs/${list.id}`);
         } catch (e) {
             toast.error(readErrorMessage(e, "Failed to import from SIMKL"));
@@ -297,35 +540,339 @@ export default function ListsPage() {
         setLists((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
     };
 
+    // v2: posters first, one card per catalog; Arrange moves and hides them
+    // on this page (lib/arrange.tsx). Pinned catalogs start at the front.
+    // On a TV the page starts the remote's focus tracking first, and gets the
+    // Classic page like every other page (v2's drag and menus need a pointer).
+    const isTV = useIsTV();
+    const Wrapper = isTV ? TVPageProvider : Fragment;
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
+    // Something the remote can land on and press; elsewhere it is drawn as it is.
+    const onTV = (node: React.ReactNode, onEnter: () => void, key?: string) =>
+        isTV ? (
+            <TVFocusable key={key} onEnterPress={onEnter}>
+                {node}
+            </TVFocusable>
+        ) : (
+            node
+        );
+    const { viewMode, setViewMode } = useDefaultViewMode();
+    const catalogKeys = useMemo(
+        () =>
+            [...lists.filter((l) => l.pinned), ...lists.filter((l) => !l.pinned)].map((l) => l.id),
+        [lists]
+    );
+    const catalogArrangeOwn = usePageArrangement("catalogs", catalogKeys);
+    // The two collection pills are arranged too: moved and hidden one by one,
+    // by their own keys, while the page is being arranged.
+    const collectionKeys = useMemo(() => ["nuvio", "jellyfin"], []);
+    const collectionArrange = usePageArrangement("catalogs-collections", collectionKeys, {
+        layout: "grid",
+    });
+    const catalogArrange = {
+        ...catalogArrangeOwn,
+        // Cancel puts everything back (both arrangements share one Undo history) and ends arranging for both.
+        cancel: () => {
+            catalogArrangeOwn.cancel();
+            collectionArrange.setArranging(false);
+        },
+        isDefault: catalogArrangeOwn.isDefault && collectionArrange.isDefault,
+        reset: () => {
+            catalogArrangeOwn.reset();
+            collectionArrange.reset();
+        },
+        setArranging: (v: React.SetStateAction<boolean>) => {
+            const on = typeof v === "function" ? v(catalogArrangeOwn.arranging) : v;
+            catalogArrangeOwn.setArranging(on);
+            collectionArrange.setArranging(on);
+        },
+    };
+
     const heading = {
-        subtitle: "Your taste, collected. Movies and shows worth keeping together.",
+        subtitle:
+            v2 && loaded
+                ? `${lists.length} catalog${lists.length === 1 ? "" : "s"} of your own`
+                : "Your custom collections of movies and shows.",
         title: "Catalogs",
     };
 
-    // Connected collections share the same secondary action style as local catalogs.
-    const collectionsButtons = (
-        <div className="flex flex-wrap items-center gap-2">
-            <Button
-                leftIcon={<PlayIcon className="h-4 w-4" />}
-                onClick={() => router.push("/catalogs/nuvio-collections")}
-                size="sm"
-                variant="secondary"
+    // Nuvio Collections entry point - deliberately not a card in the page
+    // body (was too easy to miss as a full-width button there, then too
+    // long as a full-width card). Lives in the header's `leading` slot
+    // instead - opposite side from the bell/actions, compact, always visible
+    // regardless of scroll position. Colors mirror the app's existing
+    // two-tone Nuvio identity (Badge's `nuvio` variant) rather than the
+    // generic primary/secondary palette, since this manages a connected
+    // Nuvio account's own real external data, not a local catalog.
+    const nuvioCollectionsButton = (
+        <button
+            className="collection-pill flex min-w-0 flex-[0_1_19rem] items-center gap-3 rounded-full py-2.5 pr-6 pl-3 transition-transform hover:scale-105"
+            onClick={() => router.push("/catalogs/nuvio-collections")}
+            style={{
+                // A logo lockup (icon chip + wordmark), same shape as the app's own
+                // Sidebar branding, sized up and given real breathing room per
+                // feedback that the old plain-text pill read as an afterthought.
+                // Dark fill + amber glow (rather than the theme's own primary/
+                // secondary gradient) so this reads as Nuvio's own identity, not a
+                // generic SlickSync nav pill - same reasoning as Badge's dedicated
+                // `nuvio` variant elsewhere.
+                background: "linear-gradient(180deg, rgba(12,8,4,0.92), rgba(24,14,4,0.92))",
+                border: "1.5px solid rgba(255,152,0,0.55)",
+                boxShadow: "0 0 20px -4px rgba(255,152,0,0.45)",
+            }}
+            type="button"
+        >
+            <span
+                className="flex shrink-0 items-center justify-center rounded-2xl"
+                style={{
+                    background: "linear-gradient(135deg, #2E9FE0 0%, #6C5CE7 55%, #C24FE0 100%)",
+                    height: "var(--ps, 44px)",
+                    width: "var(--ps, 44px)",
+                }}
+            >
+                <PlayIcon className="ml-0.5 h-5 w-5 text-white" />
+            </span>
+            <span
+                className="collection-pill-word truncate font-bold font-display text-lg tracking-tight sm:text-xl"
+                style={{ color: "rgb(147, 197, 253)" }}
             >
                 Nuvio Collections
-            </Button>
-            <Button
-                leftIcon={<JellyfinLogo size={18} />}
-                onClick={() => router.push("/catalogs/aiostreams-collections")}
-                size="sm"
-                variant="secondary"
-            >
-                Jellyfin / AIOStreams
-            </Button>
-        </div>
+            </span>
+        </button>
     );
 
+    // Jellyfin collections (Jellyfin servers and AIOStreams), next to Nuvio's: which catalogs show
+    // up as collections in AIOStreams' apps and on a household's own Jellyfin
+    // server. Jellyfin's mark and colours; AIOStreams runs a Jellyfin server, so
+    // "Jellyfin" covers both.
+    const aiostreamsCollectionsButton = (
+        <button
+            className="collection-pill flex min-w-0 flex-[0_1_19rem] items-center gap-3 rounded-full py-2.5 pr-6 pl-3 transition-transform hover:scale-105"
+            onClick={() => router.push("/catalogs/aiostreams-collections")}
+            style={{
+                background:
+                    "linear-gradient(rgba(0, 11, 37, 0.94), rgba(6, 16, 46, 0.94)) padding-box, linear-gradient(115deg, rgba(190, 110, 215, 0.95), rgba(0, 180, 235, 0.95)) border-box",
+                border: "1.5px solid transparent",
+                boxShadow:
+                    "-8px 0 24px -6px rgba(170, 92, 195, 0.55), 8px 0 24px -6px rgba(0, 164, 220, 0.55)",
+            }}
+            type="button"
+        >
+            <span
+                className="flex shrink-0 items-center justify-center rounded-2xl"
+                style={{
+                    background: "#000B25",
+                    border: "1px solid rgba(120, 130, 220, 0.35)",
+                    height: "var(--ps, 44px)",
+                    width: "var(--ps, 44px)",
+                }}
+            >
+                <JellyfinLogo />
+            </span>
+            <span className="collection-pill-word truncate font-bold font-display text-lg tracking-tight sm:text-xl">
+                {/* A plain colour, not gradient-clipped text: page-recolouring
+            extensions darken the gradient "background" behind the letters. */}
+                <span style={{ color: "rgb(220, 226, 255)" }}>Jellyfin Collections</span>
+            </span>
+        </button>
+    );
+
+    // The pills share one width so they read as a set: side by side when the
+    // header's left column has room, wrapping and left-aligned when it doesn't
+    // (half-width windows, phones), shrinking on the narrowest phones.
+    const collectionPills: Record<string, { label: string; node: React.ReactNode }> = {
+        jellyfin: { label: "Jellyfin Collections", node: aiostreamsCollectionsButton },
+        nuvio: { label: "Nuvio Collections", node: nuvioCollectionsButton },
+    };
+    // Each pill sits in a row (wide screens: left or right of the title; a phone:
+    // above or below it), at its own size; each row lines up as its last drop said.
+    const phone = useIsPhoneWidth();
+    const sharedSize = collectionArrange.cardSizing("pills").w ?? null; // one size for both, from before
+    const [pillLive, setPillLive] = useState<{ key: string; size: number } | null>(null);
+    const sizeOf = (key: string) =>
+        pillLive?.key === key
+            ? pillLive.size
+            : (collectionArrange.cardSizing(`pill-${key}`).w ?? sharedSize);
+    const setPillSize = (key: string, n: number) =>
+        collectionArrange.setCardSizing(`pill-${key}`, { w: n >= PILL_MAX ? undefined : n });
+    const sideDefaultRow = (key: string): PillRowId => {
+        const side = collectionArrange.sideOf(key);
+        // A phone puts both under the title by default, lined up left like a computer.
+        return collectionArrange.placeOf<"above" | "below">(`phone-pos-${side}`, "below");
+    };
+    const rowOf = (key: string): PillRowId =>
+        phone
+            ? collectionArrange.placeOf<PillRowId>(`phone-row-${key}`, sideDefaultRow(key))
+            : collectionArrange.sideOf(key);
+    const alignDefault = (row: PillRowId): PillAlign => (row === "right" ? "right" : "left");
+    const alignOf = (row: PillRowId) =>
+        collectionArrange.placeOf<PillAlign>(
+            `${phone ? "phone-" : ""}align-${row}`,
+            alignDefault(row)
+        );
+    // Side by side unless the row was set to one under the other (phone and wider screens saved apart).
+    const stackKey = (row: PillRowId) => `${phone ? "phone-" : ""}stack-${row}`;
+    const stackedOf = (row: PillRowId) =>
+        collectionArrange.placeOf<"side" | "stack">(stackKey(row), "side") === "stack";
+    // While a pill is being dragged, every row shows where it can land.
+    const [pillDragging, setPillDragging] = useState(false);
+    const pillPrefix = collectionArrange.sort.prefix;
+    useDndMonitor({
+        onDragCancel: () => setPillDragging(false),
+        onDragEnd: () => setPillDragging(false),
+        onDragStart: (e) => {
+            if (String(e.active.id).startsWith(pillPrefix)) {
+                setPillDragging(true);
+            }
+        },
+    });
+    // Dropping on a spot puts the pill in that row and lines the row up that way;
+    // dropping on another pill puts it in that pill's row.
+    const dragRegistry = useDragRegistry();
+    const pillState = useRef({ arrange: collectionArrange, phone, rowOf });
+    useEffect(() => {
+        pillState.current = { arrange: collectionArrange, phone, rowOf };
+    });
+    useEffect(() => {
+        if (!dragRegistry) {
+            return;
+        }
+        return dragRegistry.registerDragEndHandler((e) => {
+            const active = String(e.active.id);
+            const over = e.over ? String(e.over.id) : "";
+            if (!(active.startsWith(pillPrefix) && over)) {
+                return;
+            }
+            const key = active.slice(pillPrefix.length);
+            const { arrange: arr, phone: onPhone, rowOf: rowNow } = pillState.current;
+            let row: PillRowId | null = null;
+            if (over.startsWith(SPOT)) {
+                const [r, a] = over.slice(SPOT.length).split(":") as [PillRowId, PillAlign];
+                row = r;
+                arr.setPlace(
+                    `${onPhone ? "phone-" : ""}align-${r}`,
+                    a,
+                    r === "right" ? "right" : "left"
+                );
+            } else if (over.startsWith(pillPrefix)) {
+                row = rowNow(over.slice(pillPrefix.length));
+            }
+            if (!row || row === rowNow(key)) {
+                return;
+            }
+            if (onPhone) {
+                arr.setPlace(`phone-row-${key}`, row, "");
+            } else {
+                arr.setSide(key, row as "left" | "right");
+            }
+        });
+    }, [dragRegistry, pillPrefix]);
+    const pillItem = (key: string) => {
+        const pill = collectionPills[key];
+        if (!pill) {
+            return null;
+        }
+        const size = sizeOf(key);
+        return (
+            <SortableItem itemKey={key} key={key} scope={collectionArrange.sort}>
+                {(d) => (
+                    <div
+                        className={`flex min-w-0 max-w-full flex-col items-center gap-1.5 ${d.className}`}
+                        ref={d.ref as Ref<HTMLDivElement>}
+                        style={d.style}
+                    >
+                        <span
+                            className="collection-pill-size relative inline-flex min-w-0 max-w-full"
+                            {...(size == null ? {} : { "data-ps": "" })}
+                            style={
+                                size == null
+                                    ? undefined
+                                    : ({ "--ps": `${size}px` } as CSSProperties)
+                            }
+                        >
+                            {pill.node}
+                        </span>
+                        {collectionArrange.arranging && (
+                            <span className="flex shrink-0 items-center gap-1.5">
+                                <ArrangeGrip drag={d} label={pill.label} />
+                                <button
+                                    aria-label={`Hide ${pill.label}`}
+                                    className="arrange-icon"
+                                    onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        collectionArrange.hide(key);
+                                    }}
+                                    title="Hide on this page"
+                                    type="button"
+                                >
+                                    <EyeIcon className="h-4 w-4" />
+                                </button>
+                                {!isTV && (
+                                    <PillResize
+                                        label={pill.label}
+                                        onDone={(n) => setPillSize(key, n)}
+                                        onLive={(n) =>
+                                            setPillLive(n == null ? null : { key, size: n })
+                                        }
+                                        size={size ?? PILL_MAX}
+                                    />
+                                )}
+                            </span>
+                        )}
+                    </div>
+                )}
+            </SortableItem>
+        );
+    };
+    const rowsOf = (rows: PillRowId[]) =>
+        rows.map((row) => (
+            <PillRow
+                align={alignOf(row)}
+                dragging={pillDragging && collectionArrange.arranging}
+                empty={!collectionArrange.shown.some((k) => rowOf(k) === row)}
+                key={row}
+                onStack={
+                    collectionArrange.arranging &&
+                    collectionArrange.shown.filter((k) => rowOf(k) === row).length >= 2
+                        ? (on) =>
+                              collectionArrange.setPlace(
+                                  stackKey(row),
+                                  on ? "stack" : "side",
+                                  "side"
+                              )
+                        : undefined
+                }
+                row={row}
+                stacked={stackedOf(row)}
+                wide={phone}
+            >
+                {collectionArrange.shown.filter((k) => rowOf(k) === row).map(pillItem)}
+            </PillRow>
+        ));
+    const anyIn = (row: PillRowId) =>
+        collectionArrange.shown.some((k) => rowOf(k) === row) ||
+        (pillDragging && collectionArrange.arranging);
+    // A computer keeps the title where every other page has it: the pills get their own line under it.
+    const pillsUnderTitle =
+        !(isTV || phone) && (anyIn("left") || anyIn("right")) ? (
+            <div className="mb-5 flex flex-wrap items-start gap-4">{rowsOf(["left", "right"])}</div>
+        ) : undefined;
+    const collectionsButtons = isTV ? (
+        <div className="flex w-full flex-wrap items-center gap-3">
+            {onTV(nuvioCollectionsButton, () => router.push("/catalogs/nuvio-collections"))}
+            {onTV(aiostreamsCollectionsButton, () =>
+                router.push("/catalogs/aiostreams-collections")
+            )}
+        </div>
+    ) : phone && anyIn("above") ? (
+        <div className="flex w-full flex-col gap-3">{rowsOf([phone ? "above" : "left"])}</div>
+    ) : undefined;
+    const rightPills = !isTV && phone && anyIn("below") ? rowsOf(["below"])[0] : undefined;
+
     return (
-        <>
+        <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
                     subtitle={heading.subtitle}
@@ -350,6 +897,11 @@ export default function ListsPage() {
                     {layoutMode === "nebula" && (
                         <NebulaPageHeading subtitle={heading.subtitle} title={heading.title} />
                     )}
+                    {phone && rightPills && (
+                        <div className={layoutMode === "nebula" ? "-mt-2 mb-5" : "mb-5"}>
+                            {rightPills}
+                        </div>
+                    )}
 
                     <section
                         aria-label="Connected collections"
@@ -370,6 +922,7 @@ export default function ListsPage() {
                         that you can share with a code or push to a user's app.
                     </BeginnerHint>
                     <PageSection>
+                        {pillsUnderTitle}
                         {/* Wraps on a phone: the three buttons are wider than one line there. */}
                         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                             <div className="flex shrink-0 items-center gap-2">
@@ -381,72 +934,98 @@ export default function ListsPage() {
                                 </h3>
                             </div>
                             <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-                                <Button
-                                    leftIcon={<ArrowDownTrayIcon className="h-4 w-4" />}
-                                    onClick={() => setShowImport(true)}
-                                    size="sm"
-                                    variant="ghost"
-                                >
-                                    Import
-                                </Button>
-                                <Button
-                                    leftIcon={<SparklesIcon className="h-4 w-4" />}
-                                    onClick={() => setShowDescribe(true)}
-                                    size="sm"
-                                    variant="ghost"
-                                >
-                                    Describe a catalog
-                                </Button>
-                                <Button
-                                    leftIcon={<PlusIcon className="h-4 w-4" />}
-                                    onClick={() => setShowCreate(true)}
-                                    size="sm"
-                                    variant="secondary"
-                                >
-                                    New catalog
-                                </Button>
+                                {onTV(
+                                    <Button
+                                        leftIcon={<ArrowDownTrayIcon className="h-4 w-4" />}
+                                        onClick={() => setShowImport(true)}
+                                        size="sm"
+                                        variant="ghost"
+                                    >
+                                        Import
+                                    </Button>,
+                                    () => setShowImport(true)
+                                )}
+                                {onTV(
+                                    <Button
+                                        leftIcon={<SparklesIcon className="h-4 w-4" />}
+                                        onClick={() => setShowDescribe(true)}
+                                        size="sm"
+                                        variant="ghost"
+                                    >
+                                        Describe a catalog
+                                    </Button>,
+                                    () => setShowDescribe(true)
+                                )}
+                                {onTV(
+                                    <Button
+                                        leftIcon={<PlusIcon className="h-4 w-4" />}
+                                        onClick={() => setShowCreate(true)}
+                                        size="sm"
+                                        variant="secondary"
+                                    >
+                                        New catalog
+                                    </Button>,
+                                    () => setShowCreate(true)
+                                )}
+                                {!isTV && <ArrangeButton arrange={catalogArrange} />}
                             </div>
                         </div>
+                        {!isTV && <ArrangeBar arrange={catalogArrange} />}
 
                         {loaded && lists.length === 0 && (
-                            <div className="catalog-starter interface-panel rounded-2xl">
-                                <EmptyState
-                                    action={
-                                        <Button
-                                            leftIcon={<PlusIcon className="h-4 w-4" />}
-                                            onClick={() => setShowCreate(true)}
-                                            size="md"
-                                            variant="primary"
-                                        >
-                                            Create a catalog
-                                        </Button>
-                                    }
-                                    description="Gather movies and shows for a mood, a movie night, or someone you love sharing with."
-                                    icon={<RectangleStackIcon className="h-6 w-6" />}
-                                    title="A collection with your name on it"
-                                />
-                                <div className="catalog-starter-ideas flex flex-wrap items-center justify-center gap-2 px-5 pb-7">
-                                    <span className="mr-1 text-muted text-xs">
-                                        Start with an idea
-                                    </span>
-                                    {["Movie night", "Worth a rewatch", "Next up"].map((name) => (
-                                        <button
-                                            className="rounded-full bg-surface-hover px-3 py-2 font-medium text-muted text-xs"
-                                            key={name}
-                                            onClick={() => {
-                                                setNewName(name);
-                                                setShowCreate(true);
-                                            }}
-                                            type="button"
-                                        >
-                                            {name}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
+                            <EmptyState
+                                action={
+                                    <Button onClick={() => setShowCreate(true)} variant="primary">
+                                        New catalog
+                                    </Button>
+                                }
+                                art="catalog"
+                                line="Group movies and shows into rows you can send to your people's home screens. Make one, then add titles from any title's details."
+                                title="No catalogs yet"
+                            />
                         )}
 
-                        {lists.length > 0 &&
+                        {v2 && lists.length > 0 && (
+                            <>
+                                <CatalogsV2
+                                    arrange={catalogArrangeOwn}
+                                    coverStyle={coverColorStyle}
+                                    lists={lists}
+                                    onCover={setCoverPicker}
+                                    onDelete={setDeleting}
+                                    onRename={(l) => {
+                                        setRenaming(l);
+                                        setRenameValue(l.name);
+                                    }}
+                                    onTogglePin={handleTogglePin}
+                                    view={viewMode === "list" ? "list" : "grid"}
+                                />
+                            </>
+                        )}
+                        {v2 && (
+                            <HiddenTray
+                                arrange={catalogArrangeOwn}
+                                extra={collectionArrange.hidden.map((key) => ({
+                                    id: `c:${key}`,
+                                    label: collectionPills[key]?.label ?? "A collection",
+                                    show: () => collectionArrange.show(key),
+                                }))}
+                                labelOf={(id) =>
+                                    lists.find((l) => l.id === id)?.name ?? "A catalog"
+                                }
+                                note="Hidden only here: the catalog keeps working everywhere it's used. Tap one to bring it back."
+                            />
+                        )}
+
+                        {/* Classic arranges only the Collections pills; its catalog list stays as it is. */}
+                        {!(v2 || isTV) && (
+                            <HiddenTray
+                                arrange={collectionArrange}
+                                labelOf={(key) => collectionPills[key]?.label ?? "A collection"}
+                            />
+                        )}
+                        {!v2 &&
+                            lists.length > 0 &&
                             (() => {
                                 // At most one hero - the pinned catalog with the most recent
                                 // activity if more than one happens to be pinned (see the
@@ -534,229 +1113,248 @@ export default function ListsPage() {
 
                                 return (
                                     <div className="space-y-4">
-                                        {hero && (
-                                            <Card
-                                                className="overflow-hidden"
-                                                onContextMenu={(e) => openContextMenuFor(hero, e)}
-                                                padding="none"
-                                            >
-                                                <button
-                                                    className="group relative block w-full text-left"
-                                                    onClick={() =>
-                                                        router.push(`/catalogs/${hero.id}`)
+                                        {hero &&
+                                            onTV(
+                                                <Card
+                                                    className="overflow-hidden"
+                                                    onContextMenu={(e) =>
+                                                        openContextMenuFor(hero, e)
                                                     }
-                                                    type="button"
+                                                    padding="none"
                                                 >
-                                                    <div className="relative h-48 bg-black md:h-72">
-                                                        {hero.coverImageUrl ? (
-                                                            <>
-                                                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                                <img
-                                                                    alt=""
-                                                                    aria-hidden
-                                                                    className="absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-xl"
-                                                                    height={360}
-                                                                    src={hero.coverImageUrl}
-                                                                    width={640}
+                                                    {/* A div, not a button: the card holds its own buttons (pin, cover, rename, delete). */}
+                                                    <div
+                                                        className="group relative block w-full cursor-pointer text-left"
+                                                        onClick={() =>
+                                                            router.push(`/catalogs/${hero.id}`)
+                                                        }
+                                                        onKeyDown={(e) => {
+                                                            if (e.key === "Enter") {
+                                                                router.push(`/catalogs/${hero.id}`);
+                                                            }
+                                                        }}
+                                                        role="link"
+                                                        tabIndex={0}
+                                                    >
+                                                        <div className="relative h-48 bg-black md:h-72">
+                                                            {hero.coverImageUrl ? (
+                                                                <>
+                                                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                                    <img
+                                                                        alt=""
+                                                                        aria-hidden
+                                                                        className="absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-xl"
+                                                                        src={hero.coverImageUrl}
+                                                                    />
+                                                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                                    <img
+                                                                        alt=""
+                                                                        className="relative h-full w-full object-contain"
+                                                                        src={hero.coverImageUrl}
+                                                                    />
+                                                                </>
+                                                            ) : hero.coverColorIndex !== null &&
+                                                              hero.coverColorIndex !== undefined ? (
+                                                                <div
+                                                                    className="h-full w-full"
+                                                                    style={coverColorStyle(
+                                                                        hero.coverColorIndex
+                                                                    )}
                                                                 />
-                                                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                                <img
-                                                                    alt=""
-                                                                    className="relative h-full w-full object-contain"
-                                                                    height={360}
-                                                                    src={hero.coverImageUrl}
-                                                                    width={640}
-                                                                />
-                                                            </>
-                                                        ) : hero.coverColorIndex !== null &&
-                                                          hero.coverColorIndex !== undefined ? (
+                                                            ) : hero.items.length > 0 ? (
+                                                                <div className="flex h-full w-full gap-1">
+                                                                    {hero.items
+                                                                        .slice(0, 4)
+                                                                        .map((it) => (
+                                                                            <PosterThumb
+                                                                                className="h-full flex-1"
+                                                                                item={it}
+                                                                                key={it.id}
+                                                                            />
+                                                                        ))}
+                                                                </div>
+                                                            ) : (
+                                                                <div className="flex h-full w-full items-center justify-center">
+                                                                    <RectangleStackIcon className="h-10 w-10 text-subtle" />
+                                                                </div>
+                                                            )}
                                                             <div
-                                                                className="h-full w-full"
-                                                                style={coverColorStyle(
-                                                                    hero.coverColorIndex
-                                                                )}
+                                                                className="absolute inset-0"
+                                                                style={{
+                                                                    background:
+                                                                        "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, transparent 45%)",
+                                                                }}
                                                             />
-                                                        ) : hero.items.length > 0 ? (
-                                                            <div className="flex h-full w-full gap-1">
-                                                                {hero.items
-                                                                    .slice(0, 4)
-                                                                    .map((it) => (
-                                                                        <PosterThumb
-                                                                            className="h-full flex-1"
-                                                                            item={it}
-                                                                            key={it.id}
-                                                                        />
-                                                                    ))}
+                                                            <div className="absolute top-3 right-3">
+                                                                {actionRow(hero, "lg")}
                                                             </div>
-                                                        ) : (
-                                                            <div className="flex h-full w-full items-center justify-center">
-                                                                <RectangleStackIcon className="h-10 w-10 text-subtle" />
-                                                            </div>
-                                                        )}
-                                                        <div
-                                                            className="absolute inset-0"
-                                                            style={{
-                                                                background:
-                                                                    "linear-gradient(0deg, rgba(0,0,0,0.75) 0%, transparent 45%)",
-                                                            }}
-                                                        />
-                                                        <div className="absolute top-3 right-3">
-                                                            {actionRow(hero, "lg")}
-                                                        </div>
-                                                        <div className="absolute right-0 bottom-0 left-0 p-4 md:p-5">
-                                                            <div className="mb-1 flex items-center gap-2">
-                                                                <Badge size="sm" variant="primary">
-                                                                    Featured
-                                                                </Badge>
-                                                                {hero.isOwner && hero.shared && (
+                                                            <div className="absolute right-0 bottom-0 left-0 p-4 md:p-5">
+                                                                <div className="mb-1 flex items-center gap-2">
                                                                     <Badge
                                                                         size="sm"
-                                                                        title="Visible (read-only) to other accounts on this instance"
-                                                                        variant="muted"
+                                                                        variant="primary"
                                                                     >
-                                                                        Shared
+                                                                        Featured
                                                                     </Badge>
-                                                                )}
-                                                                {!hero.isOwner && (
-                                                                    <Badge
-                                                                        size="sm"
-                                                                        variant="muted"
-                                                                    >
-                                                                        Shared with you
-                                                                    </Badge>
-                                                                )}
-                                                                {hero.autoGenerated && (
-                                                                    <Badge
-                                                                        size="sm"
-                                                                        title="Auto-generated from your watch history"
-                                                                        variant="muted"
-                                                                    >
-                                                                        Auto
-                                                                    </Badge>
-                                                                )}
+                                                                    {hero.isOwner &&
+                                                                        hero.shared && (
+                                                                            <Badge
+                                                                                size="sm"
+                                                                                title="Visible (read-only) to other accounts on this instance"
+                                                                                variant="muted"
+                                                                            >
+                                                                                Shared
+                                                                            </Badge>
+                                                                        )}
+                                                                    {!hero.isOwner && (
+                                                                        <Badge
+                                                                            size="sm"
+                                                                            variant="muted"
+                                                                        >
+                                                                            Shared with you
+                                                                        </Badge>
+                                                                    )}
+                                                                    {hero.autoGenerated && (
+                                                                        <Badge
+                                                                            size="sm"
+                                                                            title="Auto-generated from your watch history"
+                                                                            variant="muted"
+                                                                        >
+                                                                            Auto
+                                                                        </Badge>
+                                                                    )}
+                                                                </div>
+                                                                <p className="truncate font-display font-semibold text-white text-xl md:text-2xl">
+                                                                    {hero.name}
+                                                                </p>
+                                                                <p className="text-sm text-white/70">
+                                                                    {hero.items.length} title
+                                                                    {hero.items.length === 1
+                                                                        ? ""
+                                                                        : "s"}
+                                                                </p>
                                                             </div>
-                                                            <p className="truncate font-display font-semibold text-white text-xl md:text-2xl">
-                                                                {hero.name}
-                                                            </p>
-                                                            <p className="text-sm text-white/70">
-                                                                {hero.items.length} title
-                                                                {hero.items.length === 1 ? "" : "s"}
-                                                            </p>
                                                         </div>
                                                     </div>
-                                                </button>
-                                            </Card>
-                                        )}
+                                                </Card>,
+                                                () => router.push(`/catalogs/${hero.id}`)
+                                            )}
 
                                         {rest.length > 0 && (
                                             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                                                {rest.map((list) => (
-                                                    <Card
-                                                        key={list.id}
-                                                        onContextMenu={(e) =>
-                                                            openContextMenuFor(list, e)
-                                                        }
-                                                        padding="md"
-                                                    >
-                                                        <button
-                                                            className="w-full text-left"
-                                                            onClick={() =>
-                                                                router.push(`/catalogs/${list.id}`)
+                                                {rest.map((list) =>
+                                                    onTV(
+                                                        <Card
+                                                            key={list.id}
+                                                            onContextMenu={(e) =>
+                                                                openContextMenuFor(list, e)
                                                             }
-                                                            type="button"
+                                                            padding="md"
                                                         >
-                                                            {/* Custom cover (image or solid color) takes over the whole
+                                                            <button
+                                                                className="w-full text-left"
+                                                                onClick={() =>
+                                                                    router.push(
+                                                                        `/catalogs/${list.id}`
+                                                                    )
+                                                                }
+                                                                type="button"
+                                                            >
+                                                                {/* Custom cover (image or solid color) takes over the whole
                               strip; otherwise the up-to-4-poster collage / empty
                               placeholder from before. h-40 (was h-24) on the image
                               variant specifically - object-contain on a 2:3 poster
                               needs real height to read as anything but a tiny
                               centered sliver; the other two variants match it so
                               cards in the same grid row stay the same height. */}
-                                                            {list.coverImageUrl ? (
-                                                                // object-contain (not cover) - a tall poster jammed into
-                                                                // this wide/short strip via object-cover crops down to
-                                                                // an unrecognizable sliver of the middle of the image.
-                                                                // The blurred duplicate behind it fills the letterbox
-                                                                // bars instead of leaving them flat black.
-                                                                <div className="relative mb-3 h-40 overflow-hidden rounded-md bg-black">
-                                                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                                    <img
-                                                                        alt=""
-                                                                        aria-hidden
-                                                                        className="absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-xl"
-                                                                        height={360}
-                                                                        src={list.coverImageUrl}
-                                                                        width={640}
+                                                                {list.coverImageUrl ? (
+                                                                    // object-contain (not cover) - a tall poster jammed into
+                                                                    // this wide/short strip via object-cover crops down to
+                                                                    // an unrecognizable sliver of the middle of the image.
+                                                                    // The blurred duplicate behind it fills the letterbox
+                                                                    // bars instead of leaving them flat black.
+                                                                    <div className="relative mb-3 h-40 overflow-hidden rounded-md bg-black">
+                                                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                                        <img
+                                                                            alt=""
+                                                                            aria-hidden
+                                                                            className="absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-xl"
+                                                                            src={list.coverImageUrl}
+                                                                        />
+                                                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                                        <img
+                                                                            alt=""
+                                                                            className="relative h-full w-full object-contain"
+                                                                            src={list.coverImageUrl}
+                                                                        />
+                                                                    </div>
+                                                                ) : list.coverColorIndex !== null &&
+                                                                  list.coverColorIndex !==
+                                                                      undefined ? (
+                                                                    <div
+                                                                        className="mb-3 h-40 rounded-md"
+                                                                        style={coverColorStyle(
+                                                                            list.coverColorIndex
+                                                                        )}
                                                                     />
-                                                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                                    <img
-                                                                        alt=""
-                                                                        className="relative h-full w-full object-contain"
-                                                                        height={360}
-                                                                        src={list.coverImageUrl}
-                                                                        width={640}
-                                                                    />
-                                                                </div>
-                                                            ) : list.coverColorIndex !== null &&
-                                                              list.coverColorIndex !== undefined ? (
-                                                                <div
-                                                                    className="mb-3 h-40 rounded-md"
-                                                                    style={coverColorStyle(
-                                                                        list.coverColorIndex
+                                                                ) : (
+                                                                    <div className="mb-3 flex h-40 gap-1">
+                                                                        {list.items.length === 0 ? (
+                                                                            <div className="flex flex-1 items-center justify-center rounded-md bg-surface-hover">
+                                                                                <RectangleStackIcon className="h-6 w-6 text-subtle" />
+                                                                            </div>
+                                                                        ) : (
+                                                                            list.items
+                                                                                .slice(0, 4)
+                                                                                .map((it) => (
+                                                                                    <PosterThumb
+                                                                                        className="h-full flex-1"
+                                                                                        item={it}
+                                                                                        key={it.id}
+                                                                                    />
+                                                                                ))
+                                                                        )}
+                                                                    </div>
+                                                                )}
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <p className="truncate font-semibold text-default text-sm">
+                                                                        {list.name}
+                                                                    </p>
+                                                                    {list.isOwner &&
+                                                                        list.shared && (
+                                                                            <Badge
+                                                                                size="sm"
+                                                                                title="Visible (read-only) to other accounts on this instance"
+                                                                                variant="primary"
+                                                                            >
+                                                                                Shared
+                                                                            </Badge>
+                                                                        )}
+                                                                    {list.autoGenerated && (
+                                                                        <Badge
+                                                                            size="sm"
+                                                                            title="Auto-generated from your watch history"
+                                                                            variant="muted"
+                                                                        >
+                                                                            Auto
+                                                                        </Badge>
                                                                     )}
-                                                                />
-                                                            ) : (
-                                                                <div className="mb-3 flex h-40 gap-1">
-                                                                    {list.items.length === 0 ? (
-                                                                        <div className="flex flex-1 items-center justify-center rounded-md bg-surface-hover">
-                                                                            <RectangleStackIcon className="h-6 w-6 text-subtle" />
-                                                                        </div>
-                                                                    ) : (
-                                                                        list.items
-                                                                            .slice(0, 4)
-                                                                            .map((it) => (
-                                                                                <PosterThumb
-                                                                                    className="h-full flex-1"
-                                                                                    item={it}
-                                                                                    key={it.id}
-                                                                                />
-                                                                            ))
-                                                                    )}
                                                                 </div>
-                                                            )}
-                                                            <div className="flex items-center gap-1.5">
-                                                                <p className="truncate font-semibold text-default text-sm">
-                                                                    {list.name}
+                                                                <p className="text-muted text-xs">
+                                                                    {list.items.length} title
+                                                                    {list.items.length === 1
+                                                                        ? ""
+                                                                        : "s"}
                                                                 </p>
-                                                                {list.isOwner && list.shared && (
-                                                                    <Badge
-                                                                        size="sm"
-                                                                        title="Visible (read-only) to other accounts on this instance"
-                                                                        variant="primary"
-                                                                    >
-                                                                        Shared
-                                                                    </Badge>
-                                                                )}
-                                                                {list.autoGenerated && (
-                                                                    <Badge
-                                                                        size="sm"
-                                                                        title="Auto-generated from your watch history"
-                                                                        variant="muted"
-                                                                    >
-                                                                        Auto
-                                                                    </Badge>
-                                                                )}
+                                                            </button>
+                                                            <div className="mt-2 flex items-center gap-1">
+                                                                {actionRow(list, "sm")}
                                                             </div>
-                                                            <p className="text-muted text-xs">
-                                                                {list.items.length} title
-                                                                {list.items.length === 1 ? "" : "s"}
-                                                            </p>
-                                                        </button>
-                                                        <div className="mt-2 flex items-center gap-1">
-                                                            {actionRow(list, "sm")}
-                                                        </div>
-                                                    </Card>
-                                                ))}
+                                                        </Card>,
+                                                        () => router.push(`/catalogs/${list.id}`),
+                                                        list.id
+                                                    )
+                                                )}
                                             </div>
                                         )}
                                     </div>
@@ -1092,7 +1690,7 @@ export default function ListsPage() {
                     title=""
                 />
             )}
-        </>
+        </Wrapper>
     );
 }
 

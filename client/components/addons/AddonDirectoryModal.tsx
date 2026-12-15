@@ -32,10 +32,25 @@ import { cachedImageUrl } from "@/lib/posterUrl";
 // half-set-up.
 
 interface AddonDirectoryModalProps {
+    /** The account's own addons, so listings it already has can say "Added". */
+    existing?: Array<{ manifestUrl?: string | null; stremioAddonId?: string | null }>;
     isOpen: boolean;
     /** Called after a successful add so the caller can refresh its list. */
     onAdded: () => void;
     onClose: () => void;
+}
+
+// Same address with or without a trailing slash, query or host casing.
+function canonicalManifestUrl(u?: string | null): string {
+    if (!u) {
+        return "";
+    }
+    try {
+        const x = new URL(u);
+        return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, "")}`;
+    } catch {
+        return u.trim().split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase();
+    }
 }
 
 // Categories the upstream directory actually uses, in rough order of how
@@ -91,7 +106,12 @@ function AddonLogo({ src }: { src: string }) {
     );
 }
 
-export function AddonDirectoryModal({ isOpen, onClose, onAdded }: AddonDirectoryModalProps) {
+export function AddonDirectoryModal({
+    isOpen,
+    onClose,
+    onAdded,
+    existing,
+}: AddonDirectoryModalProps) {
     const [search, setSearch] = useState("");
     const [debouncedSearch, setDebouncedSearch] = useState("");
     const [category, setCategory] = useState("");
@@ -213,6 +233,18 @@ export function AddonDirectoryModal({ isOpen, onClose, onAdded }: AddonDirectory
         }
     }, [isOpen]);
 
+    // Manifest id first (a set-up Torrentio has its own URL but the same id);
+    // URLs only when an id is missing on either side.
+    const isAdded = (a: { manifestId?: string | null; manifestUrl: string }) => {
+        const url = canonicalManifestUrl(a.manifestUrl);
+        return (existing || []).some((e) => {
+            if (a.manifestId && e.stremioAddonId) {
+                return a.manifestId === e.stremioAddonId;
+            }
+            return !!url && canonicalManifestUrl(e.manifestUrl) === url;
+        });
+    };
+
     const handleAdd = async (manifestUrl: string, name: string) => {
         setAddingUrl(manifestUrl);
         try {
@@ -277,7 +309,7 @@ export function AddonDirectoryModal({ isOpen, onClose, onAdded }: AddonDirectory
 
                 <div className="flex flex-wrap gap-2">
                     <button
-                        className={`rounded-lg px-3 py-1.5 font-medium text-xs transition-colors ${category ? "nav-item-hover-pill bg-surface-hover text-muted" : "bg-primary text-white"}`}
+                        className={`rounded-lg px-3 py-1.5 font-medium text-xs transition-colors ${category ? "nav-item-hover-pill bg-surface-hover text-muted" : "bg-primary-solid text-white"}`}
                         onClick={() => {
                             setCategory("");
                             setPage(1);
@@ -288,7 +320,7 @@ export function AddonDirectoryModal({ isOpen, onClose, onAdded }: AddonDirectory
                     </button>
                     {QUICK_CATEGORIES.map((c) => (
                         <button
-                            className={`rounded-lg px-3 py-1.5 font-medium text-xs capitalize transition-colors ${category === c ? "bg-primary text-white" : "nav-item-hover-pill bg-surface-hover text-muted"}`}
+                            className={`rounded-lg px-3 py-1.5 font-medium text-xs capitalize transition-colors ${category === c ? "bg-primary-solid text-white" : "nav-item-hover-pill bg-surface-hover text-muted"}`}
                             key={c}
                             onClick={() => {
                                 setCategory(category === c ? "" : c);
@@ -355,82 +387,118 @@ export function AddonDirectoryModal({ isOpen, onClose, onAdded }: AddonDirectory
                     )}
                     {result?.addons
                         .filter((a) => !hideDead || reachability[a.manifestUrl] !== "dead")
-                        .map((a) => (
-                            <div
-                                className="flex items-start gap-3 rounded-xl p-3"
-                                key={a.manifestUrl}
-                                style={{ background: "var(--color-surface-hover)" }}
-                            >
-                                {a.logo ? (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <AddonLogo src={a.logo} />
-                                ) : (
-                                    <div
-                                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-subtle text-xs"
-                                        style={{ background: "var(--color-bg-subtle)" }}
-                                    >
-                                        ?
-                                    </div>
-                                )}
-                                <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <span className="font-medium text-default">{a.name}</span>
-                                        {reachability[a.manifestUrl] === "dead" && (
-                                            <Badge size="sm" variant="error">
-                                                Not responding
-                                            </Badge>
-                                        )}
-                                        {a.stars > 0 && (
-                                            <span className="inline-flex items-center gap-0.5 text-muted text-xs">
-                                                <StarIcon className="h-3.5 w-3.5" />
-                                                {a.stars}
-                                            </span>
-                                        )}
-                                        {a.resources.slice(0, 4).map((r) => (
-                                            <Badge key={r} size="sm" variant="default">
-                                                {r}
-                                            </Badge>
-                                        ))}
-                                    </div>
-                                    {a.description && (
-                                        <p className="mt-1 line-clamp-2 text-muted text-xs">
-                                            {a.description}
-                                        </p>
-                                    )}
-                                </div>
-                                <div className="shrink-0">
-                                    {a.configureUrl ? (
-                                        <Button
-                                            leftIcon={
-                                                <ArrowTopRightOnSquareIcon className="h-4 w-4" />
-                                            }
-                                            onClick={() =>
-                                                window.open(
-                                                    a.configureUrl ?? undefined,
-                                                    "_blank",
-                                                    "noopener,noreferrer"
-                                                )
-                                            }
-                                            size="sm"
-                                            title="This addon needs setting up on its own site first - install the URL it gives you afterwards"
-                                            variant="secondary"
-                                        >
-                                            Configure first
-                                        </Button>
+                        .map((a) => {
+                            const added = isAdded(a);
+                            return (
+                                <div
+                                    className="flex items-start gap-3 rounded-xl p-3"
+                                    key={a.manifestUrl}
+                                    style={{ background: "var(--color-surface-hover)" }}
+                                >
+                                    {a.logo ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <AddonLogo src={a.logo} />
                                     ) : (
-                                        <Button
-                                            isLoading={addingUrl === a.manifestUrl}
-                                            leftIcon={<PlusIcon className="h-4 w-4" />}
-                                            onClick={() => handleAdd(a.manifestUrl, a.name)}
-                                            size="sm"
-                                            variant="primary"
+                                        <div
+                                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-subtle text-xs"
+                                            style={{ background: "var(--color-bg-subtle)" }}
                                         >
-                                            Add
-                                        </Button>
+                                            ?
+                                        </div>
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-medium text-default">
+                                                {a.name}
+                                            </span>
+                                            {added && (
+                                                <span
+                                                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium text-xs"
+                                                    style={{
+                                                        background: "var(--color-successMuted)",
+                                                        color: "var(--color-success)",
+                                                    }}
+                                                >
+                                                    <svg
+                                                        aria-hidden="true"
+                                                        className="h-3.5 w-3.5"
+                                                        fill="currentColor"
+                                                        viewBox="0 0 20 20"
+                                                    >
+                                                        <path
+                                                            clipRule="evenodd"
+                                                            d="M16.704 4.153a.75.75 0 0 1 .143 1.052l-8 10.5a.75.75 0 0 1-1.127.075l-4.5-4.5a.75.75 0 0 1 1.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 0 1 1.05-.143Z"
+                                                            fillRule="evenodd"
+                                                        />
+                                                    </svg>
+                                                    Added
+                                                </span>
+                                            )}
+                                            {reachability[a.manifestUrl] === "dead" && (
+                                                <Badge size="sm" variant="error">
+                                                    Not responding
+                                                </Badge>
+                                            )}
+                                            {a.stars > 0 && (
+                                                <span className="inline-flex items-center gap-0.5 text-muted text-xs">
+                                                    <StarIcon className="h-3.5 w-3.5" />
+                                                    {a.stars}
+                                                </span>
+                                            )}
+                                            {a.resources.slice(0, 4).map((r) => (
+                                                <Badge key={r} size="sm" variant="default">
+                                                    {r}
+                                                </Badge>
+                                            ))}
+                                        </div>
+                                        {a.description && (
+                                            <p className="mt-1 line-clamp-2 text-muted text-xs">
+                                                {a.description}
+                                            </p>
+                                        )}
+                                    </div>
+                                    {(a.configureUrl || !added) && (
+                                        <div className="shrink-0">
+                                            {a.configureUrl ? (
+                                                <Button
+                                                    leftIcon={
+                                                        <ArrowTopRightOnSquareIcon className="h-4 w-4" />
+                                                    }
+                                                    onClick={() => {
+                                                        if (/^https?:\/\//i.test(a.configureUrl!)) {
+                                                            window.open(
+                                                                a.configureUrl!,
+                                                                "_blank",
+                                                                "noopener,noreferrer"
+                                                            );
+                                                        }
+                                                    }}
+                                                    size="sm"
+                                                    title="This addon needs setting up on its own site first - install the URL it gives you afterwards"
+                                                    variant="secondary"
+                                                >
+                                                    Configure first
+                                                </Button>
+                                            ) : (
+                                                !added && (
+                                                    <Button
+                                                        isLoading={addingUrl === a.manifestUrl}
+                                                        leftIcon={<PlusIcon className="h-4 w-4" />}
+                                                        onClick={() =>
+                                                            handleAdd(a.manifestUrl, a.name)
+                                                        }
+                                                        size="sm"
+                                                        variant="primary"
+                                                    >
+                                                        Add
+                                                    </Button>
+                                                )
+                                            )}
+                                        </div>
                                     )}
                                 </div>
-                            </div>
-                        ))}
+                            );
+                        })}
                 </div>
 
                 {result && result.pagination.totalPages > 1 && (
@@ -511,9 +579,9 @@ function SlickTraxRow() {
             setUsers((prev) =>
                 prev.map((u) => (u.id === selected.id ? { ...u, traxAddonEnabled: true } : u))
             );
-            toast.success(
-                `SlickTrax enabled and synced onto ${selected.username}'s account - the rows appear on their devices`
-            );
+            toast.success(`SlickTrax is on for ${selected.username}`, {
+                line: "Its rows will appear on their devices.",
+            });
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Could not enable SlickTrax");
         } finally {
@@ -530,9 +598,11 @@ function SlickTraxRow() {
             const r = await api.setTraxAddon(selected.id, true); // idempotent - stable token, returns the URL
             const ok = await copyToClipboard(r.manifestUrl);
             if (ok) {
-                toast.success("Manifest URL copied - paste it into any Stremio-compatible app");
+                toast.success("Manifest link copied", {
+                    line: "Paste it into any Stremio-compatible app.",
+                });
             } else {
-                toast.error(`Copy failed - the URL is: ${r.manifestUrl}`);
+                toast.error("Couldn’t copy the link", { line: `Here it is: ${r.manifestUrl}` });
             }
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Could not fetch the URL");

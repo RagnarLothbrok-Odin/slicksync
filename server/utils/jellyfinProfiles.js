@@ -52,6 +52,33 @@ function loginNamesFor(kind, serverUrl, account, user) {
     return [`${account}/${user.name}`, account];
 }
 
+/**
+ * Saved sign-in names, as the owner's address takes them now. A name is saved
+ * for the address it was found at (loginNamesFor), and an owner can since have
+ * moved to another address of the same configuration - an alias gives way to
+ * the plain address when they sign in there - so on the plain address a bare
+ * "Sam" gains its configuration, and elsewhere "<uuid>/Sam" loses it.
+ */
+function namesAt(owner, saved) {
+    if (owner?.jellyfinServerKind !== "aiostreams") {
+        return saved;
+    }
+    if (!isPlainAddress(owner.jellyfinServerUrl)) {
+        return [
+            ...new Set(saved.map((n) => (n.includes("/") ? n.slice(n.lastIndexOf("/") + 1) : n))),
+        ];
+    }
+    const account =
+        owner.aioConfigId ||
+        saved.map((n) => (n.includes("/") ? accountOf(n) : null)).find(Boolean);
+    if (!account) {
+        return saved;
+    }
+    return [
+        ...new Set(saved.map((n) => (n.includes("/") || n === account ? n : `${account}/${n}`))),
+    ];
+}
+
 /** The configuration part of what someone typed to sign in: "<uuid>" from "<uuid>/Sam". */
 function accountOf(typedLogin) {
     const typed = String(typedLogin || "").trim();
@@ -102,7 +129,7 @@ async function signInAs(serverUrl, names, userId, secret, onSignIn) {
  * there is one. Users that need a PIN, or that would not sign in, come back
  * without a token so the household card can offer to finish them.
  */
-async function signInHousehold({ probe, login, password, typedLogin, onSignIn }) {
+async function signInHousehold({ probe, login, password, typedLogin, onSignIn, skip = null }) {
     if (!hasHousehold(probe.kind)) {
         return [];
     }
@@ -115,7 +142,7 @@ async function signInHousehold({ probe, login, password, typedLogin, onSignIn })
     }
     const account = accountOf(typedLogin);
     const out = [];
-    for (const user of users.filter((u) => u.id !== login.userId)) {
+    for (const user of users.filter((u) => u.id !== login.userId && !skip?.has(u.id))) {
         const names = loginNamesFor(probe.kind, probe.serverUrl, account, user);
         // On AIOStreams, a user that can't sign in automatically is one with a PIN,
         // and isn't tried: wrong guesses count towards its lockout, and the
@@ -146,6 +173,101 @@ async function signInHousehold({ probe, login, password, typedLogin, onSignIn })
         out.push(entry);
     }
     return out;
+}
+
+/**
+ * Rows that are not a real household profile. A person separated out of a
+ * household signs in at the same configuration, so their own household check
+ * listed everyone there again - the person they were separated from included -
+ * and built a second household that mirrors the first, with the original owner
+ * "Separated" in it. A row is such an echo when its owner was already someone
+ * else's profile (separated) before the row existed. Older data has them; they
+ * are ignored when reading, and tidied away by repairEchoedHouseholds.
+ */
+function echoRows(rows, memberRows) {
+    const since = new Map();
+    for (const m of memberRows) {
+        const at = new Date(m.createdAt).getTime();
+        if (!since.has(m.ownUserId) || at < since.get(m.ownUserId).at) {
+            since.set(m.ownUserId, { at, ownerUserId: m.ownerUserId });
+        }
+    }
+    return rows
+        .filter((r) => {
+            const s = since.get(r.ownerUserId);
+            return s && s.at < new Date(r.createdAt).getTime();
+        })
+        .map((r) => ({ row: r, trueOwnerId: since.get(r.ownerUserId).ownerUserId }));
+}
+
+async function memberRowsOf(prisma, ownerIds) {
+    if (!ownerIds.length) {
+        return [];
+    }
+    return prisma.jellyfinProfile.findMany({
+        select: { createdAt: true, ownerUserId: true, ownUserId: true },
+        where: { ownUserId: { in: ownerIds } },
+    });
+}
+
+/** The rows that really belong to these owners' households. */
+async function withoutEchoes(prisma, rows) {
+    const owners = [...new Set(rows.map((r) => r.ownerUserId))];
+    const echoes = new Set(echoRows(rows, await memberRowsOf(prisma, owners)).map((e) => e.row.id));
+    return echoes.size ? rows.filter((r) => !echoes.has(r.id)) : rows;
+}
+
+/** True when this person is a separated profile of someone else's household. */
+async function isSeparatedMember(prisma, userId) {
+    const mine = await prisma.jellyfinProfile.findMany({ where: { ownUserId: userId } });
+    if (!mine.length) {
+        return false;
+    }
+    return (await withoutEchoes(prisma, mine)).length > 0;
+}
+
+/**
+ * Tidy the echoes of separated people's households. Only a row that repeats
+ * what the real household already has is removed: the person it names, or a
+ * server user the real owner's household lists too. Idempotent; returns how
+ * many went.
+ */
+async function repairEchoedHouseholds(prisma, accountId) {
+    const members = await prisma.jellyfinProfile.findMany({
+        where: { accountId, ownUserId: { not: null } },
+    });
+    if (!members.length) {
+        return 0;
+    }
+    const echoes = echoRows(
+        await prisma.jellyfinProfile.findMany({
+            where: {
+                accountId,
+                ownerUserId: { in: [...new Set(members.map((m) => m.ownUserId))] },
+            },
+        }),
+        members
+    );
+    if (!echoes.length) {
+        return 0;
+    }
+    const trueRows = await prisma.jellyfinProfile.findMany({
+        select: { jellyfinUserId: true, ownerUserId: true },
+        where: { accountId, ownerUserId: { in: [...new Set(echoes.map((e) => e.trueOwnerId))] } },
+    });
+    const have = new Set(trueRows.map((t) => `${t.ownerUserId}:${t.jellyfinUserId}`));
+    const redundant = echoes
+        .filter(
+            (e) =>
+                e.row.ownUserId === e.trueOwnerId ||
+                have.has(`${e.trueOwnerId}:${e.row.jellyfinUserId}`)
+        )
+        .map((e) => e.row.id);
+    if (!redundant.length) {
+        return 0;
+    }
+    const { count } = await prisma.jellyfinProfile.deleteMany({ where: { id: { in: redundant } } });
+    return count;
 }
 
 /**
@@ -193,9 +315,11 @@ async function saveHousehold(prisma, encrypt, owner, household) {
                 select: { id: true },
                 where: {
                     accountId,
-                    jellyfinServerUrl: owner.jellyfinServerUrl,
                     jellyfinUserId: p.jellyfinUserId,
                     providerType: "jellyfin",
+                    ...require("./jellyfinConnect").serverMatch({
+                        serverUrl: owner.jellyfinServerUrl,
+                    }),
                 },
             });
             await prisma.jellyfinProfile.create({
@@ -212,6 +336,145 @@ async function saveHousehold(prisma, encrypt, owner, household) {
             });
         }
     }
+}
+
+/**
+ * Household users added since: someone added on AIOStreams' or AIOMetadata's
+ * own page (a protected AIOStreams only takes them there) shows up here by
+ * itself. Only users not known yet are signed in, so nobody's sign-in is
+ * disturbed. Returns how many were found.
+ */
+/**
+ * The configuration's main user, as the first profile on the household card:
+ * the name the server has for them (cached a while), and their limits are
+ * the person's own.
+ */
+const mainNames = new Map();
+async function describeMain(decrypt, owner) {
+    if (owner?.providerType !== "jellyfin" || !hasHousehold(owner.jellyfinServerKind)) {
+        return null;
+    }
+    const hit = mainNames.get(owner.id);
+    let name = hit && Date.now() - hit.at < 20 * 1000 ? hit.name : null;
+    if (!name && owner.jellyfinToken) {
+        try {
+            const me = await jfAuth.currentUser(
+                owner.jellyfinServerUrl,
+                decrypt(owner.jellyfinToken, { appAccountId: owner.accountId || "default" }),
+                { timeoutMs: 8000 }
+            );
+            name = me.userName || null;
+        } catch {
+            /* the stored name will do */
+        }
+        if (name) {
+            mainNames.set(owner.id, { at: Date.now(), name });
+        }
+    }
+    // An AIOStreams main user signs in with the configuration UUID; never show that.
+    const stored =
+        owner.jellyfinUserName && !/^[0-9a-f-]{32,36}$/i.test(owner.jellyfinUserName)
+            ? owner.jellyfinUserName
+            : null;
+    return {
+        avatarUrl: owner.avatarUrl || null,
+        limitId: owner.id,
+        name: name || stored || owner.username,
+    };
+}
+
+const lastLook = new Map();
+async function refreshHousehold(prisma, decrypt, encrypt, owner, { minIntervalMs = 0 } = {}) {
+    if (
+        owner?.providerType !== "jellyfin" ||
+        !hasHousehold(owner.jellyfinServerKind) ||
+        !owner.jellyfinToken
+    ) {
+        return 0;
+    }
+    // A separated person belongs to the household they came from; they do not start another.
+    if (await isSeparatedMember(prisma, owner.id)) {
+        return 0;
+    }
+    const at = lastLook.get(owner.id) || 0;
+    if (minIntervalMs && Date.now() - at < minIntervalMs) {
+        return 0;
+    }
+    lastLook.set(owner.id, Date.now());
+    const seal = { appAccountId: owner.accountId || "default" };
+    const known = await prisma.jellyfinProfile.findMany({
+        select: { jellyfinUserId: true },
+        where: { ownerUserId: owner.id },
+    });
+    const found = await signInHousehold({
+        login: { token: decrypt(owner.jellyfinToken, seal), userId: owner.jellyfinUserId },
+        onSignIn: handToHolders(prisma, encrypt, owner.jellyfinServerUrl),
+        password: owner.aioConfigPassword ? decrypt(owner.aioConfigPassword, seal) : null,
+        probe: { kind: owner.jellyfinServerKind, serverUrl: owner.jellyfinServerUrl },
+        skip: new Set(known.map((k) => k.jellyfinUserId)),
+        typedLogin: owner.aioConfigId || null,
+    });
+    if (found.length) {
+        await saveHousehold(prisma, encrypt, owner, found);
+    }
+    return found.length;
+}
+
+let refreshTimer = null;
+let refreshing = false;
+function scheduleHouseholdRefresh(prisma, decrypt, encrypt) {
+    if (refreshTimer) {
+        clearInterval(refreshTimer);
+    }
+    const run = async () => {
+        if (refreshing) {
+            return;
+        }
+        refreshing = true;
+        try {
+            const owners = await prisma.user.findMany({
+                where: {
+                    isActive: true,
+                    jellyfinServerKind: { in: [...HOUSEHOLD_KINDS] },
+                    jellyfinToken: { not: null },
+                    providerType: "jellyfin",
+                },
+            });
+            for (const accountId of new Set(owners.map((o) => o.accountId || "default"))) {
+                try {
+                    const n = await repairEchoedHouseholds(prisma, accountId);
+                    if (n) {
+                        console.log(`[JellyfinProfiles] tidied ${n} repeated household row(s)`);
+                    }
+                } catch (e) {
+                    console.warn("[JellyfinProfiles] household tidy failed:", e?.message);
+                }
+            }
+            for (const o of owners) {
+                try {
+                    mainNames.delete(o.id);
+                    const n = await refreshHousehold(prisma, decrypt, encrypt, o);
+                    if (n) {
+                        console.log(`[JellyfinProfiles] ${n} new profile(s) for ${o.username}`);
+                    }
+                } catch (e) {
+                    console.warn(
+                        `[JellyfinProfiles] household check for ${o.username} failed:`,
+                        e?.message
+                    );
+                }
+            }
+        } catch (e) {
+            console.warn("[JellyfinProfiles] household check failed:", e?.message);
+        } finally {
+            refreshing = false;
+        }
+    };
+    // Every minute: someone added on the server's own page, or a renamed main
+    // user, shows up here. One small read of the server's user list per person -
+    // nobody is signed in again unless they're new.
+    setTimeout(run, 20 * 1000);
+    refreshTimer = setInterval(run, 60 * 1000);
 }
 
 /**
@@ -243,9 +506,12 @@ async function forgetProfileSignIn(prisma, profileId) {
 
 /** The profiles this person reads, with decrypted sign-ins, for the provider. */
 async function trackedProfiles(prisma, decrypt, userId) {
-    const rows = await prisma.jellyfinProfile.findMany({
-        where: { ownerUserId: userId, ownUserId: null, skip: false, token: { not: null } },
-    });
+    const rows = await withoutEchoes(
+        prisma,
+        await prisma.jellyfinProfile.findMany({
+            where: { ownerUserId: userId, ownUserId: null, skip: false, token: { not: null } },
+        })
+    );
     const out = [];
     for (const r of rows) {
         try {
@@ -262,17 +528,46 @@ async function trackedProfiles(prisma, decrypt, userId) {
     return out;
 }
 
-/** The household as the person page shows it. */
-async function describeHousehold(prisma, userId) {
-    const rows = await prisma.jellyfinProfile.findMany({
-        orderBy: { name: "asc" },
-        where: { ownerUserId: userId },
-    });
+/**
+ * The household as the person page shows it. With `decrypt`, each household
+ * user of an AIOStreams also carries `ownRows` when "Their own rows" can apply
+ * to them (utils/aioProfileVariants.js).
+ */
+async function describeHousehold(prisma, userId, { decrypt } = {}) {
+    const rows = await withoutEchoes(
+        prisma,
+        await prisma.jellyfinProfile.findMany({
+            orderBy: { name: "asc" },
+            where: { ownerUserId: userId },
+        })
+    );
     const people = await prisma.user.findMany({
         select: { id: true, username: true },
         where: { id: { in: rows.map((r) => r.ownUserId).filter(Boolean) } },
     });
     const byId = new Map(people.map((p) => [p.id, p]));
+    let ownRows = {};
+    if (decrypt && rows.length) {
+        const owner = await prisma.user.findFirst({
+            select: {
+                accountId: true,
+                aioConfigId: true,
+                aioConfigPassword: true,
+                id: true,
+                jellyfinServerKind: true,
+                jellyfinServerUrl: true,
+                providerType: true,
+                username: true,
+            },
+            where: { id: userId },
+        });
+        // Never holds the card up: what isn't known within 2.5 s shows next time
+        // (the checks carry on and are remembered).
+        ownRows = await Promise.race([
+            require("./aioProfileVariants").describeOwnRows(prisma, decrypt, owner, rows),
+            new Promise((resolve) => setTimeout(() => resolve({}), 2500).unref?.()),
+        ]);
+    }
     return rows.map((r) => ({
         avatarUrl: r.avatarUrl || null,
         id: r.id,
@@ -297,6 +592,7 @@ async function describeHousehold(prisma, userId) {
                     : r.needsPin
                       ? "needs-pin"
                       : "needs-sign-in",
+        ...(ownRows[r.id] ? { ownRows: ownRows[r.id] } : {}),
     }));
 }
 
@@ -307,9 +603,12 @@ async function setTracked(prisma, profile, tracked) {
 
 /** Finish a profile that needs a PIN, or a password after a Quick Connect add. */
 async function signInProfile(prisma, encrypt, { profile, owner, password, pin }) {
-    const names = String(profile.loginName || profile.name)
-        .split("\n")
-        .filter(Boolean);
+    const names = namesAt(
+        owner,
+        String(profile.loginName || profile.name)
+            .split("\n")
+            .filter(Boolean)
+    );
     const secret = pin ? `${password || ""}/${pin}` : password || "";
     const signed = await signInAs(
         owner.jellyfinServerUrl,
@@ -482,13 +781,19 @@ async function mergeProfileBack(prisma, { profile, owner }) {
 
 module.exports = {
     describeHousehold,
+    describeMain,
+    echoRows,
     forgetPersonHousehold,
     forgetProfileSignIn,
     handToHolders,
     hasHousehold,
+    isSeparatedMember,
     loginNamesFor,
     mergeProfileBack,
+    refreshHousehold,
+    repairEchoedHouseholds,
     saveHousehold,
+    scheduleHouseholdRefresh,
     separateProfile,
     setTracked,
     signInAs,

@@ -12,6 +12,14 @@
 
 const dns = require("node:dns").promises;
 const net = require("node:net");
+const http = require("node:http");
+const https = require("node:https");
+const zlib = require("node:zlib");
+const { Readable, PassThrough, Transform, pipeline } = require("node:stream");
+
+// Taken now so a test that swaps global.fetch for a stand-in is still
+// answered by it; nothing in production ever replaces it.
+const nativeFetch = globalThis.fetch;
 
 function v4Parts(ip) {
     const parts = ip.split(".").map(Number);
@@ -179,15 +187,189 @@ function untilAborted(work, signal) {
 }
 
 /**
+ * The name a request connects to is looked up again by the socket, after
+ * assertSafeUrl already looked it up once. A name that answers with a public
+ * address to the check and an internal one to the connection (DNS rebinding)
+ * would pass the first and reach the second. So the connection does its own
+ * lookup through here, and every address it could use is vetted: what is
+ * checked is what is connected to. Honoured by both Node and Bun.
+ */
+function vettedLookup(allowPrivate) {
+    const refused = allowPrivate ? isLinkLocalIp : isPrivateIp;
+    return (host, opts, cb) => {
+        if (typeof opts === "function") {
+            cb = opts;
+            opts = {};
+        }
+        dns.lookup(host, { all: true })
+            .then((addresses) => {
+                if (!addresses.length) {
+                    throw new Error("unresolvable host");
+                }
+                if (addresses.some((a) => refused(a.address))) {
+                    throw new Error("blocked host");
+                }
+                if (opts?.all) {
+                    cb(null, addresses);
+                } else {
+                    cb(null, addresses[0].address, addresses[0].family);
+                }
+            })
+            .catch((err) => cb(err));
+    };
+}
+
+const NO_BODY = new Set([101, 204, 205, 304]);
+
+function toRequestBody(body) {
+    if (body == null) {
+        return null;
+    }
+    if (typeof body === "string" || Buffer.isBuffer(body)) {
+        return body;
+    }
+    if (body instanceof Uint8Array) {
+        return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+    }
+    if (body instanceof ArrayBuffer) {
+        return Buffer.from(body);
+    }
+    if (body instanceof URLSearchParams) {
+        return body.toString();
+    }
+    throw new TypeError("unsupported request body");
+}
+
+/**
+ * One request over node:http(s), answered as a fetch Response. Unlike fetch
+ * this lets the connection's own address lookup be vetted (vettedLookup), and
+ * it behaves the same under Node and Bun, where an undici dispatcher would not.
+ * TLS still checks the certificate against the real hostname. Redirects are
+ * not followed: safeFetch does that, hop by hop.
+ */
+const MAX_UNPACKED_BYTES = Number(process.env.MAX_UNPACKED_BYTES) || 100 * 1024 * 1024;
+function inflateCap(maxBytes) {
+    let seen = 0;
+    return new Transform({
+        transform(chunk, _enc, cb) {
+            seen += chunk.length;
+            if (seen > maxBytes) {
+                return cb(new Error("response too large"));
+            }
+            cb(null, chunk);
+        },
+    });
+}
+
+function pinnedRequest(urlString, options, allowPrivate) {
+    const url = new URL(urlString);
+    const secure = url.protocol === "https:";
+    const headers = new Headers(options.headers || {});
+    // fetch would decompress for the caller; asking for nothing keeps that out
+    // of the way, and a server that compresses anyway is unpacked below.
+    const method = String(options.method || "GET").toUpperCase();
+    const body = toRequestBody(options.body);
+    if (body != null && !headers.has("content-length")) {
+        headers.set("content-length", String(Buffer.byteLength(body)));
+    }
+    const signal = options.signal;
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            return reject(signal.reason ?? abortError());
+        }
+        const host = stripBrackets(url.hostname);
+        const req = (secure ? https : http).request({
+            headers: Object.fromEntries(headers),
+            host,
+            lookup: net.isIP(host) ? undefined : vettedLookup(allowPrivate),
+            method,
+            path: `${url.pathname}${url.search}`,
+            port: url.port || (secure ? 443 : 80),
+            protocol: url.protocol,
+        });
+        // Rejected here as well as destroyed: Bun closes the socket without raising.
+        const onAbort = () => {
+            const reason = signal.reason ?? abortError();
+            req.destroy(reason);
+            reject(reason);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        const done = () => signal?.removeEventListener("abort", onAbort);
+        req.once("error", (err) => {
+            done();
+            reject(err);
+        });
+        req.once("response", (incoming) => {
+            const responseHeaders = new Headers();
+            for (const [name, value] of Object.entries(incoming.headers)) {
+                for (const v of Array.isArray(value) ? value : [value]) {
+                    responseHeaders.append(name, v);
+                }
+            }
+            let stream = incoming;
+            const encoding = String(incoming.headers["content-encoding"] || "").toLowerCase();
+            const unpack = {
+                br: zlib.createBrotliDecompress,
+                deflate: zlib.createInflate,
+                gzip: zlib.createGunzip,
+                "x-gzip": zlib.createGunzip,
+            }[encoding];
+            if (unpack) {
+                // A compressed reply is unpacked with a ceiling: a few kilobytes can
+                // unpack to gigabytes. Video is never sent compressed, so playback
+                // is not affected.
+                stream = pipeline(
+                    incoming,
+                    unpack(),
+                    inflateCap(MAX_UNPACKED_BYTES),
+                    new PassThrough(),
+                    () => {}
+                );
+                responseHeaders.delete("content-encoding");
+                responseHeaders.delete("content-length");
+            }
+            incoming.once("close", done);
+            const res = new Response(
+                NO_BODY.has(incoming.statusCode) || method === "HEAD"
+                    ? null
+                    : Readable.toWeb(stream),
+                {
+                    headers: responseHeaders,
+                    status: incoming.statusCode,
+                    statusText: incoming.statusMessage,
+                }
+            );
+            if (NO_BODY.has(incoming.statusCode) || method === "HEAD") {
+                incoming.resume();
+            }
+            Object.defineProperty(res, "url", { value: urlString });
+            resolve(res);
+        });
+        req.end(body);
+    });
+}
+
+/**
  * fetch, with the same check applied to every redirect on the way. A plain
  * fetch after assertSafeUrl only vouches for the first address: a public
  * host can answer with a redirect to an internal one, and it was followed.
+ * The address each request connects to is vetted as the connection is made
+ * (see vettedLookup), so a name that changes its answer in between does not
+ * get through either.
  *
  * `vet`, when given, is asked about every address (the first and each hop)
  * instead of the default check, for a caller that holds redirects to a rule of
  * its own. It returns or throws like assertSafeUrl.
+ *
+ * `dropHeadersCrossOrigin`, when given, names more headers (beyond the
+ * credential ones always removed) that must not follow a redirect to another
+ * origin - for a caller whose headers are free text written by someone else.
  */
-async function safeFetch(raw, init = {}, { allowPrivate = false, maxRedirects = 5, vet } = {}) {
+async function safeFetch(
+    raw,
+    init = {},
+    { allowPrivate = false, maxRedirects = 5, vet, dropHeadersCrossOrigin } = {}
+) {
     let current = String(raw);
     let options = { ...init, redirect: "manual" };
     for (let hop = 0; ; hop++) {
@@ -195,7 +377,10 @@ async function safeFetch(raw, init = {}, { allowPrivate = false, maxRedirects = 
             vet ? vet(current) : assertSafeUrl(current, { allowPrivate }),
             options.signal
         );
-        const res = await fetch(current, options);
+        const res =
+            globalThis.fetch === nativeFetch
+                ? await pinnedRequest(current, options, allowPrivate)
+                : await globalThis.fetch(current, options);
         const location = REDIRECTS.has(res.status) ? res.headers.get("location") : null;
         if (!location) {
             return res;
@@ -221,7 +406,12 @@ async function safeFetch(raw, init = {}, { allowPrivate = false, maxRedirects = 
         // Credentials meant for the first host do not travel to another one.
         if (next.origin !== new URL(current).origin && options.headers) {
             const headers = new Headers(options.headers);
-            for (const name of ["authorization", "cookie", "proxy-authorization"]) {
+            for (const name of [
+                "authorization",
+                "cookie",
+                "proxy-authorization",
+                ...(dropHeadersCrossOrigin || []),
+            ]) {
                 headers.delete(name);
             }
             options = { ...options, headers };

@@ -3,6 +3,7 @@
 import { ChevronDownIcon, ChevronUpIcon, EyeIcon, EyeSlashIcon } from "@heroicons/react/24/outline";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui";
+import { Glide } from "@/components/ui/Glide";
 import { toast } from "@/components/ui/Toast";
 import { api, type TraxRow } from "@/lib/api";
 import { readErrorMessage } from "@/lib/errors";
@@ -63,9 +64,11 @@ export function TraxRowsEditor({ userId }: { userId: string }) {
             );
             setRows(v.rows);
             setSaved(JSON.stringify(v.rows));
-            toast.success("Rows saved - their apps update with the sync that just started");
-        } catch (e) {
-            toast.error(readErrorMessage(e, "Could not save the rows"));
+            toast.success("Rows saved", {
+                line: "Their apps update with the sync that just started.",
+            });
+        } catch (e: any) {
+            toast.error(e?.message || "Could not save the rows");
         } finally {
             setBusy(false);
         }
@@ -103,7 +106,7 @@ export function TraxRowsEditor({ userId }: { userId: string }) {
                 />
             </button>
 
-            {open && (
+            <Glide open={open}>
                 <div className="mt-3 rounded-xl border border-white/5 bg-white/[0.02] p-2">
                     {rows ? (
                         <>
@@ -192,7 +195,7 @@ export function TraxRowsEditor({ userId }: { userId: string }) {
                         <p className="px-2 py-2 text-muted text-sm">Loading rows…</p>
                     )}
                 </div>
-            )}
+            </Glide>
         </div>
     );
 }

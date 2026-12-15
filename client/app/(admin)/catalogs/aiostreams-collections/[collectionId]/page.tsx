@@ -21,10 +21,12 @@ import {
     XMarkIcon,
 } from "@heroicons/react/24/outline";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
 import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection } from "@/components/layout/PageContainer";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Button,
     Card,
@@ -41,6 +43,11 @@ import {
 import { ScrollRow } from "@/components/ui/ScrollRow";
 import { toast } from "@/components/ui/Toast";
 import {
+    JfCatalogChips,
+    JfCollectionCover,
+    JfCollectionV2,
+} from "@/components/v2/JellyfinCollectionV2";
+import {
     type AioCollection,
     type AioCollectionsView,
     api,
@@ -48,6 +55,8 @@ import {
     type CustomListItem,
     type DiscoverItem,
 } from "@/lib/api";
+import { usePageDesign } from "@/lib/arrange";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
 import { useLayoutMode } from "@/lib/layout-mode";
 import { cachedImageUrl, posterUrl } from "@/lib/posterUrl";
@@ -55,6 +64,28 @@ import { cachedImageUrl, posterUrl } from "@/lib/posterUrl";
 const LIST = "/catalogs/aiostreams-collections";
 
 const noop = () => undefined;
+
+// TV: one D-pad stop around a button / input; OK calls the same handler the
+// click does. Renders its children untouched (no wrapper) off TV.
+function TV({
+    onEnter,
+    className,
+    children,
+}: {
+    onEnter: () => void;
+    className?: string;
+    children: ReactNode;
+}) {
+    const isTV = useIsTV();
+    if (!isTV) {
+        return <>{children}</>;
+    }
+    return (
+        <TVFocusable className={className} onEnterPress={onEnter}>
+            {children}
+        </TVFocusable>
+    );
+}
 
 function toPosterItem(t: {
     id: string;
@@ -131,6 +162,7 @@ function TitleTile({
     menuOpen: boolean;
     onMenuOpenChange: (open: boolean, itemId: string) => void;
 }) {
+    const isTV = useIsTV();
     const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
         id: t.id,
     });
@@ -139,7 +171,7 @@ function TitleTile({
             className={`group relative ${isDragging ? "opacity-50" : ""}`}
             ref={setNodeRef}
             style={{
-                transform: CSS.Transform.toString(transform),
+                transform: CSS.Translate.toString(transform),
                 transition: isDragging ? "none" : transition,
                 zIndex: isDragging ? 50 : undefined,
             }}
@@ -147,6 +179,7 @@ function TitleTile({
             {...listeners}
         >
             <PosterCard
+                focusable={isTV}
                 isMenuOpen={menuOpen}
                 item={toPosterItem(t)}
                 onMenuOpenChange={onMenuOpenChange}
@@ -174,6 +207,11 @@ export default function AiostreamsCollectionPage() {
     const collectionId = String(params.collectionId || "new");
     const isNew = collectionId === "new";
     const { layoutMode } = useLayoutMode();
+    // v2 page design (Themes → Layout → Page design); Classic stays as it is.
+    const { design } = usePageDesign();
+    const isTV = useIsTV();
+    const v2 = design === "v2" && !isTV;
+    const Wrapper = isTV ? TVPageProvider : Fragment;
 
     const [initial] = useState(() => {
         const cached = userId
@@ -200,6 +238,9 @@ export default function AiostreamsCollectionPage() {
     }, []);
 
     const [query, setQuery] = useState("");
+    const searchRef = useRef<HTMLInputElement>(null);
+    const nameRef = useRef<HTMLInputElement>(null);
+    const coverRef = useRef<HTMLInputElement>(null);
     const [results, setResults] = useState<DiscoverItem[]>([]);
     const [searching, setSearching] = useState(false);
 
@@ -545,29 +586,41 @@ export default function AiostreamsCollectionPage() {
     };
 
     const backButton = (
-        <Button
-            leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
-            onClick={goBack}
-            size="sm"
-            variant="ghost"
-        >
-            Back
-        </Button>
+        <TV onEnter={goBack}>
+            <Button
+                leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
+                onClick={goBack}
+                size="sm"
+                variant="ghost"
+            >
+                Back
+            </Button>
+        </TV>
     );
     const actions = isNew ? (
-        <Button isLoading={creating} onClick={create} size="sm" variant="primary">
-            Create
-        </Button>
+        <TV onEnter={create}>
+            <Button isLoading={creating} onClick={create} size="sm" variant="primary">
+                Create
+            </Button>
+        </TV>
     ) : (
-        <Button
-            disabled={!ready}
-            leftIcon={<TrashIcon className="h-4 w-4" />}
-            onClick={() => setConfirmRemove(true)}
-            size="sm"
-            variant="ghost"
+        <TV
+            onEnter={() => {
+                if (ready) {
+                    setConfirmRemove(true);
+                }
+            }}
         >
-            Remove
-        </Button>
+            <Button
+                disabled={!ready}
+                leftIcon={<TrashIcon className="h-4 w-4" />}
+                onClick={() => setConfirmRemove(true)}
+                size="sm"
+                variant="ghost"
+            >
+                Remove
+            </Button>
+        </TV>
     );
     const title = isNew ? "New collection" : form.name.trim() || "Collection";
     const subtitle = isNew
@@ -586,23 +639,222 @@ export default function AiostreamsCollectionPage() {
         "flex gap-3 snap-x snap-mandatory scroll-px-4 -mx-4 px-4 pb-2 sm:scroll-px-0 sm:mx-0 sm:px-0 sm:pb-0 sm:overflow-visible sm:grid sm:grid-cols-4 md:grid-cols-6";
     const resultCell = "w-[30%] shrink-0 snap-start sm:w-auto";
 
-    return (
+    const searchBox = (
+        <div>
+            <div className="relative mb-3">
+                <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-muted" />
+                <TV onEnter={() => searchRef.current?.focus()}>
+                    <input
+                        aria-label="Search movies and shows to add"
+                        className={`${field} pr-10 pl-10`}
+                        onChange={(e) => setQuery(e.target.value)}
+                        placeholder="Search movies and shows to add"
+                        ref={searchRef}
+                        style={fieldStyle}
+                        value={query}
+                    />
+                </TV>
+                {query && (
+                    <button
+                        aria-label="Clear search"
+                        className="absolute top-1/2 right-3 -translate-y-1/2 rounded-lg p-1 text-muted hover:text-default"
+                        onClick={() => setQuery("")}
+                        type="button"
+                    >
+                        <XMarkIcon className="h-4 w-4" />
+                    </button>
+                )}
+            </div>
+            {query.trim().length >= 2 &&
+                (searching ? (
+                    <ScrollRow className={resultsRow}>
+                        {Array.from({ length: 8 }).map((_, i) => (
+                            <div
+                                className={`${resultCell} skeleton-fill aspect-[2/3] rounded-xl`}
+                                key={i}
+                            />
+                        ))}
+                    </ScrollRow>
+                ) : results.length === 0 ? (
+                    <p className="text-muted text-sm">Nothing found for “{query.trim()}”.</p>
+                ) : (
+                    <ScrollRow className={resultsRow}>
+                        {results.map((r) => {
+                            const added = inCollection.has(r.id);
+                            return (
+                                <div className={`relative ${resultCell}`} key={`${r.type}-${r.id}`}>
+                                    <PosterCard
+                                        focusable={isTV}
+                                        item={toPosterItem(r)}
+                                        onOpenDetails={() =>
+                                            setDetail({
+                                                id: r.id,
+                                                name: r.name,
+                                                poster: r.poster,
+                                                type: r.type,
+                                            })
+                                        }
+                                        onToggleWatched={noop}
+                                        onToggleWatchlist={noop}
+                                        showWatchedMenu={false}
+                                        showWatchlistMenu={false}
+                                    />
+                                    <TV
+                                        className="absolute top-1.5 right-1.5 z-10"
+                                        onEnter={() => {
+                                            if (!added && busyTitle !== r.id) {
+                                                addTitle(r);
+                                            }
+                                        }}
+                                    >
+                                        <button
+                                            aria-label={
+                                                added
+                                                    ? `${r.name} is in this collection`
+                                                    : `Add ${r.name}`
+                                            }
+                                            className={`${isTV ? "relative" : "absolute top-1.5 right-1.5"} z-10 flex h-8 w-8 items-center justify-center rounded-full shadow transition-colors ${added ? "bg-primary-solid" : "bg-black/70 hover:bg-primary-solid"}`}
+                                            disabled={busyTitle === r.id || added}
+                                            onClick={() => (added ? undefined : addTitle(r))}
+                                            title={
+                                                added
+                                                    ? "In this collection"
+                                                    : "Add to this collection"
+                                            }
+                                            type="button"
+                                        >
+                                            {added ? (
+                                                <CheckIcon className="h-4 w-4 text-white" />
+                                            ) : (
+                                                <PlusIcon className="h-4 w-4 text-white" />
+                                            )}
+                                        </button>
+                                    </TV>
+                                </div>
+                            );
+                        })}
+                    </ScrollRow>
+                ))}
+        </div>
+    );
+
+    const titlesBody = (
         <>
+            {lists === null ? (
+                <div className={grid}>
+                    {Array.from({ length: 8 }).map((_, i) => (
+                        <div className="skeleton-fill aspect-[2/3] rounded-xl" key={i} />
+                    ))}
+                </div>
+            ) : titles.length === 0 ? (
+                <Card padding="lg">
+                    <p className="text-center text-muted text-sm">
+                        Nothing in it yet. Search above, or use Add to Catalogs on any title in
+                        Discover{home ? ` and pick “${home.name}”` : ""}.
+                    </p>
+                </Card>
+            ) : (
+                <DndContext
+                    collisionDetection={closestCenter}
+                    onDragCancel={() => {
+                        draggedAt.current = Date.now();
+                    }}
+                    onDragEnd={onDragEnd}
+                    sensors={sensors}
+                >
+                    <SortableContext items={titles.map((t) => t.id)} strategy={rectSortingStrategy}>
+                        <div className={grid}>
+                            {titles.map((t) => (
+                                <TitleTile
+                                    key={t.id}
+                                    menuOpen={menuTitleId === t.id}
+                                    onMenuOpenChange={onMenuOpenChange}
+                                    onOpen={() => openTitle(t)}
+                                    onRemove={() => removeTitle(t)}
+                                    t={t}
+                                />
+                            ))}
+                        </div>
+                    </SortableContext>
+                </DndContext>
+            )}
+        </>
+    );
+
+    // v2: the same search, titles and catalogs, laid out by JfCollectionV2.
+    const chosenCatalogs = form.catalogIds
+        .map((id) => catalogs.find((c) => c.id === id))
+        .filter((c): c is NonNullable<typeof c> => !!c);
+    const addableCatalogs = catalogs.filter((c) => !form.catalogIds.includes(c.id));
+    const coverPosters = titles
+        .filter((t) => t.poster)
+        .slice(0, 4)
+        .map((t) => posterUrl(t, rpdbEnabled))
+        .filter((u): u is string => !!u);
+    const detailsFields = (
+        <div className="space-y-3">
+            <div>
+                <label
+                    className="mb-2 block font-medium text-default text-sm"
+                    htmlFor="aio-col-name"
+                >
+                    Name
+                </label>
+                <input
+                    autoFocus={isNew}
+                    className={field}
+                    id="aio-col-name"
+                    maxLength={80}
+                    onChange={(e) => editText({ name: e.target.value })}
+                    onKeyDown={(e) => {
+                        if (isNew && e.key === "Enter") {
+                            create();
+                        }
+                    }}
+                    style={fieldStyle}
+                    value={form.name}
+                />
+            </div>
+            <div>
+                <label
+                    className="mb-2 block font-medium text-default text-sm"
+                    htmlFor="aio-col-cover"
+                >
+                    Cover image address
+                </label>
+                <input
+                    className={field}
+                    id="aio-col-cover"
+                    onChange={(e) => editText({ coverUrl: e.target.value })}
+                    placeholder="Optional - first title's poster"
+                    style={fieldStyle}
+                    value={form.coverUrl}
+                />
+            </div>
+        </div>
+    );
+    const addTitles = () => {
+        searchRef.current?.scrollIntoView({ block: "center" });
+        searchRef.current?.focus();
+    };
+
+    return (
+        <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
                     actions={
                         <div className="flex items-center gap-2">
                             {backButton}
-                            {actions}
+                            {v2 ? null : actions}
                         </div>
                     }
-                    subtitle={subtitle}
+                    subtitle={v2 ? "" : subtitle}
                     title={
                         <Breadcrumbs
                             className="font-semibold text-xl"
                             items={[
                                 { href: "/catalogs", label: "Catalogs" },
-                                { href: listPath, label: "Jellyfin | AIOStreams Collections" },
+                                { href: listPath, label: "Jellyfin Collections" },
                                 { label: title },
                             ]}
                         />
@@ -618,348 +870,286 @@ export default function AiostreamsCollectionPage() {
                             : undefined
                     }
                 >
-                    {layoutMode === "nebula" && (
-                        <NebulaPageHeading
-                            actions={actions}
-                            leading={backButton}
-                            subtitle={subtitle}
-                            title={title}
-                        />
-                    )}
+                    {layoutMode === "nebula" &&
+                        (v2 ? (
+                            <NebulaPageHeading leading={backButton} title="Jellyfin Collections" />
+                        ) : (
+                            <NebulaPageHeading
+                                actions={actions}
+                                leading={backButton}
+                                subtitle={subtitle}
+                                title={title}
+                            />
+                        ))}
 
-                    <PageSection>
-                        {ready ? (
-                            <div className="space-y-6">
-                                <Card className="sm:p-6" padding="md">
-                                    <div className="flex gap-4 sm:gap-5">
-                                        <div className="w-20 shrink-0 self-start sm:w-32">
-                                            <div className="relative aspect-[2/3] overflow-hidden rounded-2xl border border-default bg-surface-hover">
-                                                {cover ? (
-                                                    // eslint-disable-next-line @next/next/no-img-element
-                                                    <img
-                                                        alt=""
-                                                        className="absolute inset-0 h-full w-full object-cover"
-                                                        height={450}
-                                                        src={cover}
-                                                        width={300}
-                                                    />
-                                                ) : (
-                                                    <div className="absolute inset-0 flex items-center justify-center">
-                                                        <Squares2X2Icon className="h-8 w-8 text-muted sm:h-10 sm:w-10" />
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </div>
-                                        <div className="min-w-0 flex-1 space-y-3 sm:space-y-4">
-                                            <div>
-                                                <label
-                                                    className="mb-2 block font-medium text-default text-sm"
-                                                    htmlFor="aio-col-name"
-                                                >
-                                                    Name
-                                                </label>
-                                                <input
-                                                    autoFocus={isNew}
-                                                    className={field}
-                                                    id="aio-col-name"
-                                                    maxLength={80}
-                                                    onChange={(e) =>
-                                                        editText({ name: e.target.value })
-                                                    }
-                                                    onKeyDown={(e) => {
-                                                        if (isNew && e.key === "Enter") {
-                                                            create();
-                                                        }
-                                                    }}
-                                                    style={fieldStyle}
-                                                    value={form.name}
-                                                />
-                                            </div>
-                                            <div>
-                                                <label
-                                                    className="mb-2 block font-medium text-default text-sm"
-                                                    htmlFor="aio-col-cover"
-                                                >
-                                                    Cover image address
-                                                </label>
-                                                <input
-                                                    className={field}
-                                                    id="aio-col-cover"
-                                                    onChange={(e) =>
-                                                        editText({ coverUrl: e.target.value })
-                                                    }
-                                                    placeholder="Optional - first title's poster"
-                                                    style={fieldStyle}
-                                                    value={form.coverUrl}
-                                                />
-                                            </div>
-                                        </div>
-                                    </div>
-                                </Card>
-
-                                {isNew ? (
-                                    <p className="text-center text-muted text-sm">
-                                        Name it and press Create - then search for titles to put in
-                                        it.
-                                    </p>
-                                ) : (
-                                    <>
-                                        <div>
-                                            <div className="relative mb-3">
-                                                <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-muted" />
-                                                <input
-                                                    aria-label="Search movies and shows to add"
-                                                    className={`${field} pr-10 pl-10`}
-                                                    onChange={(e) => setQuery(e.target.value)}
-                                                    placeholder="Search movies and shows to add"
-                                                    style={fieldStyle}
-                                                    value={query}
-                                                />
-                                                {query && (
-                                                    <button
-                                                        aria-label="Clear search"
-                                                        className="absolute top-1/2 right-3 -translate-y-1/2 rounded-lg p-1 text-muted hover:text-default"
-                                                        onClick={() => setQuery("")}
-                                                        type="button"
-                                                    >
-                                                        <XMarkIcon className="h-4 w-4" />
-                                                    </button>
-                                                )}
-                                            </div>
-                                            {query.trim().length >= 2 &&
-                                                (searching ? (
-                                                    <ScrollRow className={resultsRow}>
-                                                        {Array.from({ length: 8 }).map((_, i) => (
-                                                            <div
-                                                                className={`${resultCell} aspect-[2/3] animate-pulse rounded-xl bg-surface-hover`}
-                                                                key={i}
-                                                            />
-                                                        ))}
-                                                    </ScrollRow>
-                                                ) : results.length === 0 ? (
-                                                    <p className="text-muted text-sm">
-                                                        Nothing found for “{query.trim()}”.
-                                                    </p>
-                                                ) : (
-                                                    <ScrollRow className={resultsRow}>
-                                                        {results.map((r) => {
-                                                            const added = inCollection.has(r.id);
-                                                            return (
-                                                                <div
-                                                                    className={`relative ${resultCell}`}
-                                                                    key={`${r.type}-${r.id}`}
-                                                                >
-                                                                    <PosterCard
-                                                                        item={toPosterItem(r)}
-                                                                        onOpenDetails={() =>
-                                                                            setDetail({
-                                                                                id: r.id,
-                                                                                name: r.name,
-                                                                                poster: r.poster,
-                                                                                type: r.type,
-                                                                            })
-                                                                        }
-                                                                        onToggleWatched={noop}
-                                                                        onToggleWatchlist={noop}
-                                                                        showWatchedMenu={false}
-                                                                        showWatchlistMenu={false}
-                                                                    />
-                                                                    <button
-                                                                        aria-label={
-                                                                            added
-                                                                                ? `${r.name} is in this collection`
-                                                                                : `Add ${r.name}`
-                                                                        }
-                                                                        className={`absolute top-1.5 right-1.5 z-10 flex h-8 w-8 items-center justify-center rounded-full shadow transition-colors ${added ? "bg-primary" : "bg-black/70 hover:bg-primary"}`}
-                                                                        disabled={
-                                                                            busyTitle === r.id ||
-                                                                            added
-                                                                        }
-                                                                        onClick={() =>
-                                                                            added
-                                                                                ? undefined
-                                                                                : addTitle(r)
-                                                                        }
-                                                                        title={
-                                                                            added
-                                                                                ? "In this collection"
-                                                                                : "Add to this collection"
-                                                                        }
-                                                                        type="button"
-                                                                    >
-                                                                        {added ? (
-                                                                            <CheckIcon className="h-4 w-4 text-white" />
-                                                                        ) : (
-                                                                            <PlusIcon className="h-4 w-4 text-white" />
-                                                                        )}
-                                                                    </button>
-                                                                </div>
-                                                            );
-                                                        })}
-                                                    </ScrollRow>
-                                                ))}
-                                        </div>
-
-                                        <div>
-                                            <div className="mb-3 flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
-                                                <h2 className="font-semibold text-base text-default">
-                                                    In this collection
-                                                </h2>
-                                                {titles.length > 0 && (
-                                                    <p className="text-muted text-xs">
-                                                        Drag to reorder · hold or right-click a
-                                                        title to remove it
-                                                    </p>
-                                                )}
-                                            </div>
-                                            {lists === null ? (
-                                                <div className={grid}>
-                                                    {Array.from({ length: 8 }).map((_, i) => (
-                                                        <div
-                                                            className="aspect-[2/3] animate-pulse rounded-xl bg-surface-hover"
-                                                            key={i}
-                                                        />
-                                                    ))}
-                                                </div>
-                                            ) : titles.length === 0 ? (
-                                                <Card padding="lg">
-                                                    <p className="text-center text-muted text-sm">
-                                                        Nothing in it yet. Search above, or use Add
-                                                        to Catalogs on any title in Discover
-                                                        {home ? ` and pick “${home.name}”` : ""}.
-                                                    </p>
-                                                </Card>
-                                            ) : (
-                                                <DndContext
-                                                    collisionDetection={closestCenter}
-                                                    onDragCancel={() => {
-                                                        draggedAt.current = Date.now();
-                                                    }}
-                                                    onDragEnd={onDragEnd}
-                                                    sensors={sensors}
-                                                >
-                                                    <SortableContext
-                                                        items={titles.map((t) => t.id)}
-                                                        strategy={rectSortingStrategy}
-                                                    >
-                                                        <div className={grid}>
-                                                            {titles.map((t) => (
-                                                                <TitleTile
-                                                                    key={t.id}
-                                                                    menuOpen={menuTitleId === t.id}
-                                                                    onMenuOpenChange={
-                                                                        onMenuOpenChange
-                                                                    }
-                                                                    onOpen={() => openTitle(t)}
-                                                                    onRemove={() => removeTitle(t)}
-                                                                    t={t}
-                                                                />
-                                                            ))}
-                                                        </div>
-                                                    </SortableContext>
-                                                </DndContext>
-                                            )}
-                                        </div>
-
-                                        <div className="rounded-2xl border border-default">
-                                            <button
-                                                aria-expanded={showSources}
-                                                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-                                                onClick={() => setShowSources((v) => !v)}
-                                                type="button"
-                                            >
-                                                <span>
-                                                    <span className="block font-medium text-default text-sm">
-                                                        Built from catalogs
-                                                    </span>
-                                                    <span className="block text-muted text-xs">
-                                                        {form.catalogIds
-                                                            .map(
-                                                                (id) =>
-                                                                    catalogs.find(
-                                                                        (c) => c.id === id
-                                                                    )?.name
-                                                            )
-                                                            .filter(Boolean)
-                                                            .join(", ") || "None"}{" "}
-                                                        - new titles go into{" "}
-                                                        {home ? `“${home.name}”` : "the first one"}
-                                                    </span>
-                                                </span>
-                                                <ChevronDownIcon
-                                                    className={`h-4 w-4 shrink-0 text-muted transition-transform ${showSources ? "rotate-180" : ""}`}
-                                                />
-                                            </button>
-                                            {showSources && (
-                                                <div className="px-4 pb-4">
-                                                    <p className="mb-3 text-muted text-xs">
-                                                        Pick more catalogs to show their titles here
-                                                        too.
-                                                    </p>
-                                                    <div className={grid}>
-                                                        {catalogs.map((cat) => {
-                                                            const on = form.catalogIds.includes(
-                                                                cat.id
-                                                            );
-                                                            return (
-                                                                <button
-                                                                    aria-pressed={on}
-                                                                    className={`group overflow-hidden rounded-xl border text-left transition-colors ${on ? "border-primary ring-2 ring-primary/60" : "border-default hover:border-primary/50"}`}
-                                                                    key={cat.id}
-                                                                    onClick={() =>
-                                                                        toggleCatalog(cat.id)
-                                                                    }
-                                                                    type="button"
-                                                                >
-                                                                    <div className="relative aspect-[2/3] bg-surface-hover">
-                                                                        {cat.cover ? (
-                                                                            // eslint-disable-next-line @next/next/no-img-element
-                                                                            <img
-                                                                                alt=""
-                                                                                className={`absolute inset-0 h-full w-full object-cover transition-opacity ${on ? "" : "opacity-50 group-hover:opacity-90"}`}
-                                                                                height={450}
-                                                                                src={cat.cover}
-                                                                                width={300}
-                                                                            />
-                                                                        ) : (
-                                                                            <div className="absolute inset-0 flex items-center justify-center">
-                                                                                <Squares2X2Icon className="h-8 w-8 text-muted" />
-                                                                            </div>
-                                                                        )}
-                                                                        {on && (
-                                                                            <span className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-primary shadow">
-                                                                                <CheckIcon className="h-4 w-4 text-white" />
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    <div className="p-1.5">
-                                                                        <p className="truncate font-medium text-[11px] text-default">
-                                                                            {cat.name}
-                                                                        </p>
-                                                                        <p className="text-[10px] text-muted">
-                                                                            {cat.titles} title
-                                                                            {cat.titles === 1
-                                                                                ? ""
-                                                                                : "s"}
-                                                                        </p>
-                                                                    </div>
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </>
-                                )}
-                            </div>
+                    {v2 &&
+                        (ready ? (
+                            <JfCollectionV2
+                                catalogs={
+                                    <JfCatalogChips
+                                        chosen={chosenCatalogs.map((c) => ({
+                                            id: c.id,
+                                            name: c.name,
+                                        }))}
+                                        note={
+                                            <>
+                                                New titles go into{" "}
+                                                {home
+                                                    ? `\u201c${home.name}\u201d`
+                                                    : "the first one"}
+                                                .
+                                            </>
+                                        }
+                                        onAdd={toggleCatalog}
+                                        onRemove={toggleCatalog}
+                                        options={addableCatalogs}
+                                    />
+                                }
+                                count={titles.length}
+                                cover={
+                                    <JfCollectionCover
+                                        cover={ownCover ? cachedImageUrl(ownCover, 342) : null}
+                                        posters={coverPosters}
+                                    />
+                                }
+                                creating={creating}
+                                details={detailsFields}
+                                isNew={isNew}
+                                onAddTitles={addTitles}
+                                onCreate={create}
+                                onRemove={() => setConfirmRemove(true)}
+                                ready={ready}
+                                search={<div className="mb-6">{searchBox}</div>}
+                                title={title}
+                                titlesBody={titlesBody}
+                                titlesNote={
+                                    titles.length > 0
+                                        ? "drag to reorder \u00b7 hold or right-click a title to remove it"
+                                        : undefined
+                                }
+                            />
                         ) : (
                             <div className="space-y-4">
-                                <div className="h-40 animate-pulse rounded-2xl bg-surface-hover" />
-                                <div className="h-64 animate-pulse rounded-2xl bg-surface-hover" />
+                                <div className="skeleton-fill h-24 rounded-2xl" />
+                                <div className="skeleton-fill h-64 rounded-2xl" />
                             </div>
-                        )}
-                    </PageSection>
+                        ))}
+
+                    {!v2 && (
+                        <PageSection>
+                            {ready ? (
+                                <div className="space-y-6">
+                                    <Card className="sm:p-6" padding="md">
+                                        <div className="flex gap-4 sm:gap-5">
+                                            <div className="w-20 shrink-0 self-start sm:w-32">
+                                                <div className="relative aspect-[2/3] overflow-hidden rounded-2xl border border-default bg-surface-hover">
+                                                    {cover ? (
+                                                        // eslint-disable-next-line @next/next/no-img-element
+                                                        <img
+                                                            alt=""
+                                                            className="absolute inset-0 h-full w-full object-cover"
+                                                            src={cover}
+                                                        />
+                                                    ) : (
+                                                        <div className="absolute inset-0 flex items-center justify-center">
+                                                            <Squares2X2Icon className="h-8 w-8 text-muted sm:h-10 sm:w-10" />
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </div>
+                                            <div className="min-w-0 flex-1 space-y-3 sm:space-y-4">
+                                                <div>
+                                                    <label
+                                                        className="mb-2 block font-medium text-default text-sm"
+                                                        htmlFor="aio-col-name"
+                                                    >
+                                                        Name
+                                                    </label>
+                                                    <TV onEnter={() => nameRef.current?.focus()}>
+                                                        <input
+                                                            autoFocus={isNew}
+                                                            className={field}
+                                                            id="aio-col-name"
+                                                            maxLength={80}
+                                                            onChange={(e) =>
+                                                                editText({ name: e.target.value })
+                                                            }
+                                                            onKeyDown={(e) => {
+                                                                if (isNew && e.key === "Enter") {
+                                                                    create();
+                                                                }
+                                                            }}
+                                                            ref={nameRef}
+                                                            style={fieldStyle}
+                                                            value={form.name}
+                                                        />
+                                                    </TV>
+                                                </div>
+                                                <div>
+                                                    <label
+                                                        className="mb-2 block font-medium text-default text-sm"
+                                                        htmlFor="aio-col-cover"
+                                                    >
+                                                        Cover image address
+                                                    </label>
+                                                    <TV onEnter={() => coverRef.current?.focus()}>
+                                                        <input
+                                                            className={field}
+                                                            id="aio-col-cover"
+                                                            onChange={(e) =>
+                                                                editText({
+                                                                    coverUrl: e.target.value,
+                                                                })
+                                                            }
+                                                            placeholder="Optional - first title's poster"
+                                                            ref={coverRef}
+                                                            style={fieldStyle}
+                                                            value={form.coverUrl}
+                                                        />
+                                                    </TV>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </Card>
+
+                                    {isNew ? (
+                                        <p className="text-center text-muted text-sm">
+                                            Name it and press Create - then search for titles to put
+                                            in it.
+                                        </p>
+                                    ) : (
+                                        <>
+                                            {searchBox}
+
+                                            <div>
+                                                <div className="mb-3 flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
+                                                    <h2 className="font-semibold text-base text-default">
+                                                        In this collection
+                                                    </h2>
+                                                    {titles.length > 0 && (
+                                                        <p className="text-muted text-xs">
+                                                            Drag to reorder · hold or right-click a
+                                                            title to remove it
+                                                        </p>
+                                                    )}
+                                                </div>
+                                                {titlesBody}
+                                            </div>
+
+                                            <div className="rounded-2xl border border-default">
+                                                <TV onEnter={() => setShowSources((v) => !v)}>
+                                                    <button
+                                                        aria-expanded={showSources}
+                                                        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+                                                        onClick={() => setShowSources((v) => !v)}
+                                                        type="button"
+                                                    >
+                                                        <span>
+                                                            <span className="block font-medium text-default text-sm">
+                                                                Built from catalogs
+                                                            </span>
+                                                            <span className="block text-muted text-xs">
+                                                                {form.catalogIds
+                                                                    .map(
+                                                                        (id) =>
+                                                                            catalogs.find(
+                                                                                (c) => c.id === id
+                                                                            )?.name
+                                                                    )
+                                                                    .filter(Boolean)
+                                                                    .join(", ") || "None"}{" "}
+                                                                - new titles go into{" "}
+                                                                {home
+                                                                    ? `“${home.name}”`
+                                                                    : "the first one"}
+                                                            </span>
+                                                        </span>
+                                                        <ChevronDownIcon
+                                                            className={`h-4 w-4 shrink-0 text-muted transition-transform ${showSources ? "rotate-180" : ""}`}
+                                                        />
+                                                    </button>
+                                                </TV>
+                                                {showSources && (
+                                                    <div className="px-4 pb-4">
+                                                        <p className="mb-3 text-muted text-xs">
+                                                            Pick more catalogs to show their titles
+                                                            here too.
+                                                        </p>
+                                                        <div className={grid}>
+                                                            {catalogs.map((cat) => {
+                                                                const on = form.catalogIds.includes(
+                                                                    cat.id
+                                                                );
+                                                                return (
+                                                                    <TV
+                                                                        key={cat.id}
+                                                                        onEnter={() =>
+                                                                            toggleCatalog(cat.id)
+                                                                        }
+                                                                    >
+                                                                        <button
+                                                                            aria-pressed={on}
+                                                                            className={`group overflow-hidden rounded-xl border text-left transition-colors ${isTV ? "w-full" : ""} ${on ? "border-primary ring-2 ring-primary/60" : "border-default hover:border-primary/50"}`}
+                                                                            onClick={() =>
+                                                                                toggleCatalog(
+                                                                                    cat.id
+                                                                                )
+                                                                            }
+                                                                            type="button"
+                                                                        >
+                                                                            <div className="relative aspect-[2/3] bg-surface-hover">
+                                                                                {cat.cover ? (
+                                                                                    // eslint-disable-next-line @next/next/no-img-element
+                                                                                    <img
+                                                                                        alt=""
+                                                                                        className={`absolute inset-0 h-full w-full object-cover transition-opacity ${on ? "" : "opacity-50 group-hover:opacity-90"}`}
+                                                                                        src={
+                                                                                            cat.cover
+                                                                                        }
+                                                                                    />
+                                                                                ) : (
+                                                                                    <div className="absolute inset-0 flex items-center justify-center">
+                                                                                        <Squares2X2Icon className="h-8 w-8 text-muted" />
+                                                                                    </div>
+                                                                                )}
+                                                                                {on && (
+                                                                                    <span className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-primary-solid shadow">
+                                                                                        <CheckIcon className="h-4 w-4 text-white" />
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                            <div className="p-1.5">
+                                                                                <p className="truncate font-medium text-[11px] text-default">
+                                                                                    {cat.name}
+                                                                                </p>
+                                                                                <p className="text-[10px] text-muted">
+                                                                                    {cat.titles}{" "}
+                                                                                    title
+                                                                                    {cat.titles ===
+                                                                                    1
+                                                                                        ? ""
+                                                                                        : "s"}
+                                                                                </p>
+                                                                            </div>
+                                                                        </button>
+                                                                    </TV>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="space-y-4">
+                                    <div className="skeleton-fill h-40 rounded-2xl" />
+                                    <div className="skeleton-fill h-64 rounded-2xl" />
+                                </div>
+                            )}
+                        </PageSection>
+                    )}
                 </div>
             </div>
 
@@ -982,6 +1172,6 @@ export default function AiostreamsCollectionPage() {
                 onConfirm={remove}
                 title={`Remove ${form.name.trim() || "this collection"}?`}
             />
-        </>
+        </Wrapper>
     );
 }
