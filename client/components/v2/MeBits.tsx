@@ -168,7 +168,14 @@ export function MePoster({
         >
             {art0 ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img alt="" className="h-full w-full object-cover" onError={onError} src={art0} />
+                <img
+                    alt=""
+                    className="h-full w-full object-cover"
+                    height={300}
+                    onErrorCapture={onError}
+                    src={art0}
+                    width={200}
+                />
             ) : (
                 <span className="flex h-full w-full items-center justify-center">
                     {type === "movie" ? (

@@ -629,6 +629,7 @@ export function CommandPalette() {
                                                         className="font-medium text-xs transition-opacity hover:opacity-80"
                                                         onClick={browseAllHelp}
                                                         style={{ color: "var(--color-secondary)" }}
+                                                        type="button"
                                                     >
                                                         Browse all guides →
                                                     </button>
@@ -657,14 +658,17 @@ export function CommandPalette() {
                                                             onClick={() => handleSelect(r)}
                                                             onFocus={() => setActiveIndex(i)}
                                                             onMouseEnter={() => setActiveIndex(i)}
+                                                            type="button"
                                                         >
                                                             {r.poster ? (
                                                                 <img
                                                                     alt=""
                                                                     className="h-7 w-5 shrink-0 rounded-sm object-cover"
                                                                     decoding="async"
+                                                                    height={28}
                                                                     loading="lazy"
                                                                     src={r.poster}
+                                                                    width={20}
                                                                 />
                                                             ) : (
                                                                 <Icon
@@ -730,6 +734,7 @@ export function CommandPalette() {
                                                             onClick={() => handleSelectHelp(h)}
                                                             onFocus={() => setActiveIndex(idx)}
                                                             onMouseEnter={() => setActiveIndex(idx)}
+                                                            type="button"
                                                         >
                                                             <SparklesIcon
                                                                 className="mt-0.5 h-4 w-4 shrink-0"
@@ -782,6 +787,7 @@ export function CommandPalette() {
                                                     className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-surface-hover"
                                                     data-mh-item=""
                                                     onClick={browseAllHelp}
+                                                    type="button"
                                                 >
                                                     <BookOpenIcon
                                                         className="h-4 w-4 shrink-0"

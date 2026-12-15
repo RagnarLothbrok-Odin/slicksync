@@ -195,7 +195,13 @@ export function MeLibraryV2({
                 >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     {it.poster && (
-                        <img alt="" className="h-full w-full object-cover" src={it.poster} />
+                        <img
+                            alt=""
+                            className="h-full w-full object-cover"
+                            height={300}
+                            src={it.poster}
+                            width={200}
+                        />
                     )}
                 </span>
                 <div className="min-w-0 flex-1">
@@ -352,10 +358,9 @@ export function MeLibraryV2({
             })()}
 
             {selecting && (
-                <div
+                <section
                     aria-label="Picked titles"
                     className="fixed right-4 bottom-4 left-4 z-[35] mx-auto flex items-center gap-3 rounded-xl p-3"
-                    role="region"
                     style={{
                         background:
                             "linear-gradient(var(--color-primary-muted), var(--color-primary-muted)), var(--color-surface)",
@@ -411,7 +416,7 @@ export function MeLibraryV2({
                         onKeep={() => setAskMany(false)}
                         open={askMany && selected.length > 0}
                     />
-                </div>
+                </section>
             )}
 
             {arrange.shown.map((key) => {

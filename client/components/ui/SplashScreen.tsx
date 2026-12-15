@@ -110,7 +110,11 @@ export function SplashScreen() {
         <div aria-hidden="true" className="ss-splash bg-page" ref={box}>
             <div className="ss-splash-mid">
                 <span className="ss-splash-badge">
-                    <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+                    <svg
+                        aria-hidden="true"
+                        viewBox="0 0 200 200"
+                        xmlns="http://www.w3.org/2000/svg"
+                    >
                         <g fill="none" stroke="#ffffff" strokeLinecap="round" strokeWidth={18}>
                             <g className="ss-splash-l1">
                                 <rect

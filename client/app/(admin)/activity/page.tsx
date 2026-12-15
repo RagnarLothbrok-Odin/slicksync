@@ -1271,8 +1271,9 @@ const ActivityRowV2 = memo(function ActivityRowV2View({
                         alt=""
                         className="h-full w-full object-cover"
                         decoding="async"
+                        height={300}
                         loading="lazy"
-                        onError={() => setImageError(true)}
+                        onErrorCapture={() => setImageError(true)}
                         sizes="40px"
                         src={posterUrl(
                             { id: activity.contentId, poster: activity.poster },
@@ -1282,6 +1283,7 @@ const ActivityRowV2 = memo(function ActivityRowV2View({
                             { id: activity.contentId, poster: activity.poster },
                             rpdbEnabled
                         )}
+                        width={200}
                     />
                 </button>
             ) : (
@@ -3251,6 +3253,7 @@ function ActivityPageContent() {
                                                 aria-label="Show every group"
                                                 className="rounded-md p-0.5 transition-colors hover:bg-white/20"
                                                 onClick={() => setSelectedGroup(null)}
+                                                type="button"
                                             >
                                                 <XMarkIcon className="h-3.5 w-3.5" />
                                             </button>

@@ -1685,9 +1685,15 @@ export default function MetricsPage() {
                                                                                                             }
                                                                                                             className="h-full w-full object-cover"
                                                                                                             decoding="async"
+                                                                                                            height={
+                                                                                                                300
+                                                                                                            }
                                                                                                             loading="lazy"
                                                                                                             src={
                                                                                                                 t.poster
+                                                                                                            }
+                                                                                                            width={
+                                                                                                                200
                                                                                                             }
                                                                                                         />
                                                                                                     )}
@@ -1904,9 +1910,15 @@ export default function MetricsPage() {
                                                                                                     }
                                                                                                     className="h-full w-full object-cover"
                                                                                                     decoding="async"
+                                                                                                    height={
+                                                                                                        300
+                                                                                                    }
                                                                                                     loading="lazy"
                                                                                                     src={
                                                                                                         item.poster
+                                                                                                    }
+                                                                                                    width={
+                                                                                                        200
                                                                                                     }
                                                                                                 />
                                                                                             )}

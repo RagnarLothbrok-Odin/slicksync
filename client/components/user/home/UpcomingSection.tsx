@@ -130,6 +130,7 @@ export function UpcomingSection({ view }: { view: "grid" | "list" }) {
                             <span
                                 aria-label={`${count} ${count === 1 ? "episode" : "episodes"}`}
                                 className="mt-1 flex justify-center gap-[3px]"
+                                role="img"
                             >
                                 {Array.from({ length: Math.min(count, 3) }, (_, i) => (
                                     <span
@@ -181,7 +182,9 @@ export function UpcomingSection({ view }: { view: "grid" | "list" }) {
                                     <img
                                         alt=""
                                         className="h-[44px] w-[30px] shrink-0 rounded object-cover"
+                                        height={44}
                                         src={cachedImageUrl(e.poster, 64) || e.poster}
+                                        width={30}
                                     />
                                 ) : (
                                     <span
@@ -231,7 +234,9 @@ export function UpcomingSection({ view }: { view: "grid" | "list" }) {
                                     <img
                                         alt=""
                                         className="h-[78px] w-[52px] shrink-0 rounded-lg object-cover"
+                                        height={78}
                                         src={cachedImageUrl(e.poster, 154) || e.poster}
+                                        width={52}
                                     />
                                 ) : (
                                     <span

@@ -110,7 +110,7 @@ export function KindMark({ kind, size = 28 }: { kind: KindDef; size?: number }) 
 
 function Label({ children, required }: { children: ReactNode; required?: boolean }) {
     return (
-        <label
+        <span
             className="mb-2 block font-medium text-sm"
             style={{ color: "var(--color-text-muted)" }}
         >
@@ -121,7 +121,7 @@ function Label({ children, required }: { children: ReactNode; required?: boolean
                     *
                 </span>
             )}
-        </label>
+        </span>
     );
 }
 
@@ -608,7 +608,7 @@ export function VaultEntryForm({
             )}
 
             {kind.forms.length > 1 && (
-                <div aria-label="Which form" className="vault-seg" role="group">
+                <fieldset aria-label="Which form" className="vault-seg">
                     {kind.forms.map((f) => {
                         const on = f.id === form.id;
                         // Switching the form keeps the name and the billing, and starts the boxes over.
@@ -640,7 +640,7 @@ export function VaultEntryForm({
                             </button>
                         );
                     })}
-                </div>
+                </fieldset>
             )}
             {form.intro && (
                 <p className="text-sm" style={{ color: "var(--color-text-muted)" }}>
@@ -748,7 +748,7 @@ export function VaultEntryForm({
                 >
                     <div>
                         <Label>How do you pay for it?</Label>
-                        <div aria-label="How do you pay for it?" className="vault-seg" role="group">
+                        <fieldset aria-label="How do you pay for it?" className="vault-seg">
                             {BILLING.map((b) => (
                                 <button
                                     aria-pressed={v.billing === b.id}
@@ -760,7 +760,7 @@ export function VaultEntryForm({
                                     {b.label}
                                 </button>
                             ))}
-                        </div>
+                        </fieldset>
                     </div>
                     {tracked && (
                         <>

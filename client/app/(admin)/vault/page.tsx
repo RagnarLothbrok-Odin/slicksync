@@ -392,6 +392,7 @@ function SortableEntryCard({
                             close();
                             onTest(entry);
                         }}
+                        type="button"
                     >
                         <ArrowPathIcon className="h-4 w-4" />
                         Run Check Now
@@ -459,6 +460,7 @@ function SortableEntryCard({
                                 close();
                                 onMoveToAddons(entry);
                             }}
+                            type="button"
                         >
                             <PuzzlePieceIcon className="h-4 w-4" />
                             Move to Addons
@@ -1299,6 +1301,7 @@ function VaultPageContent() {
                             onClick={() => openEditModal(entry)}
                             style={{ background: "var(--color-surface-hover)" }}
                             title="Edit"
+                            type="button"
                         >
                             <PencilIcon
                                 className="h-4 w-4"
@@ -1333,6 +1336,7 @@ function VaultPageContent() {
                                     className="ml-auto rounded-lg p-2 transition-colors"
                                     style={{ background: "var(--color-surface-hover)" }}
                                     title="Delete"
+                                    type="button"
                                 >
                                     <TrashIcon
                                         className="h-4 w-4"
@@ -1423,6 +1427,7 @@ function VaultPageContent() {
                                 onClick={() => handleSnooze(entry)}
                                 style={{ color: "var(--color-text-muted)" }}
                                 title="Snooze this expiry alert for 7 days"
+                                type="button"
                             >
                                 <BellSlashIcon className="h-3.5 w-3.5" />
                             </button>
@@ -1462,6 +1467,7 @@ function VaultPageContent() {
                                 onClick={() => handleCopy(entry)}
                                 style={{ color: "var(--color-text-muted)" }}
                                 title="Copy to clipboard"
+                                type="button"
                             >
                                 <DocumentDuplicateIcon className="h-4 w-4" />
                             </button>
@@ -1479,6 +1485,7 @@ function VaultPageContent() {
                                 onClick={() => handleReveal(entry)}
                                 style={{ color: "var(--color-text-muted)" }}
                                 title={revealed[entry.id] ? "Hide value" : "Reveal value"}
+                                type="button"
                             >
                                 {revealed[entry.id] ? (
                                     <EyeSlashIcon className="h-4 w-4" />
@@ -1690,6 +1697,7 @@ function VaultPageContent() {
                                     className="ml-auto rounded-lg p-2 transition-colors"
                                     style={{ background: "var(--color-surface-hover)" }}
                                     title="Delete"
+                                    type="button"
                                 >
                                     <TrashIcon
                                         className="h-4 w-4"
@@ -1760,12 +1768,15 @@ function VaultPageContent() {
         trackedCount > 0 || lifetimeCount > 0 ? (
             <>
                 <div className="mb-2 flex items-center justify-end">
-                    <label className="mr-2 text-muted text-xs">Currency</label>
+                    <label className="mr-2 text-muted text-xs" htmlFor="vault-cost-currency">
+                        Currency
+                    </label>
                     {/* Explicit narrow width - the shared input-base class forces
             width:100%, which stretched this three-letter selector across
             the whole page. */}
                     <select
                         className="input-base rounded-lg px-2 py-1 text-xs"
+                        id="vault-cost-currency"
                         onChange={(e) => handleCurrencyChange(e.target.value)}
                         style={{ width: "6rem" }}
                         title="Currency for all cost figures"

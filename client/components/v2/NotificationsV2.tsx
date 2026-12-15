@@ -187,12 +187,14 @@ export function NotificationsPanelV2({
                                 <img
                                     alt=""
                                     className="h-full w-full object-cover"
-                                    onError={(e) => {
+                                    height={300}
+                                    onErrorCapture={(e) => {
                                         (
                                             e.currentTarget.parentElement as HTMLElement | null
                                         )?.remove();
                                     }}
                                     src={n.poster}
+                                    width={200}
                                 />
                             </div>
                         ) : (
@@ -218,6 +220,7 @@ export function NotificationsPanelV2({
                                     <span
                                         aria-label="Unread"
                                         className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                                        role="img"
                                         style={{ background: "var(--color-primary)" }}
                                     />
                                 )}
@@ -313,12 +316,14 @@ export function NotificationsPanelV2({
                                 <img
                                     alt=""
                                     className="h-full w-full object-cover"
-                                    onError={(e) => {
+                                    height={300}
+                                    onErrorCapture={(e) => {
                                         (
                                             e.currentTarget.parentElement as HTMLElement | null
                                         )?.remove();
                                     }}
                                     src={f.poster}
+                                    width={200}
                                 />
                             </div>
                         ) : (
@@ -344,6 +349,7 @@ export function NotificationsPanelV2({
                                     <span
                                         aria-label="Unread"
                                         className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                                        role="img"
                                         style={{ background: "var(--color-primary)" }}
                                     />
                                 )}
@@ -353,6 +359,7 @@ export function NotificationsPanelV2({
                                 <span
                                     aria-label={`${f.items.length} notifications`}
                                     className="bell-count"
+                                    role="img"
                                 >
                                     {f.items.length}
                                 </span>

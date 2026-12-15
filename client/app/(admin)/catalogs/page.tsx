@@ -168,10 +168,9 @@ function PillRow({
                 </div>
             )}
             {onStack && !dragging && (
-                <div
+                <fieldset
                     aria-label="How the pills sit"
                     className={`flex ${align === "center" ? "justify-center" : align === "right" ? "justify-end" : "justify-start"}`}
-                    role="group"
                 >
                     <div
                         className="inline-flex rounded-full border p-[3px]"
@@ -197,7 +196,7 @@ function PillRow({
                             </button>
                         ))}
                     </div>
-                </div>
+                </fieldset>
             )}
             {dragging && (
                 <div className="grid w-full grid-cols-3 gap-2">
@@ -1142,13 +1141,17 @@ export default function ListsPage() {
                                                                         alt=""
                                                                         aria-hidden
                                                                         className="absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-xl"
+                                                                        height={360}
                                                                         src={hero.coverImageUrl}
+                                                                        width={640}
                                                                     />
                                                                     {/* eslint-disable-next-line @next/next/no-img-element */}
                                                                     <img
                                                                         alt=""
                                                                         className="relative h-full w-full object-contain"
+                                                                        height={360}
                                                                         src={hero.coverImageUrl}
+                                                                        width={640}
                                                                     />
                                                                 </>
                                                             ) : hero.coverColorIndex !== null &&
@@ -1277,13 +1280,17 @@ export default function ListsPage() {
                                                                             alt=""
                                                                             aria-hidden
                                                                             className="absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-xl"
+                                                                            height={360}
                                                                             src={list.coverImageUrl}
+                                                                            width={640}
                                                                         />
                                                                         {/* eslint-disable-next-line @next/next/no-img-element */}
                                                                         <img
                                                                             alt=""
                                                                             className="relative h-full w-full object-contain"
+                                                                            height={360}
                                                                             src={list.coverImageUrl}
+                                                                            width={640}
                                                                         />
                                                                     </div>
                                                                 ) : list.coverColorIndex !== null &&

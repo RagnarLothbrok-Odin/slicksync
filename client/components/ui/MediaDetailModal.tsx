@@ -1617,8 +1617,10 @@ export function MediaDetailModal({
                                         alt=""
                                         className="h-full w-full object-cover"
                                         decoding="async"
+                                        height={300}
                                         src={heroImage}
                                         style={{ objectPosition: "center 15%" }}
+                                        width={200}
                                     />
                                     <div
                                         className="absolute inset-0"

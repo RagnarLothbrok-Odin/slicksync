@@ -369,7 +369,13 @@ function FolderTile({
                     <div className="relative aspect-[4/3] bg-surface-hover">
                         {heroPoster ? (
                             // eslint-disable-next-line @next/next/no-img-element
-                            <img alt="" className="h-full w-full object-cover" src={heroPoster} />
+                            <img
+                                alt=""
+                                className="h-full w-full object-cover"
+                                height={300}
+                                src={heroPoster}
+                                width={200}
+                            />
                         ) : sourceCount === 0 || items.length === 0 ? (
                             <div className="flex h-full w-full items-center justify-center">
                                 {previewLoading ? (
@@ -1981,9 +1987,9 @@ export default function NuvioCollectionsPage() {
 
                                         {(profiles.length > 1 || profilesLoading) && (
                                             <div>
-                                                <label className="mb-1.5 block font-medium text-muted text-xs">
+                                                <span className="mb-1.5 block font-medium text-muted text-xs">
                                                     Profile
-                                                </label>
+                                                </span>
                                                 {profilesLoading ? (
                                                     <div className="flex gap-2">
                                                         {Array.from({ length: 3 }).map((_, i) => (
@@ -2054,9 +2060,9 @@ export default function NuvioCollectionsPage() {
                                 </Card>
                             ) : (
                                 <Card className="mb-6" padding="lg">
-                                    <label className="mb-3 block font-medium text-muted text-xs">
+                                    <span className="mb-3 block font-medium text-muted text-xs">
                                         Nuvio account
-                                    </label>
+                                    </span>
                                     {usersLoading ? (
                                         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
                                             {Array.from({ length: 4 }).map((_, i) => (

@@ -126,11 +126,13 @@ function Logo({ a, size }: { a: V2Addon; size: number }) {
                 <img
                     alt=""
                     className="h-full w-full object-contain p-1.5"
+                    height={64}
                     loading="lazy"
-                    onError={(e) => {
+                    onErrorCapture={(e) => {
                         (e.currentTarget as HTMLImageElement).style.display = "none";
                     }}
                     src={a.logo}
+                    width={64}
                 />
             ) : (
                 <PuzzlePieceIcon className="h-1/2 w-1/2" />

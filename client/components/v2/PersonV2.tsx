@@ -124,7 +124,13 @@ export function TitleRows({
                     >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         {r.poster ? (
-                            <img alt="" className="h-full w-full object-cover" src={r.poster} />
+                            <img
+                                alt=""
+                                className="h-full w-full object-cover"
+                                height={300}
+                                src={r.poster}
+                                width={200}
+                            />
                         ) : (
                             <span className="text-subtle text-xs">
                                 {r.type === "movie" ? "Film" : "Show"}

@@ -112,7 +112,13 @@ export function MeActivityV2({
                 >
                     {s.poster ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img alt="" className="h-full w-full object-cover" src={s.poster} />
+                        <img
+                            alt=""
+                            className="h-full w-full object-cover"
+                            height={300}
+                            src={s.poster}
+                            width={200}
+                        />
                     ) : s.itemType === "movie" ? (
                         <FilmIcon className="h-5 w-5 text-subtle" />
                     ) : (

@@ -126,7 +126,8 @@ function AddonTile({ addon, onRemove }: { addon: Addon; onRemove: (id: string) =
                 zIndex: isDragging ? 100 : undefined,
             }}
         >
-            <span
+            <button
+                type="button"
                 {...attributes}
                 {...listeners}
                 aria-label={`Drag ${addon.name || "addon"} to reorder`}
@@ -135,12 +136,18 @@ function AddonTile({ addon, onRemove }: { addon: Addon; onRemove: (id: string) =
                 title="Drag to reorder"
             >
                 <Bars3Icon className="h-4 w-4" />
-            </span>
+            </button>
             <Link className="flex min-w-0 flex-1 items-center gap-3" href={`/addons/${addon.id}`}>
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] bg-[var(--color-surface-elevated)] text-muted">
                     {logo ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img alt="" className="h-7 w-7 object-contain" src={logo} />
+                        <img
+                            alt=""
+                            className="h-7 w-7 object-contain"
+                            height={28}
+                            src={logo}
+                            width={28}
+                        />
                     ) : (
                         <PuzzlePieceIcon className="h-[18px] w-[18px]" />
                     )}

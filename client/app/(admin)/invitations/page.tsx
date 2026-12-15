@@ -1533,6 +1533,7 @@ function InvitationCard({
                                 url: inviteUrl,
                             }).catch(() => toast.error("Couldn’t open the share sheet"));
                         }}
+                        type="button"
                     >
                         <ShareIcon className="h-4 w-4" />
                         Share

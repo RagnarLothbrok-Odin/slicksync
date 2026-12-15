@@ -103,7 +103,9 @@ function CatalogTile({
                         <img
                             alt=""
                             className={`absolute inset-0 h-full w-full object-cover transition-opacity ${c.on ? "" : "opacity-60 group-hover:opacity-90"}`}
+                            height={300}
                             src={src}
+                            width={200}
                         />
                     ) : (
                         <div className="absolute inset-0 flex items-center justify-center">
@@ -165,7 +167,13 @@ function CatalogTileV2({
             <span className="relative flex h-[62px] w-[44px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--color-surface-hover)]">
                 {src ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img alt="" className="absolute inset-0 h-full w-full object-cover" src={src} />
+                    <img
+                        alt=""
+                        className="absolute inset-0 h-full w-full object-cover"
+                        height={300}
+                        src={src}
+                        width={200}
+                    />
                 ) : (
                     <Squares2X2Icon className="h-6 w-6 text-muted" />
                 )}

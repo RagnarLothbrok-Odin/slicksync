@@ -414,7 +414,9 @@ export function JfCollectionTile({
                         alt=""
                         className={`absolute inset-0 h-full w-full object-cover ${c.hidden ? "opacity-40" : ""}`}
                         draggable={false}
+                        height={300}
                         src={coverSrc}
+                        width={200}
                     />
                 ) : (
                     <div className="absolute inset-0 flex items-center justify-center">

@@ -725,7 +725,9 @@ function MatchPicker({
                             <img
                                 alt=""
                                 className="h-[45px] w-[30px] rounded-md object-cover"
+                                height={45}
                                 src={c.poster}
+                                width={30}
                             />
                         ) : (
                             <span className="h-[45px] w-[30px] rounded-md bg-surface" />

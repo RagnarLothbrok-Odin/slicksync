@@ -346,15 +346,23 @@ function FolderCard({
                     <span className="flex h-[46px] w-[62px] shrink-0 items-center justify-center gap-[3px] overflow-hidden rounded-md bg-[var(--color-surface-hover)]">
                         {cover ? (
                             // eslint-disable-next-line @next/next/no-img-element
-                            <img alt="" className="h-full w-full object-cover" src={cover} />
+                            <img
+                                alt=""
+                                className="h-full w-full object-cover"
+                                height={300}
+                                src={cover}
+                                width={200}
+                            />
                         ) : posters.length > 0 ? (
                             posters.map((it) => (
                                 // eslint-disable-next-line @next/next/no-img-element
                                 <img
                                     alt=""
                                     className="h-full min-w-0 flex-1 object-cover"
+                                    height={300}
                                     key={it.id}
                                     src={it.poster as string}
+                                    width={200}
                                 />
                             ))
                         ) : loading ? (

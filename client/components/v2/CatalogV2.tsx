@@ -45,7 +45,13 @@ function Cover({
         return (
             <div className={`${box} relative overflow-hidden bg-black`}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img alt="" className="h-full w-full object-cover" src={list.coverImageUrl} />
+                <img
+                    alt=""
+                    className="h-full w-full object-cover"
+                    height={300}
+                    src={list.coverImageUrl}
+                    width={200}
+                />
             </div>
         );
     }

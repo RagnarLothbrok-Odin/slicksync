@@ -33,7 +33,13 @@ export function JfCollectionCover({
         return (
             <div className={`${box} bg-[var(--color-surface-hover)]`}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img alt="" className="h-full w-full object-cover" src={cover} />
+                <img
+                    alt=""
+                    className="h-full w-full object-cover"
+                    height={300}
+                    src={cover}
+                    width={200}
+                />
             </div>
         );
     }
@@ -53,8 +59,10 @@ export function JfCollectionCover({
                 <img
                     alt=""
                     className="h-full min-w-0 flex-1 rounded-md object-cover"
+                    height={300}
                     key={`${src}-${i}`}
                     src={src}
+                    width={200}
                 />
             ))}
         </div>

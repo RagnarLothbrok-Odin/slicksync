@@ -131,10 +131,10 @@ export interface IntegrationsProps {
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
     return (
-        <div>
-            <label className="mb-1.5 block font-medium text-default text-sm">{label}</label>
+        <fieldset>
+            <legend className="mb-1.5 block font-medium text-default text-sm">{label}</legend>
             {children}
-        </div>
+        </fieldset>
     );
 }
 

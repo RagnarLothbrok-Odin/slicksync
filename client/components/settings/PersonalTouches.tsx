@@ -90,20 +90,19 @@ export function MotionRow({ v2 = false }: { v2?: boolean }) {
                     <p className="font-medium text-default text-sm">Motion</p>
                     <p className="text-muted text-xs">{MOTION_LINE}</p>
                 </div>
-                <div aria-label="Motion" className="menu-seg" role="radiogroup">
+                <fieldset aria-label="Motion" className="menu-seg">
                     {MOTION_OPTIONS.map((o) => (
                         <button
-                            aria-checked={motion === o.id}
+                            aria-pressed={motion === o.id}
                             className={motion === o.id ? "on" : ""}
                             key={o.id}
                             onClick={() => setMotion(o.id)}
-                            role="radio"
                             type="button"
                         >
                             {o.label}
                         </button>
                     ))}
-                </div>
+                </fieldset>
             </div>
         </div>
     );
@@ -532,20 +531,19 @@ export function PersonalTouches({
                             Compact fits more cards and rows on screen
                         </p>
                     </div>
-                    <div aria-label="Density" className="menu-seg" role="radiogroup">
+                    <fieldset aria-label="Density" className="menu-seg">
                         {(["comfortable", "compact"] as const).map((d) => (
                             <button
-                                aria-checked={density === d}
+                                aria-pressed={density === d}
                                 className={density === d ? "on" : ""}
                                 key={d}
                                 onClick={() => setDensity(d)}
-                                role="radio"
                                 type="button"
                             >
                                 {d === "comfortable" ? "Comfortable" : "Compact"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("np") && (
@@ -556,20 +554,19 @@ export function PersonalTouches({
                             Who’s watching: under the picture, or on it
                         </p>
                     </div>
-                    <div aria-label="Now Playing" className="menu-seg" role="radiogroup">
+                    <fieldset aria-label="Now Playing" className="menu-seg">
                         {(["under", "on"] as const).map((w) => (
                             <button
-                                aria-checked={where === w}
+                                aria-pressed={where === w}
                                 className={where === w ? "on" : ""}
                                 key={w}
                                 onClick={() => setWhere(w)}
-                                role="radio"
                                 type="button"
                             >
                                 {w === "under" ? "Under" : "On the picture"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("cw") && (
@@ -581,20 +578,19 @@ export function PersonalTouches({
                             a plain background that’s easier to read
                         </p>
                     </div>
-                    <div aria-label="Card backgrounds" className="menu-seg" role="radiogroup">
+                    <fieldset aria-label="Card backgrounds" className="menu-seg">
                         {(["picture", "plain"] as const).map((b) => (
                             <button
-                                aria-checked={cardBg === b}
+                                aria-pressed={cardBg === b}
                                 className={cardBg === b ? "on" : ""}
                                 key={b}
                                 onClick={() => setCardBg(b)}
-                                role="radio"
                                 type="button"
                             >
                                 {b === "picture" ? "Picture" : "Plain"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("np") && (
@@ -605,20 +601,19 @@ export function PersonalTouches({
                             How far in and when it ends: on the picture, or under it
                         </p>
                     </div>
-                    <div aria-label="Now Playing progress" className="menu-seg" role="radiogroup">
+                    <fieldset aria-label="Now Playing progress" className="menu-seg">
                         {(["on", "under"] as const).map((w) => (
                             <button
-                                aria-checked={npProgress === w}
+                                aria-pressed={npProgress === w}
                                 className={npProgress === w ? "on" : ""}
                                 key={w}
                                 onClick={() => setNpProgress(w)}
-                                role="radio"
                                 type="button"
                             >
                                 {w === "under" ? "Under" : "On the picture"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("cw") && (
@@ -629,20 +624,19 @@ export function PersonalTouches({
                             Who’s watching: under the card, or on its picture
                         </p>
                     </div>
-                    <div aria-label="Continue Watching" className="menu-seg" role="radiogroup">
+                    <fieldset aria-label="Continue Watching" className="menu-seg">
                         {(["under", "on"] as const).map((w) => (
                             <button
-                                aria-checked={cwWho === w}
+                                aria-pressed={cwWho === w}
                                 className={cwWho === w ? "on" : ""}
                                 key={w}
                                 onClick={() => setCwWho(w)}
-                                role="radio"
                                 type="button"
                             >
                                 {w === "under" ? "Under" : "On the picture"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("cw") && (
@@ -655,24 +649,19 @@ export function PersonalTouches({
                             How far in and where they stopped: on the picture, or under it
                         </p>
                     </div>
-                    <div
-                        aria-label="Continue Watching progress"
-                        className="menu-seg"
-                        role="radiogroup"
-                    >
+                    <fieldset aria-label="Continue Watching progress" className="menu-seg">
                         {(["on", "under"] as const).map((w) => (
                             <button
-                                aria-checked={cwProgress === w}
+                                aria-pressed={cwProgress === w}
                                 className={cwProgress === w ? "on" : ""}
                                 key={w}
                                 onClick={() => setCwProgress(w)}
-                                role="radio"
                                 type="button"
                             >
                                 {w === "on" ? "On the picture" : "Under"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("cw") && (
@@ -685,24 +674,19 @@ export function PersonalTouches({
                             Time left: on the picture, or under it with the episode name
                         </p>
                     </div>
-                    <div
-                        aria-label="Continue Watching time left"
-                        className="menu-seg"
-                        role="radiogroup"
-                    >
+                    <fieldset aria-label="Continue Watching time left" className="menu-seg">
                         {(["on", "under"] as const).map((w) => (
                             <button
-                                aria-checked={cwWhere === w}
+                                aria-pressed={cwWhere === w}
                                 className={cwWhere === w ? "on" : ""}
                                 key={w}
                                 onClick={() => setCwWhere(w)}
-                                role="radio"
                                 type="button"
                             >
                                 {w === "on" ? "On the picture" : "Under"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("cw") && (
@@ -715,24 +699,19 @@ export function PersonalTouches({
                             The latest title: one wide banner, or the same size as the rest
                         </p>
                     </div>
-                    <div
-                        aria-label="Continue Watching first card"
-                        className="menu-seg"
-                        role="radiogroup"
-                    >
+                    <fieldset aria-label="Continue Watching first card" className="menu-seg">
                         {(["wide", "same"] as const).map((w) => (
                             <button
-                                aria-checked={cwFirst === w}
+                                aria-pressed={cwFirst === w}
                                 className={cwFirst === w ? "on" : ""}
                                 key={w}
                                 onClick={() => setCwFirst(w)}
-                                role="radio"
                                 type="button"
                             >
                                 {w === "wide" ? "Wide" : "Same size"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("cw") && (
@@ -744,20 +723,19 @@ export function PersonalTouches({
                             poster
                         </p>
                     </div>
-                    <div aria-label="Out now" className="menu-seg" role="radiogroup">
+                    <fieldset aria-label="Out now" className="menu-seg">
                         {(["corner", "above"] as const).map((w) => (
                             <button
-                                aria-checked={outNow === w}
+                                aria-pressed={outNow === w}
                                 className={outNow === w ? "on" : ""}
                                 key={w}
                                 onClick={() => setOutNow(w)}
-                                role="radio"
                                 type="button"
                             >
                                 {w === "corner" ? "Corner" : "Above the poster"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("pages") && (
@@ -769,20 +747,19 @@ export function PersonalTouches({
                             show while arranging
                         </p>
                     </div>
-                    <div aria-label="Fold arrows" className="menu-seg" role="radiogroup">
+                    <fieldset aria-label="Fold arrows" className="menu-seg">
                         {(["show", "hide"] as const).map((v) => (
                             <button
-                                aria-checked={arrows === v}
+                                aria-pressed={arrows === v}
                                 className={arrows === v ? "on" : ""}
                                 key={v}
                                 onClick={() => setArrows(v)}
-                                role="radio"
                                 type="button"
                             >
                                 {v === "show" ? "Show" : "Hide"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("pages") && (
@@ -793,20 +770,19 @@ export function PersonalTouches({
                             Tapping a section’s name, its count or “folded” folds and unfolds it
                         </p>
                     </div>
-                    <div aria-label="Tap a name to fold" className="menu-seg" role="radiogroup">
+                    <fieldset aria-label="Tap a name to fold" className="menu-seg">
                         {([true, false] as const).map((v) => (
                             <button
-                                aria-checked={nameTap === v}
+                                aria-pressed={nameTap === v}
                                 className={nameTap === v ? "on" : ""}
                                 key={String(v)}
                                 onClick={() => setNameTap(v)}
-                                role="radio"
                                 type="button"
                             >
                                 {v ? "On" : "Off"}
                             </button>
                         ))}
-                    </div>
+                    </fieldset>
                 </div>
             )}
             {show("pages") && (
@@ -927,20 +903,19 @@ export function PersonalTouches({
                             <p className="text-muted text-xs">{h.line}</p>
                         </div>
                         {h.id === "topbar" ? (
-                            <div aria-label={h.title} className="menu-seg" role="radiogroup">
+                            <fieldset aria-label={h.title} className="menu-seg">
                                 {TOPBAR_OPTIONS.map((o) => (
                                     <button
-                                        aria-checked={barWhere === o.id}
+                                        aria-pressed={barWhere === o.id}
                                         className={barWhere === o.id ? "on" : ""}
                                         key={o.id}
                                         onClick={() => setBarWhere(o.id)}
-                                        role="radio"
                                         type="button"
                                     >
                                         {o.label}
                                     </button>
                                 ))}
-                            </div>
+                            </fieldset>
                         ) : (
                             <ToggleSwitch
                                 checked={h.value}

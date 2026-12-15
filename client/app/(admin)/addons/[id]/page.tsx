@@ -1908,8 +1908,10 @@ export default function AddonDetailPage() {
                                 <img
                                     alt={addon.name}
                                     className="h-full w-full object-contain p-1.5"
-                                    onError={() => setLogoError(true)}
+                                    height={64}
+                                    onErrorCapture={() => setLogoError(true)}
                                     src={addon.logo}
+                                    width={64}
                                 />
                             ) : (
                                 <PuzzlePieceIcon className="h-8 w-8 text-muted" />
@@ -2218,10 +2220,12 @@ export default function AddonDetailPage() {
                                                                 <img
                                                                     alt={addon.name}
                                                                     className="h-full w-full object-contain p-2"
-                                                                    onError={() =>
+                                                                    height={64}
+                                                                    onErrorCapture={() =>
                                                                         setLogoError(true)
                                                                     }
                                                                     src={addon.logo}
+                                                                    width={64}
                                                                 />
                                                             ) : (
                                                                 <PuzzlePieceIcon className="h-12 w-12 text-primary" />
@@ -2291,6 +2295,7 @@ export default function AddonDetailPage() {
                                                                     }
                                                                 }}
                                                                 title="Open configure page"
+                                                                type="button"
                                                             >
                                                                 <Cog6ToothIcon className="h-5 w-5 text-muted" />
                                                             </button>
@@ -2789,6 +2794,7 @@ export default function AddonDetailPage() {
                                                             <button
                                                                 className="rounded-lg px-2 py-1 font-medium text-primary text-xs transition-colors hover:bg-primary/10 hover:text-primary-hover"
                                                                 onClick={handleToggleAllRegular}
+                                                                type="button"
                                                             >
                                                                 {allRegularSelected
                                                                     ? "Deselect All"
@@ -2845,6 +2851,7 @@ export default function AddonDetailPage() {
                                                             <button
                                                                 className="rounded-lg px-2 py-1 font-medium text-primary text-xs transition-colors hover:bg-primary/10 hover:text-primary-hover"
                                                                 onClick={handleToggleAllSearch}
+                                                                type="button"
                                                             >
                                                                 {allSearchSelected
                                                                     ? "Deselect All"

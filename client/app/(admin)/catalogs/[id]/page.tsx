@@ -1920,6 +1920,7 @@ export default function ListDetailPage() {
                                     aria-label="Exit selection"
                                     className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-hover"
                                     onClick={exitSelectMode}
+                                    type="button"
                                 >
                                     <XMarkIcon className="h-5 w-5" />
                                 </button>,

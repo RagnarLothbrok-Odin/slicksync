@@ -1788,7 +1788,9 @@ export default function GroupDetailPage() {
                                                                             <img
                                                                                 alt={addon.name}
                                                                                 className="h-8 w-8 object-contain"
+                                                                                height={32}
                                                                                 src={logo}
+                                                                                width={32}
                                                                             />
                                                                         ) : (
                                                                             <PuzzlePieceIcon className="h-6 w-6 text-primary" />

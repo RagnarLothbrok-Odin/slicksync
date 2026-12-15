@@ -353,7 +353,11 @@ export function AllSetMoment() {
         <div className="all-set" onClick={() => setShow(false)} role="status">
             <div className="popup-panel all-set-card">
                 <span className="all-set-badge">
-                    <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+                    <svg
+                        aria-hidden="true"
+                        viewBox="0 0 200 200"
+                        xmlns="http://www.w3.org/2000/svg"
+                    >
                         <g fill="none" stroke="#ffffff" strokeLinecap="round" strokeWidth={18}>
                             <g className="all-set-l1">
                                 <rect

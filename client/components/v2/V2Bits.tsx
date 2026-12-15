@@ -247,8 +247,8 @@ function MenuRow({
         it.icon
     );
     const line = it.divider ? (
-        <div
-            role="separator"
+        <hr
+            className="border-0"
             style={{ background: "var(--color-surface-border)", height: 1, margin: "5px 4px" }}
         />
     ) : null;
@@ -482,8 +482,8 @@ function V2Menu({
                     <ChevronLeftIcon className="h-4 w-4 shrink-0" />
                     <b className="min-w-0 flex-1 truncate">{sub.it.sub.title}</b>
                 </button>
-                <div
-                    role="separator"
+                <hr
+                    className="border-0"
                     style={{
                         background: "var(--color-surface-border)",
                         height: 1,

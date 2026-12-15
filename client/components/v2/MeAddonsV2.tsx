@@ -43,7 +43,13 @@ function Tile({
             <span className="v2-tool-icon">
                 {logo ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img alt="" className="h-6 w-6 object-contain" src={logo} />
+                    <img
+                        alt=""
+                        className="h-6 w-6 object-contain"
+                        height={24}
+                        src={logo}
+                        width={24}
+                    />
                 ) : (
                     <PuzzlePieceIcon className="h-5 w-5" />
                 )}

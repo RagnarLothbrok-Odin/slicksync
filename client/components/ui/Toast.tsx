@@ -339,7 +339,7 @@ function ToastCard({ t }: { t: HotToast }) {
     const kind = kindOf(t);
     const body = resolveValue(t.message, t) as Renderable;
     const lead = e?.poster ? (
-        <img alt="" className="ss-toast-poster" src={e.poster} />
+        <img alt="" className="ss-toast-poster" height={300} src={e.poster} width={200} />
     ) : t.icon ? (
         <span className="ss-toast-icon">{t.icon}</span>
     ) : (

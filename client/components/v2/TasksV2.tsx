@@ -1318,9 +1318,7 @@ export function TasksV2(p: TasksV2Props) {
                 </p>
                 <div className="space-y-3">
                     <div>
-                        <label className="mb-1.5 block font-medium text-muted text-xs">
-                            Export
-                        </label>
+                        <span className="mb-1.5 block font-medium text-muted text-xs">Export</span>
                         <div className="flex flex-wrap items-center gap-2">
                             <PassphraseField
                                 onChange={p.onKitExportPassphrase}
@@ -1348,9 +1346,7 @@ export function TasksV2(p: TasksV2Props) {
                         </p>
                     </div>
                     <div className="border-default border-t pt-3">
-                        <label className="mb-1.5 block font-medium text-muted text-xs">
-                            Restore
-                        </label>
+                        <span className="mb-1.5 block font-medium text-muted text-xs">Restore</span>
                         <div className="flex flex-wrap items-center gap-2">
                             <PassphraseField
                                 onChange={p.onKitImportPassphrase}
@@ -1396,9 +1392,9 @@ export function TasksV2(p: TasksV2Props) {
                 </p>
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
                     <div>
-                        <label className="mb-1.5 block font-medium text-muted text-xs">
+                        <span className="mb-1.5 block font-medium text-muted text-xs">
                             This is the OLD server
-                        </label>
+                        </span>
                         <p className="mb-2 text-subtle text-xs">
                             Generate a code here, paste it on the new instance. Single-use, dies in
                             15 minutes, and the new server fetches directly from this one - both
@@ -1440,9 +1436,9 @@ export function TasksV2(p: TasksV2Props) {
                         )}
                     </div>
                     <div>
-                        <label className="mb-1.5 block font-medium text-muted text-xs">
+                        <span className="mb-1.5 block font-medium text-muted text-xs">
                             This is the NEW server
-                        </label>
+                        </span>
                         <p className="mb-2 text-subtle text-xs">
                             Paste the code from the old instance. This REPLACES everything currently
                             here - meant for a fresh install.

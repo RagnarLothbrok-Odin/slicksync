@@ -203,7 +203,9 @@ export function PersonPeek({
                             <img
                                 alt=""
                                 decoding="async"
+                                height={360}
                                 src={cachedImageUrl(now.art, 342) || now.art}
+                                width={640}
                             />
                             {now.progress != null && <i style={{ width: `${now.progress}%` }} />}
                         </div>

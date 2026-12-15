@@ -61,7 +61,7 @@ export function ArrangeBar({ arrange }: { arrange: PageArrange }) {
         return null;
     }
     return (
-        <div aria-label="Arranging this page" className="arrange-bar" role="region">
+        <section aria-label="Arranging this page" className="arrange-bar">
             <AdjustmentsHorizontalIcon
                 className="h-5 w-5 shrink-0"
                 style={{ color: "var(--color-primary)" }}
@@ -108,7 +108,7 @@ export function ArrangeBar({ arrange }: { arrange: PageArrange }) {
                     Done
                 </button>
             </div>
-        </div>
+        </section>
     );
 }
 
@@ -195,7 +195,7 @@ function Seg<T extends string>({
     className?: string;
 }) {
     return (
-        <span aria-label={label} className={`arrange-seg ${className}`} role="group">
+        <fieldset aria-label={label} className={`arrange-seg ${className}`}>
             {options.map((o) => (
                 <button
                     aria-label={o.aria}
@@ -212,7 +212,7 @@ function Seg<T extends string>({
                     {o.text}
                 </button>
             ))}
-        </span>
+        </fieldset>
     );
 }
 
@@ -615,7 +615,7 @@ export function HiddenTray({
         return null;
     }
     return (
-        <div aria-label="Hidden on this page" className="arrange-tray" role="region">
+        <section aria-label="Hidden on this page" className="arrange-tray">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
                 <EyeSlashIcon className="h-5 w-5 text-muted" />
                 <b className="text-sm">Hidden:</b>
@@ -633,7 +633,7 @@ export function HiddenTray({
                 ))}
                 <span className="text-[13px] text-muted">Tap to bring back</span>
             </div>
-        </div>
+        </section>
     );
 }
 

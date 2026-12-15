@@ -1180,13 +1180,15 @@ export function NotificationsDropdown({
                                     <img
                                         alt={notification.message}
                                         className="h-full w-full object-cover"
-                                        onError={(e) => {
+                                        height={300}
+                                        onErrorCapture={(e) => {
                                             // If image fails, just hide it (we'll fall back to icon)
                                             (
                                                 e.currentTarget.parentElement as HTMLElement | null
                                             )?.remove();
                                         }}
                                         src={notification.poster}
+                                        width={200}
                                     />
                                 </div>
                             ) : notification.type === "request" && notification.data ? (
@@ -1344,12 +1346,14 @@ export function NotificationsDropdown({
                                     <img
                                         alt=""
                                         className="h-full w-full object-cover"
-                                        onError={(e) => {
+                                        height={300}
+                                        onErrorCapture={(e) => {
                                             (
                                                 e.currentTarget.parentElement as HTMLElement | null
                                             )?.remove();
                                         }}
                                         src={fold.poster}
+                                        width={200}
                                     />
                                 </div>
                             ) : (
@@ -1366,6 +1370,7 @@ export function NotificationsDropdown({
                                     <span
                                         aria-label={`${fold.items.length} notifications`}
                                         className="bell-count"
+                                        role="img"
                                     >
                                         {fold.items.length}
                                     </span>

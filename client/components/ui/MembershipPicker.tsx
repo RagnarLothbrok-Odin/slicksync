@@ -57,7 +57,7 @@ export function MembershipPickPopup({
 }) {
     const [days, setDays] = useState(30);
     const isTV = useIsTV();
-    const boxRef = useRef<HTMLDivElement>(null);
+    const boxRef = useRef<HTMLFieldSetElement>(null);
     useTVModal(isTV && inline, boxRef, onClose, true);
 
     // In place: shown whole, and the remote goes back to the button once it closes.
@@ -82,7 +82,7 @@ export function MembershipPickPopup({
 
     const body = (
         <div>
-            <div aria-label="Lengths" className="mt-3 flex flex-wrap gap-1.5" role="group">
+            <fieldset aria-label="Lengths" className="mt-3 flex flex-wrap gap-1.5">
                 {MEMBERSHIP_PICKS.map((p) => {
                     const on = days === p.days;
                     return (
@@ -102,7 +102,7 @@ export function MembershipPickPopup({
                         </button>
                     );
                 })}
-            </div>
+            </fieldset>
             <p className="mt-3 text-muted text-xs">
                 {endsOnLabel(from, days)}
                 {note ? ` ${note}` : ""}
@@ -133,17 +133,16 @@ export function MembershipPickPopup({
 
     if (inline) {
         return (
-            <div
+            <fieldset
                 aria-label={title}
                 className="mt-2 rounded-xl border border-default p-3"
                 data-membership-pick=""
                 ref={boxRef}
-                role="group"
                 style={{ background: "var(--color-surface)" }}
             >
                 <p className="font-semibold text-default text-sm">{title}</p>
                 {body}
-            </div>
+            </fieldset>
         );
     }
     return (

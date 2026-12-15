@@ -317,8 +317,10 @@ export function MetricsUsersV2({
                                                                             alt={t.name}
                                                                             className="h-full w-full object-cover"
                                                                             decoding="async"
+                                                                            height={300}
                                                                             loading="lazy"
                                                                             src={t.poster}
+                                                                            width={200}
                                                                         />
                                                                     )}
                                                                 </div>
@@ -391,8 +393,10 @@ export function MetricsUsersV2({
                                                                     alt={item.name || ""}
                                                                     className="h-full w-full object-cover"
                                                                     decoding="async"
+                                                                    height={300}
                                                                     loading="lazy"
                                                                     src={item.poster}
+                                                                    width={200}
                                                                 />
                                                             )}
                                                         </div>

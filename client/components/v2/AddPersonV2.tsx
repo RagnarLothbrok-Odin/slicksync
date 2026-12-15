@@ -95,18 +95,17 @@ export function AppTiles({
     onPick: (a: AddPersonApp) => void;
 }) {
     return (
-        <div aria-label="Which app do they watch on?" role="radiogroup">
+        <fieldset aria-label="Which app do they watch on?">
             <p className="mb-2 text-[13px] text-muted">Which app do they watch on?</p>
             <div className="grid grid-cols-2 gap-2">
                 {ADD_PERSON_APPS.map((a) => {
                     const on = a.id === value;
                     return (
                         <button
-                            aria-checked={on}
+                            aria-pressed={on}
                             className="v2-tool flex items-center gap-2.5 text-left"
                             key={a.id}
                             onClick={() => onPick(a.id)}
-                            role="radio"
                             style={{
                                 cursor: "pointer",
                                 outline: on ? "2px solid var(--color-primary)" : undefined,
@@ -138,7 +137,7 @@ export function AppTiles({
                     );
                 })}
             </div>
-        </div>
+        </fieldset>
     );
 }
 

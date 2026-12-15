@@ -23,23 +23,22 @@ export function NotificationSound() {
                 <ToggleSwitch checked={sound.on} onChange={() => setSound({ on: !sound.on })} />
             </div>
             <div className={sound.on ? "" : "pointer-events-none opacity-50"}>
-                <div aria-label="Sound" className="mt-3 flex flex-wrap gap-2" role="radiogroup">
+                <fieldset aria-label="Sound" className="mt-3 flex flex-wrap gap-2">
                     {SOUNDS.map((s) => (
                         <button
-                            aria-checked={sound.kind === s.id}
+                            aria-pressed={sound.kind === s.id}
                             className={`v2-btn sound-pick${sound.kind === s.id ? "on" : ""}`}
                             key={s.id}
                             onClick={() => {
                                 setSound({ kind: s.id });
                                 playSound(s.id, sound.volume);
                             }}
-                            role="radio"
                             type="button"
                         >
                             {s.name}
                         </button>
                     ))}
-                </div>
+                </fieldset>
                 <label className="mt-3 flex items-center gap-3 text-default text-sm">
                     <span className="font-medium">Volume</span>
                     <input

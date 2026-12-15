@@ -1782,7 +1782,7 @@ export default function UsersPage() {
                                                                 <thead>
                                                                     <tr className="border-default border-b">
                                                                         <th
-                                                                            aria-hidden="true"
+                                                                            aria-label="Reorder"
                                                                             className="w-8"
                                                                         />
                                                                         <th className="w-12 px-4 py-4 text-left">
@@ -2247,6 +2247,7 @@ export default function UsersPage() {
                                                     }
                                                     icon={
                                                         <svg
+                                                            aria-hidden="true"
                                                             className="h-7 w-7"
                                                             fill="none"
                                                             stroke="currentColor"

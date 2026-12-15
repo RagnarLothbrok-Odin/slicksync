@@ -1176,7 +1176,9 @@ export function SecurityV2({
                     <img
                         alt="2FA QR code"
                         className="h-40 w-40 shrink-0 rounded-lg border border-default bg-white p-2"
+                        height={160}
                         src={twoFa.setup.qrCodeDataUrl}
+                        width={160}
                     />
                     <div className="min-w-0 space-y-2">
                         <p className="text-default text-sm">
@@ -1189,13 +1191,17 @@ export function SecurityV2({
                     </div>
                 </div>
                 <div>
-                    <label className="mb-1.5 block font-medium text-default text-sm">
+                    <label
+                        className="mb-1.5 block font-medium text-default text-sm"
+                        htmlFor="account-verify-code"
+                    >
                         Enter the 6-digit code it shows
                     </label>
                     <div className="flex flex-wrap items-center gap-2">
                         <input
                             autoFocus
                             className="input-base w-32 px-3 py-2 font-mono text-sm tracking-widest"
+                            id="account-verify-code"
                             inputMode="numeric"
                             onChange={digits(twoFa.setSetupCode, 6)}
                             onKeyDown={(e) => {

@@ -45,20 +45,15 @@ export function PageDesignChoice({ v2 = false }: { v2?: boolean } = {}) {
                     How the pages lay out their people, groups and addons, in either layout
                 </p>
             </div>
-            <div
-                aria-label="Page design"
-                className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-                role="radiogroup"
-            >
+            <fieldset aria-label="Page design" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {CHOICES.map((c) => {
                     const on = design === c.id;
                     return (
                         <button
-                            aria-checked={on}
+                            aria-pressed={on}
                             className="rounded-xl p-4 text-left transition-colors"
                             key={c.id}
                             onClick={() => setDesign(c.id)}
-                            role="radio"
                             style={{
                                 background: on
                                     ? "var(--color-primary-muted)"
@@ -80,7 +75,7 @@ export function PageDesignChoice({ v2 = false }: { v2?: boolean } = {}) {
                         </button>
                     );
                 })}
-            </div>
+            </fieldset>
         </>
     );
 }

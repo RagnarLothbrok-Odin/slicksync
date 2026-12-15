@@ -39,7 +39,7 @@ export function TitleWatching({ viewers }: { viewers: TitleViewer[] }) {
         return null;
     }
     return (
-        <div
+        <section
             aria-label="Who here is watching this"
             className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5"
         >
@@ -53,7 +53,7 @@ export function TitleWatching({ viewers }: { viewers: TitleViewer[] }) {
                     {v.name} {v.line}
                 </span>
             ))}
-        </div>
+        </section>
     );
 }
 

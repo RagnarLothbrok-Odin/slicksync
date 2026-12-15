@@ -321,7 +321,7 @@ export function PeopleNav({
         return `${label}${who ? `: ${who}` : ""} (${key})`;
     };
     return (
-        <div aria-label="Next and previous person" className="people-nav" role="group">
+        <fieldset aria-label="Next and previous person" className="people-nav">
             <button
                 aria-label={
                     near.prev
@@ -353,7 +353,7 @@ export function PeopleNav({
             >
                 <ChevronRightIcon className="h-4 w-4" />
             </button>
-        </div>
+        </fieldset>
     );
 }
 

@@ -193,9 +193,11 @@ const ListRow = memo(function ListRowView({
                         alt=""
                         className="h-full w-full object-cover"
                         decoding="async"
+                        height={300}
                         loading="lazy"
-                        onError={onImageError}
+                        onErrorCapture={onImageError}
                         src={cachedImageUrl(image, 185) || image}
+                        width={200}
                     />
                 )}
                 {card.resume && card.progressPercent != null && (

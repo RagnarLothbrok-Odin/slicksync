@@ -133,18 +133,22 @@ export function OpenWithPicker({
                     Any app (through a Shortcut)
                 </div>
                 <div className="mb-2 text-[13px] text-muted">Remembered on this device only</div>
-                <label className="mb-1 block text-[13px] text-muted">
+                <label className="mb-1 block text-[13px] text-muted" htmlFor="shortcut-app-name">
                     App name, for the button
                 </label>
                 <input
                     className="input-base mb-2.5 w-full px-3 py-2 text-[15px]"
+                    id="shortcut-app-name"
                     onChange={(e) => setScDraft((d) => ({ ...d, app: e.target.value }))}
                     placeholder="Odin"
                     value={scDraft.app}
                 />
-                <label className="mb-1 block text-[13px] text-muted">Shortcut name</label>
+                <label className="mb-1 block text-[13px] text-muted" htmlFor="shortcut-name">
+                    Shortcut name
+                </label>
                 <input
                     className="input-base w-full px-3 py-2 text-[15px]"
+                    id="shortcut-name"
                     onChange={(e) => setScDraft((d) => ({ ...d, shortcut: e.target.value }))}
                     placeholder={scDraft.app ? `Open ${scDraft.app}` : "Open Odin"}
                     value={scDraft.shortcut}

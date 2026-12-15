@@ -1833,10 +1833,9 @@ export default function DiscoverPage() {
                             </label>
                         )}
                         {bellHere && isPhone && <TopbarActions className="shrink-0" />}
-                        <div
+                        <fieldset
                             aria-label="Kind"
                             className="flex w-full rounded-xl p-1 sm:w-auto"
-                            role="group"
                             style={{ background: "var(--color-surface-hover)" }}
                         >
                             {KINDS.map((k) => (
@@ -1851,7 +1850,7 @@ export default function DiscoverPage() {
                                     </button>
                                 </Focus>
                             ))}
-                        </div>
+                        </fieldset>
                         {v2 && sortFilters}
                         {!v2 && (
                             <Focus
@@ -1881,10 +1880,9 @@ export default function DiscoverPage() {
                     {/* What you are looking through, and in what order and with what filters. */}
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                         {arranging ? (
-                            <div
+                            <fieldset
                                 aria-label="Arrange the lenses"
                                 className="flex w-full flex-wrap gap-2"
-                                role="group"
                             >
                                 {lenses.map((l) => (
                                     <SortableItem
@@ -1916,7 +1914,7 @@ export default function DiscoverPage() {
                                         )}
                                     </SortableItem>
                                 ))}
-                            </div>
+                            </fieldset>
                         ) : v2 ? (
                             <div className="w-full">
                                 <PageToolbar
@@ -2286,7 +2284,9 @@ export default function DiscoverPage() {
                                                 <img
                                                     alt={person.person.name}
                                                     className="h-[104px] w-[104px] shrink-0 rounded-full object-cover sm:h-[132px] sm:w-[132px]"
+                                                    height={104}
                                                     src={person.person.profile}
+                                                    width={104}
                                                 />
                                             ) : (
                                                 <div
@@ -2496,8 +2496,10 @@ export default function DiscoverPage() {
                                                                         <img
                                                                             alt={r.title}
                                                                             className="h-full w-full object-cover transition-transform group-hover/pr:scale-105"
+                                                                            height={300}
                                                                             loading="lazy"
                                                                             src={r.poster}
+                                                                            width={200}
                                                                         />
                                                                     ) : (
                                                                         <div className="flex h-full w-full items-center justify-center p-2 text-center text-muted text-xs">
@@ -2509,6 +2511,7 @@ export default function DiscoverPage() {
                                                                             <span
                                                                                 aria-label="Watched"
                                                                                 className="absolute top-2 right-2 flex h-6 w-6 items-center justify-center rounded-full"
+                                                                                role="img"
                                                                                 style={{
                                                                                     background:
                                                                                         "var(--color-success)",
@@ -2698,8 +2701,10 @@ export default function DiscoverPage() {
                                                                           alt={a.name}
                                                                           className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                                                                           decoding="async"
+                                                                          height={300}
                                                                           loading="lazy"
                                                                           src={a.poster}
+                                                                          width={200}
                                                                       />
                                                                   ) : (
                                                                       <div className="flex h-full w-full items-center justify-center text-subtle text-xs">

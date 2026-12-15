@@ -161,11 +161,10 @@ function Pills<T extends string>({
     disabled?: boolean;
 }) {
     return (
-        <div
+        <fieldset
             aria-disabled={disabled || undefined}
             aria-label={label}
             className="inline-flex max-w-full flex-wrap gap-0.5 rounded-full p-[3px]"
-            role="radiogroup"
             style={{
                 background: "var(--color-bg-subtle)",
                 border: `1px solid ${BORDER}`,
@@ -176,12 +175,11 @@ function Pills<T extends string>({
                 const on = id === value;
                 return (
                     <button
-                        aria-checked={on}
+                        aria-pressed={on}
                         className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-[7px] text-[13px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${on ? "font-semibold" : "font-medium"} ${disabled ? "cursor-default" : "cursor-pointer"}`}
                         disabled={disabled}
                         key={id}
                         onClick={() => onChange(id)}
-                        role="radio"
                         style={{
                             background: on ? "var(--color-primary-solid)" : "transparent",
                             color: on ? "var(--color-on-primary-solid, #fff)" : MUTED,
@@ -192,7 +190,7 @@ function Pills<T extends string>({
                     </button>
                 );
             })}
-        </div>
+        </fieldset>
     );
 }
 
@@ -228,7 +226,7 @@ function Tile({
     const rest = () => setShows(0);
     return (
         <button
-            aria-checked={on}
+            aria-pressed={on}
             className="relative flex cursor-pointer flex-col gap-2.5 rounded-[14px] p-3 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             onBlur={rest}
             onClick={(e) => {
@@ -253,7 +251,6 @@ function Tile({
                     rest();
                 }
             }}
-            role="radio"
             style={{
                 background: on ? "var(--color-primary-muted)" : "var(--color-bg-subtle)",
                 border: on ? "2px solid var(--color-primary)" : `1px solid ${BORDER}`,
@@ -375,11 +372,10 @@ function Swatch({
 }) {
     return (
         <button
-            aria-checked={on}
             aria-label={name}
+            aria-pressed={on}
             className="flex w-20 cursor-pointer flex-col items-center gap-1.5 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             onClick={onPick}
-            role="radio"
             type="button"
         >
             <span
@@ -455,11 +451,7 @@ export function MenuHighlightSettings() {
             <div>
                 <Label text="Style" />
                 <Group>Fills</Group>
-                <div
-                    aria-label="Fills"
-                    className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4"
-                    role="radiogroup"
-                >
+                <fieldset aria-label="Fills" className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
                     {MH_FILLS.map((id) => (
                         <Tile
                             again={again}
@@ -469,12 +461,11 @@ export function MenuHighlightSettings() {
                             onPick={() => set({ style: id })}
                         />
                     ))}
-                </div>
+                </fieldset>
                 <Group>Edges and lights</Group>
-                <div
+                <fieldset
                     aria-label="Edges and lights"
                     className="grid grid-cols-2 gap-3 md:grid-cols-4"
-                    role="radiogroup"
                 >
                     {MH_EDGES.map((id) => (
                         <Tile
@@ -485,7 +476,7 @@ export function MenuHighlightSettings() {
                             onPick={() => set({ style: id })}
                         />
                     ))}
-                </div>
+                </fieldset>
 
                 {(mh.style === "orbit" || mh.style === "aurora") && (
                     <div
@@ -610,11 +601,7 @@ export function MenuHighlightSettings() {
                     hint={aurora ? "Warm to cool, or one color for the whole comet" : undefined}
                     text="Color"
                 />
-                <div
-                    aria-label="Color"
-                    className="flex flex-wrap gap-x-1.5 gap-y-2.5"
-                    role="radiogroup"
-                >
+                <fieldset aria-label="Color" className="flex flex-wrap gap-x-1.5 gap-y-2.5">
                     {aurora && (
                         <Swatch
                             c={MH_WARM_GRADIENT}
@@ -662,11 +649,10 @@ export function MenuHighlightSettings() {
                         />
                     ) : (
                         <button
-                            aria-checked={false}
                             aria-label="Custom color"
+                            aria-pressed={false}
                             className="flex w-20 cursor-pointer flex-col items-center gap-1.5 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                             onClick={() => picker.current?.click()}
-                            role="radio"
                             type="button"
                         >
                             <span
@@ -698,7 +684,7 @@ export function MenuHighlightSettings() {
                         type="color"
                         value={mh.custom}
                     />
-                </div>
+                </fieldset>
             </div>
 
             <div>

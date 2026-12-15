@@ -29,21 +29,20 @@ function Segment<T extends string | number>({
     return (
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5">
             <span className="w-28 shrink-0 text-default text-sm">{label}</span>
-            <div aria-disabled={disabled} aria-label={label} className="menu-seg" role="radiogroup">
+            <fieldset aria-disabled={disabled} aria-label={label} className="menu-seg">
                 {options.map((o) => (
                     <button
-                        aria-checked={value === o.id}
+                        aria-pressed={value === o.id}
                         className={value === o.id ? "on" : ""}
                         disabled={disabled}
                         key={String(o.id)}
                         onClick={() => onChange(o.id)}
-                        role="radio"
                         type="button"
                     >
                         {o.label}
                     </button>
                 ))}
-            </div>
+            </fieldset>
             {note && <span className="text-muted text-xs">{note}</span>}
         </div>
     );

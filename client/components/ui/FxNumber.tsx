@@ -116,7 +116,7 @@ export function FxNumber({
 
     if (tick && tick.to === text) {
         return (
-            <span aria-label={text} className="fx-num">
+            <span aria-label={text} className="fx-num" role="img">
                 {[...text].map((ch, i) =>
                     tick.from[i] === ch ? (
                         <span aria-hidden="true" key={i}>

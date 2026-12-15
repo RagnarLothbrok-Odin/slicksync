@@ -136,8 +136,10 @@ function LibraryCardItem({
                         <img
                             alt={item.name}
                             className="h-full w-full object-cover transition-all duration-700 group-hover:scale-110"
-                            onError={onPosterError}
+                            height={300}
+                            onErrorCapture={onPosterError}
                             src={poster}
+                            width={200}
                         />
                         {/* Gradient overlay - subtle */}
                         <div className="absolute inset-0 bg-gradient-to-t from-slate-950/50 to-transparent opacity-40 transition-opacity group-hover:opacity-60" />
@@ -306,8 +308,10 @@ function LibraryListItem({
                     <img
                         alt={item.name}
                         className="h-full w-full object-cover"
-                        onError={onPosterError}
+                        height={300}
+                        onErrorCapture={onPosterError}
                         src={poster}
+                        width={200}
                     />
                 ) : (
                     <div
@@ -391,6 +395,7 @@ function LibraryListItem({
             style={{ background: "var(--color-error-muted)", color: "var(--color-error)" }}
             tabIndex={isTV ? -1 : undefined}
             title="Delete"
+            type="button"
         >
             {isDeleting ? (
                 <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
@@ -819,6 +824,7 @@ export default function UserLibraryPage() {
                                                     color: "var(--color-text-muted)",
                                                 }}
                                                 tabIndex={isTV ? -1 : undefined}
+                                                type="button"
                                             >
                                                 Clear
                                             </button>
@@ -849,6 +855,7 @@ export default function UserLibraryPage() {
                                                         color: "white",
                                                     }}
                                                     tabIndex={isTV ? -1 : undefined}
+                                                    type="button"
                                                 >
                                                     <TrashIcon className="h-4 w-4" />
                                                     Delete
@@ -908,6 +915,7 @@ export default function UserLibraryPage() {
                                             onClick={all ? handleDeselectAll : handleSelectAll}
                                             style={{ color: "var(--color-primary)" }}
                                             tabIndex={isTV ? -1 : undefined}
+                                            type="button"
                                         >
                                             {all ? "Deselect All" : "Select All"}
                                         </button>

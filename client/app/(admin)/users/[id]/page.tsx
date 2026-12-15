@@ -1481,6 +1481,7 @@ export default function UserDetailPage() {
                         <button
                             className="mt-3 mr-2 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary-solid hover:text-white"
                             onClick={refreshSyncPlan}
+                            type="button"
                         >
                             Refresh
                         </button>
@@ -1495,6 +1496,7 @@ export default function UserDetailPage() {
                                 copyToClipboard(text);
                                 toast.success("Copied to clipboard");
                             }}
+                            type="button"
                         >
                             Copy
                         </button>
@@ -1888,13 +1890,17 @@ export default function UserDetailPage() {
                                                 <img
                                                     alt={addon.name}
                                                     className="h-6 w-6 object-contain"
+                                                    height={24}
                                                     src={addon.customLogo}
+                                                    width={24}
                                                 />
                                             ) : addon.logo ? (
                                                 <img
                                                     alt={addon.name}
                                                     className="h-6 w-6 object-contain"
+                                                    height={24}
                                                     src={addon.logo}
+                                                    width={24}
                                                 />
                                             ) : (
                                                 <PuzzlePieceIcon className="h-5 w-5 text-primary" />
@@ -1970,6 +1976,7 @@ export default function UserDetailPage() {
                                                         : "text-muted hover:bg-error-muted hover:text-error"
                                                 }`}
                                                 onClick={() => handleToggleExclude(addon.id)}
+                                                type="button"
                                             >
                                                 {isExcluded ? (
                                                     <ArrowPathIcon className="h-4 w-4" />
@@ -2094,7 +2101,9 @@ export default function UserDetailPage() {
                                             <img
                                                 alt={name}
                                                 className="h-6 w-6 object-contain"
+                                                height={24}
                                                 src={logo}
+                                                width={24}
                                             />
                                         ) : (
                                             <PuzzlePieceIcon className="h-5 w-5 text-primary" />
@@ -2237,6 +2246,7 @@ export default function UserDetailPage() {
                                                             : "text-muted hover:bg-success-muted hover:text-success"
                                                     }`}
                                                     onClick={() => handleToggleProtect(name)}
+                                                    type="button"
                                                 >
                                                     <ShieldCheckIcon className="h-4 w-4" />
                                                 </button>
@@ -2258,6 +2268,7 @@ export default function UserDetailPage() {
                                                     onClick={() =>
                                                         handleRemoveStremioAddon(addon.transportUrl)
                                                     }
+                                                    type="button"
                                                 >
                                                     <XMarkIcon className="h-4 w-4" />
                                                 </button>
@@ -3198,6 +3209,7 @@ export default function UserDetailPage() {
                                                                 <button
                                                                     className="text-muted text-xs underline hover:text-primary"
                                                                     onClick={toggleDebug}
+                                                                    type="button"
                                                                 >
                                                                     {showSyncDebug
                                                                         ? "Hide"
@@ -3225,6 +3237,7 @@ export default function UserDetailPage() {
                                                                             ? "Hide email"
                                                                             : "Show email"
                                                                     }
+                                                                    type="button"
                                                                 >
                                                                     {showEmail ? (
                                                                         <EyeSlashIcon className="h-4 w-4" />
@@ -3244,6 +3257,7 @@ export default function UserDetailPage() {
                                                                 onClick={() =>
                                                                     setIsEditDetailsOpen(true)
                                                                 }
+                                                                type="button"
                                                             >
                                                                 <UsersIcon className="h-4 w-4 text-secondary group-hover:text-primary md:h-5 md:w-5" />
                                                                 <span className="font-medium text-default text-sm md:text-base">
@@ -3264,6 +3278,7 @@ export default function UserDetailPage() {
                                                                 onClick={() =>
                                                                     setIsEditDetailsOpen(true)
                                                                 }
+                                                                type="button"
                                                             >
                                                                 <ClockIcon className="h-4 w-4 text-secondary group-hover:text-primary md:h-5 md:w-5" />
                                                                 <span className="text-muted text-sm md:text-base">
@@ -3639,6 +3654,7 @@ export default function UserDetailPage() {
                                                     : "relative rounded-lg px-4 py-2 font-medium text-muted text-sm transition-colors hover:bg-surface-hover hover:text-default"
                                             }
                                             onClick={() => setActiveTab("overview")}
+                                            type="button"
                                         >
                                             {activeTab === "overview" && (
                                                 <motion.span
@@ -3664,6 +3680,7 @@ export default function UserDetailPage() {
                                                         : "relative rounded-lg px-4 py-2 font-medium text-muted text-sm transition-colors hover:bg-surface-hover hover:text-default"
                                                 }
                                                 onClick={() => setActiveTab("addons")}
+                                                type="button"
                                             >
                                                 {activeTab === "addons" && (
                                                     <motion.span
@@ -3791,7 +3808,9 @@ export default function UserDetailPage() {
                                                                             <img
                                                                                 alt={item.name}
                                                                                 className="h-full w-full object-cover"
+                                                                                height={300}
                                                                                 src={item.poster}
+                                                                                width={200}
                                                                             />
                                                                         ) : (
                                                                             <div
@@ -3915,10 +3934,12 @@ export default function UserDetailPage() {
                                                                                         s.item.name
                                                                                     }
                                                                                     className="h-full w-full object-cover"
+                                                                                    height={300}
                                                                                     src={
                                                                                         s.item
                                                                                             .poster
                                                                                     }
+                                                                                    width={200}
                                                                                 />
                                                                             ) : (
                                                                                 <div
@@ -4258,6 +4279,7 @@ export default function UserDetailPage() {
                                         className="flex w-full items-center gap-3 rounded-xl p-2.5 text-left transition-colors hover:bg-surface-hover"
                                         key={u.id}
                                         onClick={() => handlePickMergeCandidate(u)}
+                                        type="button"
                                     >
                                         <UserAvatar
                                             colorIndex={u.colorIndex ?? undefined}
@@ -4724,10 +4746,8 @@ function EditUserDetailsModal({
             <div className="space-y-6">
                 {/* Group Selector */}
                 <div>
-                    <label className="mb-2 block font-medium text-default text-sm">
-                        Group Assignment
-                    </label>
                     <Select
+                        label="Group Assignment"
                         onChange={setGroupId}
                         options={[
                             { label: "No group", value: "" },
@@ -4742,15 +4762,11 @@ function EditUserDetailsModal({
 
                 {/* ExpiresAt */}
                 <div>
-                    <label className="mb-2 block font-medium text-default text-sm">
+                    <span className="mb-2 block font-medium text-default text-sm">
                         Membership Expiration
-                    </label>
+                    </span>
                     {/* Quick picks, the same lengths as a new invitation's, counted from now. */}
-                    <div
-                        aria-label="Quick picks"
-                        className="mb-2.5 flex flex-wrap gap-2"
-                        role="group"
-                    >
+                    <fieldset aria-label="Quick picks" className="mb-2.5 flex flex-wrap gap-2">
                         {MEMBERSHIP_PICKS.map((p) => {
                             const on =
                                 p.days === 0
@@ -4779,7 +4795,7 @@ function EditUserDetailsModal({
                                 </button>
                             );
                         })}
-                    </div>
+                    </fieldset>
                     <DateTimePicker
                         min={new Date()}
                         onChange={setExpiresAt}

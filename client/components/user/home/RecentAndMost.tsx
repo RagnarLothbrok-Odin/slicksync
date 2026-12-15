@@ -15,7 +15,9 @@ function Poster({ src }: { src: string | null | undefined }) {
         <img
             alt=""
             className="h-[52px] w-9 shrink-0 rounded-md object-cover"
+            height={52}
             src={cachedImageUrl(src, 64) || src}
+            width={36}
         />
     ) : (
         <span

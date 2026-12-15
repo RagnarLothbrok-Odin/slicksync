@@ -251,8 +251,8 @@ export const PosterCard = memo(function PosterCardLocal({
                             fetchPriority={priority ? "high" : undefined}
                             height={450}
                             loading={priority ? "eager" : "lazy"}
-                            onError={() => setImageError(true)}
-                            onLoad={() => setArtIn(true)}
+                            onErrorCapture={() => setImageError(true)}
+                            onLoadCapture={() => setArtIn(true)}
                             ref={artRef}
                             sizes="(max-width: 640px) 33vw, (max-width: 1024px) 22vw, 170px"
                             src={

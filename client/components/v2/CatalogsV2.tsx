@@ -43,8 +43,10 @@ function Cover({
                 <img
                     alt=""
                     className="h-full w-full object-cover"
+                    height={300}
                     loading="lazy"
                     src={list.coverImageUrl}
+                    width={200}
                 />
             </div>
         );

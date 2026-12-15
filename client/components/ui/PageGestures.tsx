@@ -210,7 +210,7 @@ export function PullRefresh() {
     return (
         <div aria-hidden="true" className="pull-mark" ref={mark}>
             <span className="pull-badge">
-                <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+                <svg aria-hidden="true" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
                     <g fill="none" stroke="#ffffff" strokeLinecap="round" strokeWidth={18}>
                         <rect
                             height="50"

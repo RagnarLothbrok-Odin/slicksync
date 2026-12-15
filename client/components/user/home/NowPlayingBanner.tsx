@@ -238,9 +238,11 @@ export function NowPlayingBanner({
                 <img
                     alt=""
                     className="art-fill absolute inset-0 h-full w-full object-cover"
-                    onError={onError}
+                    height={360}
+                    onErrorCapture={onError}
                     src={cachedImageUrl(art, 780) || art}
                     style={{ objectPosition: "right center", ["--art-r" as string]: "20px" }}
+                    width={640}
                 />
             )}
             {/* Dark on the side the words sit on, so they read on every theme. */}

@@ -656,20 +656,19 @@ function PageHeaderRow({ v2 }: { v2: boolean }) {
                     <p className="font-medium text-default text-sm">Page header</p>
                     <p className="text-muted text-xs">{PAGE_HEADER_LINE}</p>
                 </div>
-                <div aria-label="Page header" className="menu-seg" role="radiogroup">
+                <fieldset aria-label="Page header" className="menu-seg">
                     {PAGE_HEADER_MODES.map((o) => (
                         <button
-                            aria-checked={mode === o.id}
+                            aria-pressed={mode === o.id}
                             className={mode === o.id ? "on" : ""}
                             key={o.id}
                             onClick={() => setMode(o.id)}
-                            role="radio"
                             type="button"
                         >
                             {o.label}
                         </button>
                     ))}
-                </div>
+                </fieldset>
             </div>
         </div>
     );
@@ -1235,9 +1234,9 @@ export function ThemesPanel({
                   document.documentElement so it's accurate even mid-drag on a
                   color input. */}
                                 <div>
-                                    <label className="mb-2 block font-medium text-muted text-xs">
+                                    <span className="mb-2 block font-medium text-muted text-xs">
                                         Preview
-                                    </label>
+                                    </span>
                                     {(() => {
                                         const p = resolvePreviewPalette(builderBase, {
                                             background: builderBackground,
@@ -1545,11 +1544,15 @@ export function ThemesPanel({
                                 </div>
 
                                 <div>
-                                    <label className="mb-2 block font-medium text-muted text-xs">
+                                    <label
+                                        className="mb-2 block font-medium text-muted text-xs"
+                                        htmlFor="theme-builder-name"
+                                    >
                                         Theme name
                                     </label>
                                     <input
                                         className="input-base w-full max-w-xs px-3 py-2 text-sm"
+                                        id="theme-builder-name"
                                         onChange={(e) => setBuilderName(e.target.value)}
                                         placeholder={`Custom theme ${savedCustomThemes.length + 1}`}
                                         type="text"
@@ -1561,11 +1564,15 @@ export function ThemesPanel({
                                 </div>
 
                                 <div>
-                                    <label className="mb-2 block font-medium text-muted text-xs">
+                                    <label
+                                        className="mb-2 block font-medium text-muted text-xs"
+                                        htmlFor="theme-builder-base"
+                                    >
                                         Base (background, surfaces, text)
                                     </label>
                                     <select
                                         className="input-base w-full max-w-xs px-3 py-2 text-sm"
+                                        id="theme-builder-base"
                                         onChange={(e) => {
                                             const v = e.target.value as ThemeId;
                                             const nextPrimary = themeMeta[v].colors.primary;
@@ -1756,12 +1763,16 @@ export function ThemesPanel({
                                     </h4>
                                     <div className="grid max-w-sm grid-cols-2 gap-4">
                                         <div>
-                                            <label className="mb-2 block font-medium text-muted text-xs">
+                                            <label
+                                                className="mb-2 block font-medium text-muted text-xs"
+                                                htmlFor="theme-primary-color"
+                                            >
                                                 Primary
                                             </label>
                                             <div className="flex items-center gap-2">
                                                 <input
                                                     className="h-10 w-12 cursor-pointer rounded-lg border border-default bg-transparent p-0.5"
+                                                    id="theme-primary-color"
                                                     onChange={(e) => {
                                                         setBuilderPrimary(e.target.value);
                                                         previewCustom({
@@ -1778,12 +1789,16 @@ export function ThemesPanel({
                                             </div>
                                         </div>
                                         <div>
-                                            <label className="mb-2 block font-medium text-muted text-xs">
+                                            <label
+                                                className="mb-2 block font-medium text-muted text-xs"
+                                                htmlFor="theme-secondary-color"
+                                            >
                                                 Secondary
                                             </label>
                                             <div className="flex items-center gap-2">
                                                 <input
                                                     className="h-10 w-12 cursor-pointer rounded-lg border border-default bg-transparent p-0.5"
+                                                    id="theme-secondary-color"
                                                     onChange={(e) => {
                                                         setBuilderSecondary(e.target.value);
                                                         previewCustom({
@@ -2018,9 +2033,9 @@ export function ThemesPanel({
                                     </h4>
                                     <div className="space-y-4">
                                         <div>
-                                            <label className="mb-2 block font-medium text-muted text-xs">
+                                            <span className="mb-2 block font-medium text-muted text-xs">
                                                 Font
-                                            </label>
+                                            </span>
                                             <div className="flex flex-wrap gap-2">
                                                 {FONT_OPTIONS.map((f) => (
                                                     <button
@@ -2051,9 +2066,9 @@ export function ThemesPanel({
                                         </div>
 
                                         <div>
-                                            <label className="mb-2 block font-medium text-muted text-xs">
+                                            <span className="mb-2 block font-medium text-muted text-xs">
                                                 Text size
-                                            </label>
+                                            </span>
                                             <div className="flex flex-wrap gap-2">
                                                 {(
                                                     Object.keys(TEXT_SCALE_PRESETS) as TextScaleId[]

@@ -735,9 +735,11 @@ export const ContinueBannerCard = memo(function ContinueBannerCardView({
                             className="art-fill pointer-events-none absolute inset-0 h-full w-full object-cover"
                             decoding="async"
                             draggable={false}
+                            height={360}
                             loading={priority ? "eager" : "lazy"}
-                            onError={onError}
+                            onErrorCapture={onError}
                             src={cachedImageUrl(art, 500) || art}
+                            width={640}
                         />
                     )}
                     {onPicture && (
@@ -767,10 +769,12 @@ export const ContinueBannerCard = memo(function ContinueBannerCardView({
                                     className="pointer-events-none h-[66px] w-11 shrink-0 rounded-lg object-cover"
                                     decoding="async"
                                     draggable={false}
+                                    height={66}
                                     loading={priority ? "eager" : "lazy"}
-                                    onError={onError}
+                                    onErrorCapture={onError}
                                     src={cachedImageUrl(art, 154) || art}
                                     style={{ boxShadow: "0 2px 8px rgba(0,0,0,.35)" }}
+                                    width={44}
                                 />
                             ) : (
                                 <span
@@ -896,13 +900,15 @@ export const ContinueLeadBanner = memo(function ContinueLeadBannerView({
                             className="art-fill pointer-events-none absolute inset-0 h-full w-full object-cover"
                             decoding="async"
                             draggable={false}
+                            height={360}
                             loading="eager"
-                            onError={onError}
+                            onErrorCapture={onError}
                             src={cachedImageUrl(art, 780) || art}
                             style={{
                                 objectPosition: "right center",
                                 ["--art-r" as string]: "20px",
                             }}
+                            width={640}
                         />
                     )}
                     {onPicture && (
@@ -921,9 +927,11 @@ export const ContinueLeadBanner = memo(function ContinueLeadBannerView({
                             className="pointer-events-none absolute top-14 right-3.5 h-[90px] w-[60px] rounded-lg object-cover sm:top-1/2 sm:right-16 sm:h-[195px] sm:w-[130px] sm:-translate-y-1/2"
                             decoding="async"
                             draggable={false}
-                            onError={onError}
+                            height={90}
+                            onErrorCapture={onError}
                             src={cachedImageUrl(art, 342) || art}
                             style={{ boxShadow: "0 2px 8px rgba(0,0,0,.35)" }}
+                            width={60}
                         />
                     )}
                     <MoreButton

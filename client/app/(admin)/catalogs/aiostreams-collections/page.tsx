@@ -150,7 +150,9 @@ function Tile({
                             alt=""
                             className="absolute inset-0 h-full w-full object-cover"
                             draggable={false}
+                            height={300}
                             src={coverSrc}
+                            width={200}
                         />
                     ) : (
                         <div className="absolute inset-0 flex items-center justify-center">
@@ -431,9 +433,9 @@ export default function AiostreamsCollectionsPage() {
 
                                         {selected.profiles.length > 0 && (
                                             <div>
-                                                <label className="mb-1.5 block font-medium text-muted text-xs">
+                                                <span className="mb-1.5 block font-medium text-muted text-xs">
                                                     Profile
-                                                </label>
+                                                </span>
                                                 {/* Same profile pills as Nuvio Collections. A profile still on its
                           account's collections says so; one with its own is marked. */}
                                                 <div className="flex flex-wrap gap-2">
@@ -493,9 +495,9 @@ export default function AiostreamsCollectionsPage() {
                                 </Card>
                             ) : (
                                 <Card className="mb-6" padding="lg">
-                                    <label className="mb-3 block font-medium text-muted text-xs">
+                                    <span className="mb-3 block font-medium text-muted text-xs">
                                         AIOStreams account or Jellyfin server
-                                    </label>
+                                    </span>
                                     {loading || (!(userId || serverKey) && choices === 1) ? (
                                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
                                             {Array.from({ length: 4 }).map((_, i) => (

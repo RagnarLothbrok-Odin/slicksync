@@ -78,6 +78,7 @@ export default function NotFound() {
                         }}
                     >
                         <svg
+                            aria-hidden="true"
                             fill="none"
                             height="30"
                             stroke="#fff"

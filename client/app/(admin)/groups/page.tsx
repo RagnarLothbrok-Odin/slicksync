@@ -886,7 +886,7 @@ export default function GroupsPage() {
                                                             <thead>
                                                                 <tr className="border-default border-b">
                                                                     <th
-                                                                        aria-hidden="true"
+                                                                        aria-label="Reorder"
                                                                         className="w-8"
                                                                     />
                                                                     <th className="w-12 px-4 py-4 text-left">

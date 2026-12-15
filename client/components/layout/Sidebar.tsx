@@ -411,6 +411,7 @@ export function SidebarFrame({
                         aria-label="Close menu"
                         className="rounded-lg p-2 transition-colors hover:bg-surface-hover"
                         onClick={onClose}
+                        type="button"
                     >
                         <XMarkIcon className="h-5 w-5 text-muted" />
                     </button>

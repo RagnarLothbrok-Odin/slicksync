@@ -407,8 +407,10 @@ function NuvioCovers({ onPick }: { onPick: (url: string) => void }) {
                             <img
                                 alt={cover.title || ""}
                                 className="h-full w-full object-cover"
+                                height={300}
                                 loading="lazy"
                                 src={cover.image_url}
+                                width={200}
                             />
                         </button>
                     ))}

@@ -1154,6 +1154,7 @@ export function CreateUserModal({
                                                                         <div className="relative flex items-center gap-4">
                                                                             <div className="ao-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
                                                                                 <svg
+                                                                                    aria-hidden="true"
                                                                                     className="ao-glyph h-5 w-5"
                                                                                     fill="none"
                                                                                     stroke="currentColor"
@@ -1202,6 +1203,7 @@ export function CreateUserModal({
                                                                         <div className="relative flex items-center gap-4">
                                                                             <div className="ao-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
                                                                                 <svg
+                                                                                    aria-hidden="true"
                                                                                     className="ao-glyph h-5 w-5"
                                                                                     fill="none"
                                                                                     stroke="currentColor"
@@ -1259,6 +1261,7 @@ export function CreateUserModal({
                                                                         <div className="relative flex items-center gap-4">
                                                                             <div className="ao-icon-grad flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
                                                                                 <svg
+                                                                                    aria-hidden="true"
                                                                                     className="h-5 w-5 text-white"
                                                                                     fill="none"
                                                                                     stroke="currentColor"

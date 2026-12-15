@@ -227,6 +227,7 @@ export default function UserAddonsPage() {
                         <button
                             className="ml-2 underline hover:no-underline"
                             onClick={() => setError(null)}
+                            type="button"
                         >
                             Dismiss
                         </button>
@@ -270,6 +271,7 @@ export default function UserAddonsPage() {
         <button
             className={`rounded-lg px-6 py-2.5 font-medium text-sm transition-all ${activeTab === "group" ? "seg-on" : "seg-off"}`}
             onClick={() => setActiveTab("group")}
+            type="button"
         >
             Group Addons ({groupAddons.length})
         </button>
@@ -278,12 +280,17 @@ export default function UserAddonsPage() {
         <button
             className={`rounded-lg px-6 py-2.5 font-medium text-sm transition-all ${activeTab === "stremio" ? "seg-on" : "seg-off"}`}
             onClick={() => setActiveTab("stremio")}
+            type="button"
         >
             {providerLabel} Addons ({stremioAddons.length})
         </button>
     );
     const dismissBtn = (
-        <button className="ml-2 underline hover:no-underline" onClick={() => setError(null)}>
+        <button
+            className="ml-2 underline hover:no-underline"
+            onClick={() => setError(null)}
+            type="button"
+        >
             Dismiss
         </button>
     );
@@ -424,7 +431,9 @@ export default function UserAddonsPage() {
                                                 <img
                                                     alt={addon.name}
                                                     className="h-8 w-8 object-contain"
+                                                    height={32}
                                                     src={addon.logo}
+                                                    width={32}
                                                 />
                                             ) : (
                                                 <PuzzlePieceIcon
@@ -554,6 +563,7 @@ export default function UserAddonsPage() {
                                             handleToggleProtect(addon.manifest.name, isProtected)
                                         }
                                         title={isProtected ? "Remove protection" : "Protect addon"}
+                                        type="button"
                                     >
                                         {actionLoading === addon.manifest.name ? (
                                             <div className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
@@ -578,6 +588,7 @@ export default function UserAddonsPage() {
                                         onClick={() => askToRemove(addon.manifest.name)}
                                         style={{ background: "var(--color-error-muted)" }}
                                         title="Remove addon"
+                                        type="button"
                                     >
                                         <TrashIcon
                                             className="h-5 w-5"
@@ -606,7 +617,9 @@ export default function UserAddonsPage() {
                                                 <img
                                                     alt={addon.manifest.name}
                                                     className="h-8 w-8 object-contain"
+                                                    height={32}
                                                     src={addon.manifest.logo}
+                                                    width={32}
                                                 />
                                             ) : (
                                                 <GlobeAltIcon

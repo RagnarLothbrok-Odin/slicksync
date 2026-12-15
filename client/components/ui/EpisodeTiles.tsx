@@ -182,11 +182,13 @@ export function EpisodeTiles({
                                     <img
                                         alt=""
                                         className={`absolute inset-0 h-full w-full object-cover ${soon ? "opacity-40 grayscale-[40%]" : e.watched ? "opacity-[.72]" : ""}`}
+                                        height={360}
                                         loading="lazy"
-                                        onError={() =>
+                                        onErrorCapture={() =>
                                             setNoPicture((m) => ({ ...m, [e.episode]: true }))
                                         }
                                         src={e.thumbnail}
+                                        width={640}
                                     />
                                 )}
                                 <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/60 px-[7px] py-px font-bold text-[11px] text-white">

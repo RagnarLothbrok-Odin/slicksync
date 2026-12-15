@@ -189,20 +189,19 @@ export function V2Seg<T extends string>({
     onChange: (v: T) => void;
 }) {
     return (
-        <div aria-label={label} className="menu-seg" role="radiogroup">
+        <fieldset aria-label={label} className="menu-seg">
             {options.map((o) => (
                 <button
-                    aria-checked={value === o.id}
+                    aria-pressed={value === o.id}
                     className={value === o.id ? "on" : ""}
                     key={o.id}
                     onClick={() => onChange(o.id)}
-                    role="radio"
                     type="button"
                 >
                     {o.label}
                 </button>
             ))}
-        </div>
+        </fieldset>
     );
 }
 

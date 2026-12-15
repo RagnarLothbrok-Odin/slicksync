@@ -122,21 +122,9 @@ function PlaybackCards({ items, now }: NowPlayingSectionProps) {
                 !item.elapsedFrozen && startMs && now
                     ? Math.max(0, Math.floor((now - startMs) / 1000))
                     : item.elapsedSeconds;
-            return formatElapsedView(Math.max(live, 0));
+            return formatElapsed(Math.max(live, 0));
         }
         return null;
-    };
-
-    const formatElapsedView = (seconds: number) => {
-        const minutes = Math.floor(seconds / 60);
-        if (minutes < 1) {
-            return "<1m";
-        }
-        if (minutes < 60) {
-            return `${minutes}m`;
-        }
-        const hours = Math.floor(minutes / 60);
-        return `${hours}h ${minutes % 60}m`;
     };
 
     return (
