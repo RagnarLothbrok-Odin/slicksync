@@ -1458,6 +1458,7 @@ export const userApi = {
     export: userExport,
     library: userLibrary,
     oauth: userOAuth,
+    shares: userShares,
     sync: userSync,
 };
 

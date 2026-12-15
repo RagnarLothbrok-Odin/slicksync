@@ -94,6 +94,7 @@ export function MeLibraryV2({
     onFilter,
     selecting,
     onSelecting,
+    onDetails,
     selected,
     onToggle,
     onSelectAll,
@@ -119,6 +120,7 @@ export function MeLibraryV2({
     filter: LibraryFilter;
     onFilter: (f: LibraryFilter) => void;
     selecting: boolean;
+    onDetails: (item: LibraryItem) => void;
     onSelecting: (on: boolean) => void;
     selected: string[];
     onToggle: (id: string) => void;
@@ -153,7 +155,7 @@ export function MeLibraryV2({
     // One title's ⋯: open it in their app, or take it out of the library.
     const menuFor = (it: LibraryItem): V2MenuItem[] => {
         const link = linkOf(it);
-        const items: V2MenuItem[] = [];
+        const items: V2MenuItem[] = [{ label: "View details", onClick: () => onDetails(it) }];
         if (link && appName) {
             items.push({
                 icon: <ArrowTopRightOnSquareIcon className="h-4 w-4" />,

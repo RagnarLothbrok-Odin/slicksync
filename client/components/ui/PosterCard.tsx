@@ -185,7 +185,8 @@ export const PosterCard = memo(function PosterCardLocal({
 
     const card = (
         <button
-            className="group tap-card relative cursor-pointer"
+            aria-label={`Details for ${item.name}`}
+            className="group tap-card relative w-full cursor-pointer border-0 bg-transparent p-0 text-left"
             data-fx-poster=""
             onClick={() => {
                 // Suppress the click that fires immediately after a long-press

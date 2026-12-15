@@ -16,6 +16,7 @@ import { TVFocusable } from "@/components/tv/TVFocusable";
 import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import { AnchoredConfirm, libraryDeleteLine } from "@/components/ui/AnchoredConfirm";
 import type { PosterCardItem } from "@/components/ui/PosterCard";
+import { PersonalMediaDetailModal } from "@/components/user/PersonalMediaDetailModal";
 import { UserPageHeader } from "@/components/user/UserPageContainer";
 import { LIBRARY_SECTIONS, type LibraryFilter, MeLibraryV2 } from "@/components/v2/MeLibraryV2";
 import { type V2MenuItem, V2MoreMenu } from "@/components/v2/V2Detail";
@@ -72,8 +73,8 @@ interface LibraryCardItemProps {
     isTV: boolean;
     item: LibraryItem;
     onDelete: () => void;
+    onSelect?: () => void;
     onToggle: () => void;
-    selecting?: boolean;
     stremioLink: string | null;
     watchTime: string | null;
 }
@@ -85,7 +86,7 @@ function LibraryCardItem({
     onToggle,
     onDelete,
     canDelete = true,
-    selecting = false,
+    onSelect,
     stremioLink,
     watchTime,
     appName,
@@ -111,7 +112,7 @@ function LibraryCardItem({
         menu.push({
             icon: <CheckIcon className="h-4 w-4" />,
             label: isSelected ? "Deselect" : "Select",
-            onClick: onToggle,
+            onClick: onSelect ?? onToggle,
         });
         menu.push({
             confirm: { line: deleteLine, title: `Delete ${item.name}?` },
@@ -275,7 +276,6 @@ interface LibraryListItemProps {
     item: LibraryItem;
     onDelete: () => void;
     onToggle: () => void;
-    selecting?: boolean;
     stremioLink: string | null;
     watchTime: string | null;
 }
@@ -287,7 +287,6 @@ function LibraryListItem({
     onToggle,
     onDelete,
     canDelete = true,
-    selecting = false,
     stremioLink,
     watchTime,
     deleteLine,
@@ -579,15 +578,30 @@ export default function UserLibraryPage() {
     // Handle item selection
     const handleItemToggle = useCallback(
         (itemId: string) => {
-            if (!(canDeleteLibraryItems && selecting)) {
+            if (!canDeleteLibraryItems) {
                 return;
             }
             setSelectedItems((prev) =>
                 prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
             );
         },
-        [canDeleteLibraryItems, selecting]
+        [canDeleteLibraryItems]
     );
+
+    const openTitle = (item: LibraryItem) =>
+        setDetailItem({
+            id: item._id.split(":")[0],
+            name: item.name,
+            poster: item.poster || null,
+            type: item.type,
+        });
+    const openOrSelect = (item: LibraryItem) => {
+        if (selecting && canDeleteLibraryItems) {
+            handleItemToggle(item._id);
+        } else {
+            openTitle(item);
+        }
+    };
 
     // Select/Deselect all
     const handleSelectAll = useCallback(() => {
@@ -682,6 +696,16 @@ export default function UserLibraryPage() {
 
     return (
         <Wrapper>
+            {detailItem && userId && authKey && (
+                <PersonalMediaDetailModal
+                    authKey={authKey}
+                    item={detailItem}
+                    key={detailItem.id}
+                    onChange={() => undefined}
+                    onClose={() => setDetailItem(null)}
+                    userId={userId}
+                />
+            )}
             <div className="p-4 sm:p-8">
                 {v2 ? (
                     <MeLibraryV2
@@ -695,6 +719,7 @@ export default function UserLibraryPage() {
                         onClear={handleDeselectAll}
                         onDeleteOne={handleDeleteItem}
                         onDeleteSelected={handleDeleteSelected}
+                        onDetails={openTitle}
                         onFilter={setTypeFilter}
                         onSearch={setSearch}
                         onSelectAll={() =>
@@ -760,6 +785,19 @@ export default function UserLibraryPage() {
                                 })()}
                             </div>
 
+                            {canDeleteLibraryItems && filteredLibrary.length > 0 && (
+                                <button
+                                    aria-pressed={selecting}
+                                    className="rounded-xl bg-surface px-4 py-2 text-sm"
+                                    onClick={() => {
+                                        setSelecting(!selecting);
+                                        handleDeselectAll();
+                                    }}
+                                    type="button"
+                                >
+                                    {selecting ? "Done selecting" : "Select to remove"}
+                                </button>
+                            )}
                             {/* Selection actions */}
                             {selectedItems.length > 0 && (
                                 <div className="flex items-center gap-2 max-sm:order-last max-sm:w-full">
@@ -854,7 +892,7 @@ export default function UserLibraryPage() {
 
                         {/* Select all / Deselect all - selection only exists to enable bulk
           delete above, which isn't available for Nuvio users */}
-                        {canDeleteLibraryItems && filteredLibrary.length > 0 && (
+                        {canDeleteLibraryItems && selecting && filteredLibrary.length > 0 && (
                             <motion.div
                                 animate={{ opacity: 1 }}
                                 className="mb-4 flex items-center gap-4"
@@ -957,7 +995,11 @@ export default function UserLibraryPage() {
                                         item={item}
                                         key={item._id}
                                         onDelete={() => handleDeleteItem(item._id)}
-                                        onToggle={() => handleItemToggle(item._id)}
+                                        onSelect={() => {
+                                            setSelecting(true);
+                                            handleItemToggle(item._id);
+                                        }}
+                                        onToggle={() => openOrSelect(item)}
                                         stremioLink={getStremioLink(item)}
                                         watchTime={formatWatchTime(item.state?.overallTimeWatched)}
                                     />
@@ -977,7 +1019,7 @@ export default function UserLibraryPage() {
                                         item={item}
                                         key={item._id}
                                         onDelete={() => handleDeleteItem(item._id)}
-                                        onToggle={() => handleItemToggle(item._id)}
+                                        onToggle={() => openOrSelect(item)}
                                         stremioLink={getStremioLink(item)}
                                         watchTime={formatWatchTime(item.state?.overallTimeWatched)}
                                     />
