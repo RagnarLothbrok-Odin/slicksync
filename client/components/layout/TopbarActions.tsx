@@ -326,9 +326,12 @@ export function TopbarActions({
         <div
             className={`relative flex items-center justify-end ${className || ""}`}
             ref={placeholderRef}
-            // Reserves the vacated space only while pinned, so the heading row
-            // keeps its shape instead of reflowing as you scroll past.
-            style={pinned && size ? { height: size.height, width: size.width } : undefined}
+            // Reserve the resume chip's full width so its portal covers only
+            // the bell and help controls, never the page action beside them.
+            style={{
+                minWidth: showPrompt ? "11rem" : undefined,
+                ...(pinned && size ? { height: size.height, width: size.width } : {}),
+            }}
         >
             {buttons}
 
