@@ -1,5 +1,23 @@
 [
   {
+    "version": "2.2.0",
+    "date": "2026-12-16",
+    "title": "Household controls, sync previews and safer backups",
+    "features": [
+      "Arrange pages and personal Home, or try page design v2 from Themes. The Classic fork design remains the default.",
+      "Add Jellyfin group servers, see Stremio profiles, and use AIOStreams Live TV and supported AIOMetadata device actions.",
+      "Preview Sync All, review per-person sync history and see which add-ons changed after Reload All.",
+      "Set group limits, offer bounded auto-approval invitations, and manage expiring memberships and notification digests.",
+      "Search the Vault, review access history, track renewals and keep encrypted Vault exports."
+    ],
+    "bugFixes": [
+      "Improved playback attribution, resume positions and watch-time accounting.",
+      "Preserved Classic Discover, compact playback cards and personal Library controls, and improved keyboard access.",
+      "Added a watchdog, private SQLite recovery, and a safer PostgreSQL schema upgrade path."
+    ],
+    "htmlUrl": "https://github.com/RagnarLothbrok-Odin/slicksync/releases/tag/v2.2.0"
+  },
+  {
     "version": "2.1.0",
     "date": "2026-10-27",
     "title": "Personal tracking and a refreshed Home",
