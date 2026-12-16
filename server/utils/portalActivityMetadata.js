@@ -1,48 +1,58 @@
-// The personal dashboard must resolve titles independently of whether the
-// library page has warmed its cache. Reads never sync or modify a provider.
+// Titles and posters for a person's own Home (Most Watched, binges, their
+// activity list). These come from the account's library cache, which is only
+// warm once the Library page has been opened since the server started - cold,
+// every title showed as its id ("tt2661044"). Titles missing from the cache
+// are looked up directly, the most-watched first and a bounded number per
+// request. Reads only: nothing is synced or written to any provider.
+
+const MAX_LOOKUPS = 12;
+
+const baseId = (id) => /^tt\d+/.exec(String(id))?.[0] || String(id);
+
 async function portalActivityMetadata(
     library,
     activities,
     fetchMetadata = require("./notify").fetchMetadata
 ) {
-    const baseId = (id) => /^tt\d+/.exec(String(id))?.[0] || id;
     const map = new Map();
-    for (const item of library) {
-        map.set(baseId(item._id || item.id), item);
+    for (const item of library || []) {
+        const id = item?._id || item?.id;
+        if (id) {
+            map.set(baseId(id), item);
+        }
     }
     const ranked = new Map();
-    for (const activity of activities) {
-        const id = baseId(activity.itemId);
-        const entry = ranked.get(id) || { duration: 0, id, type: activity.itemType };
-        entry.duration += activity.watchTimeSeconds || 0;
+    for (const a of activities || []) {
+        const id = baseId(a.itemId);
+        const entry = ranked.get(id) || { duration: 0, id, type: a.itemType };
+        entry.duration += a.watchTimeSeconds || 0;
         ranked.set(id, entry);
     }
-    // Prioritize the Most Watched card and bound cold-cache network work.
     const missing = [...ranked.values()]
+        .filter((r) => {
+            const known = map.get(r.id);
+            return !known?.name || known.name === r.id || !known.poster;
+        })
         .sort((a, b) => b.duration - a.duration)
-        .filter(
-            (item) =>
-                !map.get(item.id)?.name ||
-                map.get(item.id).name === item.id ||
-                !map.get(item.id)?.poster
-        )
-        .slice(0, 12);
+        .slice(0, MAX_LOOKUPS);
     await Promise.all(
-        missing.map(async (item) => {
+        missing.map(async (r) => {
             try {
-                const meta = await fetchMetadata(item.id, item.type, null);
+                const meta = await fetchMetadata(r.id, r.type, null);
                 if (meta?.title) {
-                    map.set(item.id, {
-                        ...map.get(item.id),
+                    const known = map.get(r.id);
+                    map.set(r.id, {
+                        ...known,
                         name: meta.title,
-                        poster: meta.poster || map.get(item.id)?.poster,
+                        poster: known?.poster || meta.poster || null,
                     });
                 }
             } catch {
-                /* An unavailable metadata service must not fail watch history. */
+                /* a metadata service being down must not break their Home */
             }
         })
     );
     return { get: (id) => map.get(baseId(id)), size: map.size };
 }
+
 module.exports = { portalActivityMetadata };

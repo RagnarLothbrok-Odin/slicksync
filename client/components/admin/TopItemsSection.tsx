@@ -2,8 +2,9 @@
 
 import { ClockIcon, FilmIcon, TvIcon, UsersIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { AnimatePresence, motion } from "framer-motion";
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { UserAvatar } from "@/components/ui";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 
 interface TopItem {
     itemId: string;
@@ -36,6 +37,29 @@ export const TopItemsSection = memo(function TopItemsSectionLocal({
     series,
 }: TopItemsSectionProps) {
     const [selectedItem, setSelectedItem] = useState<TopItem | null>(null);
+    // Pages and cards → Back closes the open window.
+    useBackCloses(!!selectedItem, () => setSelectedItem(null));
+    const dialogRef = useRef<HTMLDivElement>(null);
+    const isDialogOpen = selectedItem !== null;
+
+    // Dialog a11y: Escape closes, focus moves in on open and back on close.
+    useEffect(() => {
+        if (!isDialogOpen) {
+            return;
+        }
+        const previouslyFocused = document.activeElement as HTMLElement | null;
+        dialogRef.current?.focus();
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                setSelectedItem(null);
+            }
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => {
+            document.removeEventListener("keydown", onKeyDown);
+            previouslyFocused?.focus?.();
+        };
+    }, [isDialogOpen]);
 
     const formatDuration = (seconds: number) => {
         const hours = Math.floor(seconds / 3600);
@@ -70,7 +94,7 @@ export const TopItemsSection = memo(function TopItemsSectionLocal({
                         )}
                     </div>
                 )}
-                <div className="absolute top-1 left-1 flex h-6 w-6 items-center justify-center rounded-full bg-primary font-bold text-white text-xs">
+                <div className="absolute top-1 left-1 flex h-6 w-6 items-center justify-center rounded-full bg-primary-solid font-bold text-white text-xs">
                     #{rank}
                 </div>
             </div>
@@ -133,15 +157,21 @@ export const TopItemsSection = memo(function TopItemsSectionLocal({
                     >
                         <motion.div
                             animate={{ opacity: 1, scale: 1 }}
-                            className="max-h-[80vh] w-full overflow-y-auto rounded-xl bg-surface p-6"
+                            aria-label={selectedItem.name}
+                            aria-modal="true"
+                            className="max-h-[80vh] w-full overflow-y-auto rounded-xl bg-surface p-6 outline-none"
                             exit={{ opacity: 0, scale: 0.9 }}
                             initial={{ opacity: 0, scale: 0.9 }}
                             onClick={(e) => e.stopPropagation()}
+                            ref={dialogRef}
+                            role="dialog"
                             style={{ maxWidth: "448px" }}
+                            tabIndex={-1}
                         >
                             <div className="mb-4 flex items-center justify-between">
                                 <h3 className="font-semibold text-lg">{selectedItem.name}</h3>
                                 <button
+                                    aria-label="Close"
                                     className="rounded-lg p-1 hover:bg-surface-hover"
                                     onClick={() => setSelectedItem(null)}
                                     type="button"

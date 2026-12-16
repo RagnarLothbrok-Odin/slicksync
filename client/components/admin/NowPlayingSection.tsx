@@ -3,51 +3,92 @@
 import { FilmIcon, PlayIcon, TvIcon } from "@heroicons/react/24/outline";
 import { motion } from "framer-motion";
 import Link from "next/link";
+import { UnknownDevicePill } from "@/components/dashboard/UnknownDevicePill";
 import { Badge, UserAvatar } from "@/components/ui";
-import { PlaybackFreshness } from "@/components/ui/PlaybackFreshness";
-import { type PlaybackEvidence, playbackPresentation } from "@/lib/playback";
+import { PlaybackFreshness, PlaybackFreshnessLine } from "@/components/ui/PlaybackFreshness";
+import { type NowPlayingRows, NowPlayingV2 } from "@/components/v2/DashboardV2";
+import { usePageDesign } from "@/lib/arrange";
+import { playbackPresentation } from "@/lib/playback";
 
-interface NowPlayingItem {
-    device?: { name: string | null; client: string | null } | null;
-    /** True once the proxy has stopped reconfirming the stream - the figure
-     *  above is then final and must not be counted past. */
-    elapsedFrozen?: boolean;
-    // Proxy-sourced entries only - real elapsed time we can stand behind,
-    // frozen once proxy traffic goes quiet instead of climbing forever off
-    // raw wall-clock (see server/utils/proxyNowPlaying.js). Prefer this over
-    // watchedAtTimestamp whenever present.
-    elapsedSeconds?: number;
-    item: {
-        id: string;
-        name: string;
-        type: string;
-        year?: number;
-        poster?: string;
-        season?: number;
-        episode?: number;
-    };
-    // Where playback stood at the provider's last checkpoint, and the links
-    // that open the title in each app - the same fields the Activity page's
-    // card shows, so the two read the same.
-    lastPosition?: number | null;
-    nuvioAppUrl?: string | null;
-    playback?: PlaybackEvidence | null;
-    source?: string;
-    stremioAppUrl?: string | null;
-    totalDuration?: number | null;
-    user: {
-        id: string;
-        username: string;
-        email?: string;
-        colorIndex?: number;
-        avatarUrl?: string | null;
-        useGravatar?: boolean;
-    };
-    watchedAt: string;
-    watchedAtTimestamp?: number;
+interface NowPlayingSectionProps {
+    fetchedAt?: number;
+    items: NowPlayingRows;
+    /** Current time - the "watching for" figure is the server's plus the time
+     *  since, so it keeps moving between polls without a fetch. Optional;
+     *  without it the server's figure is shown as-is. */
+    now?: number;
+    /** Which app each person is in, for the banners. */
+    providerByUser?: Map<string, string>;
 }
 
-/** "Living room TV · Infuse" - the device and app a viewing is on, when known. */
+const formatElapsed = (seconds: number) => {
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 1) {
+        return "<1m";
+    }
+    if (minutes < 60) {
+        return `${minutes}m`;
+    }
+    const hours = Math.floor(minutes / 60);
+    return `${hours}h ${minutes % 60}m`;
+};
+
+// The Dashboard's Now Playing: the same banners as a person's Home (see
+// NowPlayingV2), the first one large, then smaller ones, then a pointer at
+// Activity. Under each banner, the line the old cards had: how long they have
+// been watching, and how fresh the report is.
+export function NowPlayingSection({ items, now, providerByUser }: NowPlayingSectionProps) {
+    const { design } = usePageDesign();
+    if (design === "classic") {
+        return <PlaybackCards items={items} now={now} />;
+    }
+    if (items.length === 0) {
+        return (
+            <div className="py-8 text-center text-muted text-sm">No one is currently watching</div>
+        );
+    }
+
+    // How long this has been playing, worked out the way the Activity page
+    // does: a stream the proxy is still confirming counts up from when it
+    // started; once it stops confirming, the server's last figure stands.
+    const watchingFor = (item: NowPlayingRows[number]): string | null => {
+        const startMs =
+            typeof item.watchedAtTimestamp === "number" ? item.watchedAtTimestamp : null;
+        if (item.source === "aiostreams-proxy" && typeof item.elapsedSeconds === "number") {
+            const live =
+                !item.elapsedFrozen && startMs && now
+                    ? Math.max(0, Math.floor((now - startMs) / 1000))
+                    : item.elapsedSeconds;
+            return formatElapsed(Math.max(live, 0));
+        }
+        return null;
+    };
+
+    return (
+        <NowPlayingV2
+            detail={(np) => {
+                const f = watchingFor(np);
+                return (
+                    <>
+                        {np.unknownDevice ? (
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+                                {f && <p className="text-subtle text-xs">Watching for {f}</p>}
+                                <UnknownDevicePill device={np.unknownDevice} />
+                            </div>
+                        ) : (
+                            f && <p className="text-subtle text-xs">Watching for {f}</p>
+                        )}
+                        <PlaybackFreshnessLine row={np} />
+                    </>
+                );
+            }}
+            moreHref="/activity"
+            providerByUser={providerByUser ?? new Map()}
+            rows={items}
+        />
+    );
+}
+
 function deviceLabel(device?: { name: string | null; client: string | null } | null) {
     return device ? [device.name, device.client].filter(Boolean).join(" · ") : "";
 }
@@ -55,17 +96,7 @@ function deviceLabel(device?: { name: string | null; client: string | null } | n
 // How many people's cards the dashboard shows before pointing at Activity.
 const MAX_SHOWN = 8;
 
-interface NowPlayingSectionProps {
-    fetchedAt?: number;
-    items: NowPlayingItem[];
-    /** Current time and when `items` was fetched - the elapsed counter shown
-     *  per row is the server's figure plus the time since, so it keeps moving
-     *  between polls without a fetch. Both optional; without them the
-     *  server's figure is shown as-is. */
-    now?: number;
-}
-
-export function NowPlayingSection({ items, now }: NowPlayingSectionProps) {
+function PlaybackCards({ items, now }: NowPlayingSectionProps) {
     if (items.length === 0) {
         return (
             <div className="py-8 text-center text-muted text-sm">No one is currently watching</div>
@@ -83,7 +114,7 @@ export function NowPlayingSection({ items, now }: NowPlayingSectionProps) {
 
     // Connection age describes the proxy session, not time spent watching.
     // Native checkpoints have no reliable live elapsed time.
-    const watchingFor = (item: NowPlayingItem): string | null => {
+    const watchingFor = (item: NowPlayingRows[number]): string | null => {
         const startMs =
             typeof item.watchedAtTimestamp === "number" ? item.watchedAtTimestamp : null;
         if (item.source === "aiostreams-proxy" && typeof item.elapsedSeconds === "number") {
@@ -94,18 +125,6 @@ export function NowPlayingSection({ items, now }: NowPlayingSectionProps) {
             return formatElapsed(Math.max(live, 0));
         }
         return null;
-    };
-
-    const formatElapsed = (seconds: number) => {
-        const minutes = Math.floor(seconds / 60);
-        if (minutes < 1) {
-            return "<1m";
-        }
-        if (minutes < 60) {
-            return `${minutes}m`;
-        }
-        const hours = Math.floor(minutes / 60);
-        return `${hours}h ${minutes % 60}m`;
     };
 
     return (
@@ -188,7 +207,15 @@ export function NowPlayingSection({ items, now }: NowPlayingSectionProps) {
                         <p className="mt-0.5 text-muted text-xs">
                             {playbackPresentation(item.playback).status}
                         </p>
-                        <PlaybackFreshness playback={item.playback} />
+                        {item.profileLabel && (
+                            <p className="text-muted text-xs">{item.profileLabel}</p>
+                        )}
+                        {item.unknownDevice && <UnknownDevicePill device={item.unknownDevice} />}
+                        {item.playback ? (
+                            <PlaybackFreshness playback={item.playback} />
+                        ) : (
+                            <PlaybackFreshnessLine row={item} />
+                        )}
                         {watchingFor(item) && (
                             <p className="mt-0.5 text-subtle text-xs">
                                 Connection open for {watchingFor(item)}

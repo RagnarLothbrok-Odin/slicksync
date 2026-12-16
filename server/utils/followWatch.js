@@ -195,11 +195,14 @@ function scheduleFollowWatch(prisma, deps) {
         clearInterval(timer);
         timer = null;
     }
-    setTimeout(() => runFollowSweep(prisma, deps).catch(() => undefined), BOOT_DELAY_MS);
-    timer = setInterval(
-        () => runFollowSweep(prisma, deps).catch(() => undefined),
-        SWEEP_INTERVAL_MS
-    );
+    const run = () =>
+        runFollowSweep(prisma, deps)
+            .then(() => require("./jobStatus").noteRun("followWatch", { ok: true }))
+            .catch((e) =>
+                require("./jobStatus").noteRun("followWatch", { message: e?.message, ok: false })
+            );
+    setTimeout(run, BOOT_DELAY_MS);
+    timer = setInterval(run, SWEEP_INTERVAL_MS);
 }
 
 function clearFollowWatch() {

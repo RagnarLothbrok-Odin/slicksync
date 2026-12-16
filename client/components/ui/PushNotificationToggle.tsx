@@ -3,9 +3,17 @@
 import { BellAlertIcon } from "@heroicons/react/24/outline";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui";
+import {
+    PushBlockedLine,
+    PushTestButton,
+    PushTestLines,
+    usePushTest,
+} from "@/components/ui/PushTestLines";
 import { toast } from "@/components/ui/Toast";
 import { api } from "@/lib/api";
 import { readErrorMessage } from "@/lib/errors";
+import { guessDeviceName } from "@/lib/pushDevices";
+import { setPushHint } from "@/lib/pushHint";
 
 // Turns the browser's Push API subscription into a one-button toggle. Enabling
 // registers the service worker, asks for notification permission, subscribes
@@ -36,6 +44,9 @@ export function PushNotificationToggle() {
     const [serverEnabled, setServerEnabled] = useState<boolean | null>(null);
     const [subscribed, setSubscribed] = useState(false);
     const [busy, setBusy] = useState(false);
+    // The browser has notifications blocked for this site: only its own settings can undo that.
+    const [blocked, setBlocked] = useState(false);
+    const test = usePushTest(async () => (await api.sendTestPush()).results);
 
     useEffect(() => {
         const ok =
@@ -46,16 +57,23 @@ export function PushNotificationToggle() {
         if (!ok) {
             return;
         }
+        setBlocked("Notification" in window && Notification.permission === "denied");
 
         // Is push available on the server (VAPID configured), and are we already
         // subscribed on this device?
-        api.getPushVapidKey()
-            .then((r) => setServerEnabled(r.enabled))
-            .catch(() => setServerEnabled(false));
+        const vapid = api.getPushVapidKey();
+        vapid.then((r) => setServerEnabled(r.enabled)).catch(() => setServerEnabled(false));
         navigator.serviceWorker
             .getRegistration()
             .then((reg) => reg?.pushManager.getSubscription())
-            .then((sub) => setSubscribed(!!sub))
+            .then(async (sub) => {
+                setSubscribed(!!sub);
+                // Keep the service worker's note current for devices turned on before it existed.
+                const r = await vapid;
+                if (sub && r?.publicKey) {
+                    setPushHint({ kind: "admin", publicKey: r.publicKey });
+                }
+            })
             .catch(() => undefined);
     }, []);
 
@@ -69,6 +87,7 @@ export function PushNotificationToggle() {
             }
             const permission = await Notification.requestPermission();
             if (permission !== "granted") {
+                setBlocked(permission === "denied");
                 toast.error("Notification permission was denied");
                 return;
             }
@@ -79,6 +98,7 @@ export function PushNotificationToggle() {
                 userVisibleOnly: true,
             });
             await api.savePushSubscription(sub.toJSON(), navigator.userAgent);
+            setPushHint({ kind: "admin", publicKey });
             setSubscribed(true);
             toast.success("Phone notifications enabled on this device");
         } catch (e) {
@@ -97,6 +117,7 @@ export function PushNotificationToggle() {
                 await api.removePushSubscription(sub.endpoint).catch(() => undefined);
                 await sub.unsubscribe().catch(() => undefined);
             }
+            setPushHint(null);
             setSubscribed(false);
             toast.success("Notifications disabled on this device");
         } catch (e) {
@@ -116,24 +137,37 @@ export function PushNotificationToggle() {
     }
 
     return (
-        <div className="flex flex-wrap items-center gap-3">
-            <Button
-                disabled={serverEnabled === false}
-                isLoading={busy}
-                leftIcon={busy ? undefined : <BellAlertIcon className="h-4 w-4" />}
-                onClick={subscribed ? disable : enable}
-                size="sm"
-                variant={subscribed ? "secondary" : "primary"}
-            >
-                {subscribed ? "Disable on this device" : "Enable phone notifications"}
-            </Button>
-            <p className="text-muted text-xs">
-                {serverEnabled === false
-                    ? "Push isn’t available on this server."
-                    : subscribed
-                      ? "New-episode alerts will buzz this device even when SlickSync is closed."
-                      : "Get new-episode alerts as native notifications on this device."}
-            </p>
+        <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+                <Button
+                    disabled={serverEnabled === false}
+                    isLoading={busy}
+                    leftIcon={busy ? undefined : <BellAlertIcon className="h-4 w-4" />}
+                    onClick={subscribed ? disable : enable}
+                    size="sm"
+                    variant={subscribed ? "secondary" : "primary"}
+                >
+                    {subscribed ? "Disable on this device" : "Enable phone notifications"}
+                </Button>
+                <PushTestButton
+                    disabled={serverEnabled === false}
+                    onClick={test.send}
+                    testing={test.testing}
+                />
+                <p className="text-muted text-xs">
+                    {serverEnabled === false
+                        ? "Push isn’t available on this server."
+                        : subscribed
+                          ? "New-episode alerts will buzz this device even when SlickSync is closed."
+                          : "Get new-episode alerts as native notifications on this device."}
+                </p>
+            </div>
+            {blocked && <PushBlockedLine />}
+            <PushTestLines
+                error={test.error}
+                nameOf={(r) => r.label || guessDeviceName(r.userAgent)}
+                results={test.results}
+            />
         </div>
     );
 }

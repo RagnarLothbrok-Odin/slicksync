@@ -192,15 +192,14 @@ async function findProblems(
     }
 
     // A household user with their own history and their own tracker list.
-    const personas = Array.isArray(config?.jellyfin?.personas) ? config.jellyfin.personas : [];
-    const left = personas.filter(
+    const { othersOf, ownerOf } = require("./aioProfiles");
+    const left = othersOf(config).filter(
         (p) =>
-            p &&
             p.history !== "shared" &&
             Array.isArray(p.trackers) &&
             !p.trackers.includes(preset.instanceId)
     );
-    const primary = config?.jellyfin?.primary;
+    const primary = ownerOf(config);
     const primaryLeft =
         Array.isArray(primary?.trackers) && !primary.trackers.includes(preset.instanceId);
     if (left.length || primaryLeft) {
@@ -459,9 +458,8 @@ async function readIssues(prisma, accountId) {
  * new, forget what is fixed. Issues live in sync.aioSlickTraxIssues[personId].
  */
 async function settle(prisma, accountId, person, problems, { alert, now = Date.now() } = {}) {
-    const { cfg, asString } = await readIssues(prisma, accountId);
-    const all = { ...(cfg.aioSlickTraxIssues || {}) };
-    const before = all[person.id] || {};
+    const { cfg } = await readIssues(prisma, accountId);
+    const before = cfg.aioSlickTraxIssues?.[person.id] || {};
     const next = {};
     const sent = [];
     for (const p of problems) {
@@ -478,14 +476,18 @@ async function settle(prisma, accountId, person, problems, { alert, now = Date.n
     }
     const changed = JSON.stringify(before) !== JSON.stringify(next);
     if (changed) {
+        // Read again: the alerts above were awaited, and a setting saved meanwhile
+        // must not be put back by writing the copy read at the top.
+        const fresh = await readIssues(prisma, accountId);
+        const latest = { ...(fresh.cfg.aioSlickTraxIssues || {}) };
         if (Object.keys(next).length) {
-            all[person.id] = next;
+            latest[person.id] = next;
         } else {
-            delete all[person.id];
+            delete latest[person.id];
         }
-        const nextCfg = { ...cfg, aioSlickTraxIssues: all };
+        const nextCfg = { ...fresh.cfg, aioSlickTraxIssues: latest };
         await prisma.appAccount.update({
-            data: { sync: asString ? JSON.stringify(nextCfg) : nextCfg },
+            data: { sync: fresh.asString ? JSON.stringify(nextCfg) : nextCfg },
             where: { id: accountId },
         });
     }
@@ -555,8 +557,10 @@ module.exports = {
     manifestUrlFor,
     moveFirst,
     notePush,
+    patchMap,
     putCollectionsFirst,
     readLibraries,
+    readSync,
     setCollectionsFirst,
     settle,
 };

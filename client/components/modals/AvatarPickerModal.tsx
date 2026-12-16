@@ -325,7 +325,7 @@ export function AvatarPickerModal({
     const filterButtonClass = (active: boolean) =>
         `px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${active ? "" : "hover:bg-surface-hover"}`;
     const filterButtonStyle = (active: boolean) => ({
-        background: active ? "var(--color-primary)" : "var(--color-surface-hover)",
+        background: active ? "var(--color-primary-solid)" : "var(--color-surface-hover)",
         color: active ? "white" : "var(--color-text-muted)",
     });
 
@@ -710,7 +710,7 @@ export function AvatarPickerModal({
                                         length: size === "full" ? 10 : size === "md" ? 4 : 8,
                                     }).map((_, i) => (
                                         <div
-                                            className="aspect-video animate-pulse rounded-lg bg-surface-hover"
+                                            className="skeleton-fill aspect-video rounded-lg"
                                             key={`skeleton-${i}`}
                                         />
                                     ))}

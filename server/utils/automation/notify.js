@@ -15,6 +15,21 @@ async function notifyGeneric(prisma, accountId, title, message) {
         throw new Error("Notification needs an account and a title");
     }
 
+    // Digest mode: it goes into the digest (one bell entry, push and Discord
+    // there) instead of a bell row, push and Discord of its own. The switch
+    // counts as on unless it was turned off.
+    const { queueIfDigest } = require("../notificationDigest");
+    if (
+        await queueIfDigest(prisma, accountId, {
+            category: "automation",
+            onByDefault: true,
+            summary: message ? `${title} — ${message}` : title,
+            switchKey: "notifyOnAutomation",
+        })
+    ) {
+        return;
+    }
+
     const { createNotification } = require("../notificationStore");
     await createNotification(prisma, accountId, {
         body: message || "",

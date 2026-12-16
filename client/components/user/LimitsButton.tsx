@@ -4,12 +4,13 @@
 // cards with a switch each. On a person's page beside Caught up to, on each
 // card on the Users page (just before Synced), and under each Nuvio profile
 // and household user there, where a merged profile has limits of its own
-// (server/utils/screenSubjects.js).
+// (server/utils/screenSubjects.js). With forGroup, on a group's own page and
+// on each group on the Groups list.
 //
-// On the Users page the pill's colour comes from the page's one overview of
-// who has limits (api.getLimitsOverview), so a page of cards asks the server
-// once, not once per card; on a person's page it reads its own. Opening it
-// reads the rest.
+// On the Users and Groups lists the pill's colour comes from the page's one
+// overview of who has limits (api.getLimitsOverview, getGroupLimitsOverview),
+// so a page of cards asks the server once, not once per card; on a person's
+// or group's page it reads its own. Opening it reads the rest.
 
 import { AdjustmentsHorizontalIcon } from "@heroicons/react/24/outline";
 import { useEffect, useRef, useState } from "react";
@@ -17,8 +18,15 @@ import { createPortal } from "react-dom";
 import { ActionPill, type ActionPillTone } from "@/components/user/ActionPill";
 import { AgeLimitCard, ageLimitLabel } from "@/components/user/AgeLimitCard";
 import { ScreenTimePanel } from "@/components/user/ScreenTimePanel";
-import { type PopupPlacement, placePopup, popupStyle, useFitPopup } from "@/lib/anchoredPopup";
+import {
+    type PopupPlacement,
+    placePopup,
+    popupStyle,
+    useFitPopup,
+    useFollowAnchor,
+} from "@/lib/anchoredPopup";
 import { type AgeLimitView, api, type LimitsSummary, type ScreenTimeView } from "@/lib/api";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 
 export function LimitsButton({
     id,
@@ -27,9 +35,12 @@ export function LimitsButton({
     size = "sm",
     onPickGroup,
     onReconnect,
+    forGroup = false,
 }: {
-    /** A person's id, or a merged profile's (its limitId). */
+    /** A person's id, or a merged profile's (its limitId) - or, with forGroup, a group's id. */
     id: string;
+    /** The limits cover everyone in the group (on the group page, before Sync). */
+    forGroup?: boolean;
     name: string;
     /** From the page's overview; left out, the pill reads its own state. */
     summary?: LimitsSummary | null;
@@ -49,16 +60,18 @@ export function LimitsButton({
         if (summary !== undefined) {
             return;
         }
-        api.getScreenTime(id)
+        (forGroup ? api.getGroupScreenTime(id) : api.getScreenTime(id))
             .then(setScreen)
             .catch(() => undefined);
-        api.getAgeLimit(id)
+        (forGroup ? api.getGroupAgeLimit(id) : api.getAgeLimit(id))
             .then(setAge)
             .catch(() => undefined);
-    }, [id, summary === undefined]);
+    }, [id, forGroup, summary === undefined]);
 
     const open = !!anchor;
     const close = () => setAnchor(null);
+    // Pages and cards → Back closes the open window.
+    useBackCloses(open, close);
     const place = () => {
         const r = button.current?.getBoundingClientRect();
         if (!r) {
@@ -76,12 +89,27 @@ export function LimitsButton({
             setAnchor(at);
         }
     };
-    useFitPopup(panel, open, () => {
-        const at = place();
-        if (at) {
-            setAnchor(at);
+    useFitPopup(
+        panel,
+        open,
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
+        },
+        close
+    );
+    useFollowAnchor(
+        open,
+        () => [button.current?.getBoundingClientRect() ?? null],
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
         }
-    });
+    );
 
     useEffect(() => {
         if (!open) {
@@ -98,11 +126,12 @@ export function LimitsButton({
                 setAnchor(at);
             }
         };
-        window.addEventListener("keydown", onKey);
+        // On the way down: the wrapper below stops keys on their way back up.
+        window.addEventListener("keydown", onKey, true);
         window.addEventListener("resize", onMove);
         window.addEventListener("scroll", onMove, true);
         return () => {
-            window.removeEventListener("keydown", onKey);
+            window.removeEventListener("keydown", onKey, true);
             window.removeEventListener("resize", onMove);
             window.removeEventListener("scroll", onMove, true);
         };
@@ -112,7 +141,10 @@ export function LimitsButton({
     const limitMinutes = screen?.limit?.minutes || 0;
     const reached =
         !!limitMinutes && !!screen?.appliesToday && (screen?.todayMinutes ?? 0) >= limitMinutes;
-    const on = screen || age ? !!screen?.limit || age?.current != null : !!summary?.on;
+    const on =
+        screen || age
+            ? !!screen?.limit || !!screen?.fromGroups?.length || age?.current != null
+            : !!summary?.on;
     const tone: ActionPillTone = paused || reached ? "warn" : on ? "on" : "neutral";
     const title = paused
         ? `Paused until ${paused.untilLabel}`
@@ -169,6 +201,7 @@ export function LimitsButton({
                         <div
                             aria-label={`Limits for ${name}`}
                             className="fixed z-[9999] rounded-2xl border border-default p-4 shadow-2xl"
+                            data-mh-root=""
                             ref={panel}
                             role="dialog"
                             style={{ ...popupStyle(anchor), background: "var(--color-surface)" }}
@@ -176,6 +209,7 @@ export function LimitsButton({
                             <ScreenTimePanel
                                 after={
                                     <AgeLimitCard
+                                        forGroup={forGroup}
                                         name={name}
                                         onChange={setAge}
                                         onClose={close}
@@ -183,6 +217,7 @@ export function LimitsButton({
                                     />
                                 }
                                 alsoOn={ageLabel ? `nothing rated above ${ageLabel}` : null}
+                                forGroup={forGroup}
                                 name={name}
                                 onChange={setScreen}
                                 onClose={close}

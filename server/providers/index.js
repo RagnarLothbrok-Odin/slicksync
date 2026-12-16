@@ -112,9 +112,10 @@ function makeCreateProvider({ prisma, encrypt, getAccountId } = {}) {
                     // completely unaffected.
                     resolveServerConfig: prisma
                         ? () => {
+                              // The person's own account's backend, never the caller's.
                               const accountId =
-                                  (typeof getAccountId === "function" ? getAccountId(req) : null) ||
                                   user.accountId ||
+                                  (typeof getAccountId === "function" ? getAccountId(req) : null) ||
                                   "default";
                               return resolveServerConfigForAccount(prisma, accountId);
                           }

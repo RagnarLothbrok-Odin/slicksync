@@ -19,6 +19,33 @@ import {
     ServerStackIcon,
 } from "@heroicons/react/24/outline";
 import { useEffect, useRef, useState } from "react";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { useTVStops } from "@/components/tv/useTVModal";
+import { FieldNeed, useFieldNeed } from "@/components/ui/FieldNeed";
+
+// TV: each field and button is a remote stop - OK on a field opens the TV's
+// keyboard, OK on a button does what a click does. Inside a window (Add
+// User) the window moves between them itself, so they stay plain there.
+function Stop({
+    on,
+    onEnter,
+    className,
+    children,
+}: {
+    on: boolean;
+    onEnter: () => void;
+    className?: string;
+    children: React.ReactNode;
+}) {
+    return on ? (
+        <TVFocusable className={className} onEnterPress={onEnter}>
+            {children}
+        </TVFocusable>
+    ) : (
+        children
+    );
+}
+const focusField = (id: string) => () => document.getElementById(id)?.focus();
 
 export interface JellyfinServerInfo {
     display: string;
@@ -81,6 +108,8 @@ export default function JellyfinSignIn({
     const [server, setServer] = useState<JellyfinServerInfo | null>(null);
     const [checking, setChecking] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // Pages and cards → Go to the field that needs fixing.
+    const need = useFieldNeed<"address" | "user">();
     const [method, setMethod] = useState<"password" | "quick">("password");
     const [loginName, setLoginName] = useState("");
     const [typingName, setTypingName] = useState(false);
@@ -98,6 +127,7 @@ export default function JellyfinSignIn({
         "idle" | "starting" | "waiting" | "approved" | "expired"
     >("idle");
     const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const tv = useTVStops();
 
     useEffect(
         () => () => {
@@ -126,7 +156,10 @@ export default function JellyfinSignIn({
 
     const checkAddress = async (value = address) => {
         if (!value.trim()) {
-            setError("Enter the server address");
+            setError(null);
+            if (!need.point("address", "Enter the server address")) {
+                setError("Enter the server address");
+            }
             return;
         }
         setChecking(true);
@@ -161,7 +194,11 @@ export default function JellyfinSignIn({
             return;
         }
         if (!loginName.trim()) {
-            setError("Pick or type the user to sign in as");
+            setError(null);
+            // A typed name gets the cursor; picking from the list keeps its message where it was.
+            if (!need.point("user", "Pick or type the user to sign in as")) {
+                setError("Pick or type the user to sign in as");
+            }
             return;
         }
         setSubmitting(true);
@@ -303,33 +340,39 @@ export default function JellyfinSignIn({
                                 {server.display}
                             </p>
                         </div>
-                        <button
-                            className="rounded-lg px-2 py-1 font-medium text-xs"
-                            onClick={changeServer}
-                            style={{ color: "var(--color-text-muted)" }}
-                            type="button"
-                        >
-                            Change
-                        </button>
+                        <Stop on={tv} onEnter={changeServer}>
+                            <button
+                                className="rounded-lg px-2 py-1 font-medium text-xs"
+                                onClick={changeServer}
+                                style={{ color: "var(--color-text-muted)" }}
+                                type="button"
+                            >
+                                Change
+                            </button>
+                        </Stop>
                     </div>
 
                     {/* How to sign in */}
                     {server.quickConnect && (
                         <div className="flex gap-2 rounded-lg bg-bg-subtle p-1">
-                            <button
-                                className={`flex-1 rounded-md px-3 py-1.5 font-medium text-xs transition-all ${method === "password" ? "bg-surface text-default shadow-sm" : "text-muted hover:text-default"}`}
-                                onClick={() => pickMethod("password")}
-                                type="button"
-                            >
-                                User and password
-                            </button>
-                            <button
-                                className={`flex-1 rounded-md px-3 py-1.5 font-medium text-xs transition-all ${method === "quick" ? "bg-surface text-default shadow-sm" : "text-muted hover:text-default"}`}
-                                onClick={() => pickMethod("quick")}
-                                type="button"
-                            >
-                                Quick Connect
-                            </button>
+                            <Stop className="flex-1" on={tv} onEnter={() => pickMethod("password")}>
+                                <button
+                                    className={`flex-1 rounded-md px-3 py-1.5 font-medium text-xs transition-all ${method === "password" ? "bg-surface text-default shadow-sm" : "text-muted hover:text-default"}`}
+                                    onClick={() => pickMethod("password")}
+                                    type="button"
+                                >
+                                    User and password
+                                </button>
+                            </Stop>
+                            <Stop className="flex-1" on={tv} onEnter={() => pickMethod("quick")}>
+                                <button
+                                    className={`flex-1 rounded-md px-3 py-1.5 font-medium text-xs transition-all ${method === "quick" ? "bg-surface text-default shadow-sm" : "text-muted hover:text-default"}`}
+                                    onClick={() => pickMethod("quick")}
+                                    type="button"
+                                >
+                                    Quick Connect
+                                </button>
+                            </Stop>
                         </div>
                     )}
 
@@ -349,45 +392,62 @@ export default function JellyfinSignIn({
                                         {server.users.map((u) => {
                                             const selected = loginName === u.name;
                                             return (
-                                                <button
-                                                    className={`flex flex-col items-center gap-1.5 rounded-xl p-2 transition-all ${selected ? "user-tile-on" : "user-tile-off"}`}
+                                                <Stop
                                                     key={u.id}
-                                                    onClick={() => {
+                                                    on={tv}
+                                                    onEnter={() => {
                                                         setLoginName(u.name);
                                                         setError(null);
                                                     }}
-                                                    type="button"
                                                 >
-                                                    <span
-                                                        className="flex h-10 w-10 items-center justify-center rounded-full font-bold text-sm"
-                                                        style={{
-                                                            background: "var(--color-subtle)",
-                                                            color: "var(--color-text)",
+                                                    <button
+                                                        className={`flex flex-col items-center gap-1.5 rounded-xl p-2 transition-all ${selected ? "user-tile-on" : "user-tile-off"}`}
+                                                        onClick={() => {
+                                                            setLoginName(u.name);
+                                                            setError(null);
                                                         }}
+                                                        type="button"
                                                     >
-                                                        {initials(u.name)}
-                                                    </span>
-                                                    <span
-                                                        className="max-w-full truncate font-medium text-xs"
-                                                        style={{ color: "var(--color-text)" }}
-                                                    >
-                                                        {u.name}
-                                                    </span>
-                                                </button>
+                                                        <span
+                                                            className="flex h-10 w-10 items-center justify-center rounded-full font-bold text-sm"
+                                                            style={{
+                                                                background: "var(--color-subtle)",
+                                                                color: "var(--color-text)",
+                                                            }}
+                                                        >
+                                                            {initials(u.name)}
+                                                        </span>
+                                                        <span
+                                                            className="max-w-full truncate font-medium text-xs"
+                                                            style={{ color: "var(--color-text)" }}
+                                                        >
+                                                            {u.name}
+                                                        </span>
+                                                    </button>
+                                                </Stop>
                                             );
                                         })}
                                     </div>
-                                    <button
-                                        className="mt-2 text-xs"
-                                        onClick={() => {
+                                    <Stop
+                                        className="inline-block"
+                                        on={tv}
+                                        onEnter={() => {
                                             setTypingName(true);
                                             setLoginName("");
                                         }}
-                                        style={{ color: "var(--color-text-muted)" }}
-                                        type="button"
                                     >
-                                        Someone not listed? Type their name
-                                    </button>
+                                        <button
+                                            className="mt-2 text-xs"
+                                            onClick={() => {
+                                                setTypingName(true);
+                                                setLoginName("");
+                                            }}
+                                            style={{ color: "var(--color-text-muted)" }}
+                                            type="button"
+                                        >
+                                            Someone not listed? Type their name
+                                        </button>
+                                    </Stop>
                                 </div>
                             ) : (
                                 <div>
@@ -398,20 +458,24 @@ export default function JellyfinSignIn({
                                     >
                                         User name
                                     </label>
-                                    <input
-                                        autoComplete="username"
-                                        className="w-full rounded-xl px-4 py-3 text-sm"
-                                        id="jellyfin-user"
-                                        onChange={(e) => setLoginName(e.target.value)}
-                                        placeholder={
-                                            isAio
-                                                ? "Configuration UUID, or UUID/name"
-                                                : "Their Jellyfin user name"
-                                        }
-                                        style={inputStyle}
-                                        type="text"
-                                        value={loginName}
-                                    />
+                                    <Stop on={tv} onEnter={focusField("jellyfin-user")}>
+                                        <input
+                                            autoComplete="username"
+                                            className="w-full rounded-xl px-4 py-3 text-sm"
+                                            id="jellyfin-user"
+                                            onChange={(e) => setLoginName(e.target.value)}
+                                            placeholder={
+                                                isAio
+                                                    ? "Configuration UUID, or UUID/name"
+                                                    : "Their Jellyfin user name"
+                                            }
+                                            ref={need.bind("user")}
+                                            style={inputStyle}
+                                            type="text"
+                                            value={loginName}
+                                        />
+                                    </Stop>
+                                    <FieldNeed at="user" need={need} />
                                     {isAio && (
                                         <p
                                             className="mt-2 text-xs"
@@ -423,14 +487,20 @@ export default function JellyfinSignIn({
                                         </p>
                                     )}
                                     {server.users.length > 0 && (
-                                        <button
-                                            className="mt-2 text-xs"
-                                            onClick={() => setTypingName(false)}
-                                            style={{ color: "var(--color-text-muted)" }}
-                                            type="button"
+                                        <Stop
+                                            className="inline-block"
+                                            on={tv}
+                                            onEnter={() => setTypingName(false)}
                                         >
-                                            Pick from the list instead
-                                        </button>
+                                            <button
+                                                className="mt-2 text-xs"
+                                                onClick={() => setTypingName(false)}
+                                                style={{ color: "var(--color-text-muted)" }}
+                                                type="button"
+                                            >
+                                                Pick from the list instead
+                                            </button>
+                                        </Stop>
                                     )}
                                 </div>
                             )}
@@ -443,31 +513,43 @@ export default function JellyfinSignIn({
                                 >
                                     Password
                                 </label>
-                                <div className="relative">
-                                    <input
-                                        autoComplete="current-password"
-                                        className="w-full rounded-xl py-3 pr-12 pl-4 text-sm"
-                                        id="jellyfin-password"
-                                        onChange={(e) => setPassword(e.target.value)}
-                                        style={inputStyle}
-                                        type={showPassword ? "text" : "password"}
-                                        value={password}
-                                    />
-                                    <button
-                                        aria-label={
-                                            showPassword ? "Hide password" : "Show password"
-                                        }
-                                        className="absolute top-1/2 right-3 -translate-y-1/2 p-1"
-                                        onClick={() => setShowPassword((v) => !v)}
-                                        style={{ color: "var(--color-text-muted)" }}
-                                        type="button"
+                                <div className={tv ? "flex items-center gap-2" : "relative"}>
+                                    <Stop
+                                        className="flex-1"
+                                        on={tv}
+                                        onEnter={focusField("jellyfin-password")}
                                     >
-                                        {showPassword ? (
-                                            <EyeSlashIcon className="h-5 w-5" />
-                                        ) : (
-                                            <EyeIcon className="h-5 w-5" />
-                                        )}
-                                    </button>
+                                        <input
+                                            autoComplete="current-password"
+                                            className={`w-full pl-4 ${tv ? "pr-4" : "pr-12"} rounded-xl py-3 text-sm`}
+                                            id="jellyfin-password"
+                                            onChange={(e) => setPassword(e.target.value)}
+                                            style={inputStyle}
+                                            type={showPassword ? "text" : "password"}
+                                            value={password}
+                                        />
+                                    </Stop>
+                                    <Stop on={tv} onEnter={() => setShowPassword((v) => !v)}>
+                                        <button
+                                            aria-label={
+                                                showPassword ? "Hide password" : "Show password"
+                                            }
+                                            className={
+                                                tv
+                                                    ? "p-2"
+                                                    : "absolute top-1/2 right-3 -translate-y-1/2 p-1"
+                                            }
+                                            onClick={() => setShowPassword((v) => !v)}
+                                            style={{ color: "var(--color-text-muted)" }}
+                                            type="button"
+                                        >
+                                            {showPassword ? (
+                                                <EyeSlashIcon className="h-5 w-5" />
+                                            ) : (
+                                                <EyeIcon className="h-5 w-5" />
+                                            )}
+                                        </button>
+                                    </Stop>
                                 </div>
                                 {(isAio || pinHint) && (
                                     <p
@@ -488,21 +570,30 @@ export default function JellyfinSignIn({
                                 </p>
                             )}
 
-                            <button
-                                className="flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium"
-                                disabled={submitting}
-                                style={{
-                                    background: "var(--color-primary)",
-                                    color: "white",
-                                    opacity: submitting ? 0.6 : 1,
+                            <Stop
+                                on={tv}
+                                onEnter={() => {
+                                    if (!submitting) {
+                                        submitPassword();
+                                    }
                                 }}
-                                type="submit"
                             >
-                                {submitting ? (
-                                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                                ) : null}
-                                {submitting ? "Signing in…" : submitLabel}
-                            </button>
+                                <button
+                                    className="flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium"
+                                    disabled={submitting}
+                                    style={{
+                                        background: "var(--color-primary-solid)",
+                                        color: "white",
+                                        opacity: submitting ? 0.6 : 1,
+                                    }}
+                                    type="submit"
+                                >
+                                    {submitting ? (
+                                        <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                                    ) : null}
+                                    {submitting ? "Signing in…" : submitLabel}
+                                </button>
+                            </Stop>
                         </form>
                     ) : (
                         <div className="space-y-3 text-center">
@@ -556,14 +647,19 @@ export default function JellyfinSignIn({
                                 </>
                             )}
                             {quickStatus === "expired" && (
-                                <button
-                                    className="flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium"
-                                    onClick={startQuick}
-                                    style={{ background: "var(--color-primary)", color: "white" }}
-                                    type="button"
-                                >
-                                    <ArrowPathIcon className="h-5 w-5" /> Get a new code
-                                </button>
+                                <Stop on={tv} onEnter={startQuick}>
+                                    <button
+                                        className="flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium"
+                                        onClick={startQuick}
+                                        style={{
+                                            background: "var(--color-primary-solid)",
+                                            color: "white",
+                                        }}
+                                        type="button"
+                                    >
+                                        <ArrowPathIcon className="h-5 w-5" /> Get a new code
+                                    </button>
+                                </Stop>
                             )}
                             {error && (
                                 <p
@@ -592,37 +688,50 @@ export default function JellyfinSignIn({
                         >
                             Server address
                         </label>
-                        <input
-                            autoComplete="url"
-                            className="w-full rounded-xl px-4 py-3 text-sm"
-                            id="jellyfin-address"
-                            inputMode="url"
-                            onChange={(e) => setAddress(e.target.value)}
-                            placeholder="jellyfin.example.com"
-                            style={inputStyle}
-                            type="text"
-                            value={address}
-                        />
+                        <Stop on={tv} onEnter={focusField("jellyfin-address")}>
+                            <input
+                                autoComplete="url"
+                                className="w-full rounded-xl px-4 py-3 text-sm"
+                                id="jellyfin-address"
+                                inputMode="url"
+                                onChange={(e) => setAddress(e.target.value)}
+                                placeholder="jellyfin.example.com"
+                                ref={need.bind("address")}
+                                style={inputStyle}
+                                type="text"
+                                value={address}
+                            />
+                        </Stop>
+                        <FieldNeed at="address" need={need} />
                         <p className="mt-2 text-xs" style={{ color: "var(--color-text-muted)" }}>
                             The address you open Jellyfin at. For AIOStreams or AIOMetadata, the
                             address shown under Jellyfin apps on its configure page.
                         </p>
                     </div>
-                    <button
-                        className="flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium"
-                        disabled={checking}
-                        style={{
-                            background: "var(--color-primary)",
-                            color: "white",
-                            opacity: checking ? 0.6 : 1,
+                    <Stop
+                        on={tv}
+                        onEnter={() => {
+                            if (!checking) {
+                                checkAddress();
+                            }
                         }}
-                        type="submit"
                     >
-                        {checking ? (
-                            <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                        ) : null}
-                        {checking ? "Checking…" : "Continue"}
-                    </button>
+                        <button
+                            className="flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium"
+                            disabled={checking}
+                            style={{
+                                background: "var(--color-primary-solid)",
+                                color: "white",
+                                opacity: checking ? 0.6 : 1,
+                            }}
+                            type="submit"
+                        >
+                            {checking ? (
+                                <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                            ) : null}
+                            {checking ? "Checking…" : "Continue"}
+                        </button>
+                    </Stop>
                 </form>
             )}
             {!server && error && (

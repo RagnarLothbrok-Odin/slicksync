@@ -1,15 +1,18 @@
 "use client";
 
-import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
+import { Dialog, DialogPanel } from "@headlessui/react";
 import {
     ArrowPathIcon,
     CheckIcon,
     ClipboardIcon,
     ClockIcon,
+    KeyIcon,
+    LinkIcon,
+    UserIcon,
     UsersIcon,
     XMarkIcon,
 } from "@heroicons/react/24/outline";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useId, useRef, useState } from "react";
 import JellyfinSignIn, {
     type JellyfinCredentials,
@@ -17,11 +20,22 @@ import JellyfinSignIn, {
     type JellyfinSignInApi,
 } from "@/components/jellyfin/JellyfinSignIn";
 import { Button, PasswordToggleButton, SlickSyncLogo } from "@/components/ui";
+import { FieldNeed, useFieldNeed } from "@/components/ui/FieldNeed";
 import { toast } from "@/components/ui/Toast";
+import {
+    type AddPersonApp,
+    AddPersonHead,
+    AppTiles,
+    MethodTile,
+    SignInQuestion,
+} from "@/components/v2/AddPersonV2";
 import type { User } from "@/lib/api";
 import { api } from "@/lib/api";
+import { usePageDesign } from "@/lib/arrange";
 import { copyToClipboard } from "@/lib/clipboard";
 import { readErrorMessage } from "@/lib/errors";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
+import { useIsMobile } from "@/lib/hooks/useIsMobile";
 import { useIsTV } from "@/lib/hooks/useIsTV";
 
 // Provider sign-in and reconnect share the same flow and account handlers.
@@ -49,7 +63,14 @@ export function CreateUserModal({
     // A Nuvio person signs in to Nuvio again - never offered Stremio's options.
     const isNuvioReconnect = isReconnect && providerType === "nuvio";
     const isTV = useIsTV();
-    const reduceMotion = useReducedMotion();
+    // v2 (Themes → Page design): the app as four tiles, then the sign-in ways as
+    // whole tiles. Adding a person only; signing in again keeps its own look.
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV && !isReconnect;
+    const isNarrow = useIsMobile(640);
+    // AIOStreams and AIOMetadata sign in through the same server flow as Jellyfin;
+    // the tile only says which one was picked.
+    const [aioPicked, setAioPicked] = useState(false);
     const [step, setStep] = useState<"tabs" | "oauth" | "success" | "nuvio-oauth">("tabs");
     const [provider, setProvider] = useState<"stremio" | "nuvio" | "jellyfin">("stremio");
     // Jellyfin: the name the person gets here (their server name if left
@@ -94,6 +115,10 @@ export function CreateUserModal({
     // --- Nuvio-specific state (kept separate from Stremio fields above) ---
     const [nuvioAuthMethod, setNuvioAuthMethod] = useState<"credentials" | "oauth">("oauth");
     const [nuvioEmail, setNuvioEmail] = useState("");
+    // Pages and cards → Go to the field that needs fixing: an empty box gets the cursor and the message.
+    const need = useFieldNeed<"email" | "password" | "authKey" | "nuvioEmail" | "nuvioPassword">();
+    // Pages and cards → Back closes the open window.
+    useBackCloses(isOpen, onClose);
     const [nuvioPassword, setNuvioPassword] = useState("");
     const [nuvioPasswordVisible, setNuvioPasswordVisible] = useState(false);
     const [nuvioOauthStatus, setNuvioOauthStatus] = useState<
@@ -115,6 +140,7 @@ export function CreateUserModal({
             setTimeout(() => {
                 setStep("tabs");
                 setProvider("stremio");
+                setAioPicked(false);
                 setAuthMethod("oauth");
                 setUsername("");
                 setEmail("");
@@ -345,7 +371,14 @@ export function CreateUserModal({
             }
             // Reconnect mode - manual entry
             if (!(email && password)) {
-                toast.error("Email and password are required");
+                if (
+                    !need.point(
+                        email ? "password" : "email",
+                        email ? "Password is needed" : "Email is needed"
+                    )
+                ) {
+                    toast.error("Email and password are required");
+                }
                 return;
             }
             setIsSubmitting(true);
@@ -373,7 +406,9 @@ export function CreateUserModal({
             if (authMethod === "authKey") {
                 // Auth Key method
                 if (!authKey.trim()) {
-                    toast.error("Auth key is required");
+                    if (!need.point("authKey", "Auth key is needed")) {
+                        toast.error("Auth key is required");
+                    }
                     setIsSubmitting(false);
                     return;
                 }
@@ -385,7 +420,14 @@ export function CreateUserModal({
             } else if (authMethod === "credentials") {
                 // Credentials method (email/password)
                 if (!(email.trim() && password)) {
-                    toast.error("Email and password are required");
+                    if (
+                        !need.point(
+                            email.trim() ? "password" : "email",
+                            email.trim() ? "Password is needed" : "Email is needed"
+                        )
+                    ) {
+                        toast.error("Email and password are required");
+                    }
                     setIsSubmitting(false);
                     return;
                 }
@@ -519,7 +561,14 @@ export function CreateUserModal({
     // approved. An empty name is fine: the server takes the start of the email.
     const handleNuvioSubmit = async () => {
         if (!(nuvioEmail.trim() && nuvioPassword)) {
-            toast.error("Email and password are required");
+            if (
+                !need.point(
+                    nuvioEmail.trim() ? "nuvioPassword" : "nuvioEmail",
+                    nuvioEmail.trim() ? "Password is needed" : "Email is needed"
+                )
+            ) {
+                toast.error("Email and password are required");
+            }
             return;
         }
         setIsSubmitting(true);
@@ -544,7 +593,14 @@ export function CreateUserModal({
             return;
         }
         if (!(nuvioEmail.trim() && nuvioPassword)) {
-            toast.error("Email and password are required");
+            if (
+                !need.point(
+                    nuvioEmail.trim() ? "nuvioPassword" : "nuvioEmail",
+                    nuvioEmail.trim() ? "Password is needed" : "Email is needed"
+                )
+            ) {
+                toast.error("Email and password are required");
+            }
             return;
         }
         setIsSubmitting(true);
@@ -609,42 +665,62 @@ export function CreateUserModal({
                         }}
                     />
 
-                    <div className="fixed inset-0 flex items-center justify-center p-4">
+                    <div
+                        className={
+                            v2
+                                ? "fixed inset-0 flex items-end justify-center p-0 sm:items-center sm:p-4"
+                                : "fixed inset-0 flex items-center justify-center p-4"
+                        }
+                    >
                         <motion.div
                             animate={{ opacity: 1, scale: 1, y: 0 }}
-                            className="w-full"
-                            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: 8 }}
-                            initial={
-                                reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: 8 }
-                            }
-                            style={{ maxWidth: "512px" }}
-                            transition={{ bounce: 0, duration: 0.3, type: "spring" }}
+                            className={v2 ? "flex w-full justify-center" : undefined}
+                            exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                            initial={{ opacity: 0, scale: 0.9, y: 20 }}
+                            transition={{ damping: 25, stiffness: 300, type: "spring" }}
                         >
                             <DialogPanel
-                                className="interface-connect interface-modal relative flex max-h-[85dvh] w-full flex-col overflow-hidden"
+                                className="relative flex max-h-[85vh] w-full flex-col overflow-hidden"
                                 style={{
                                     background: "var(--color-surface)",
                                     border: "1px solid var(--color-surface-border)",
-                                    borderRadius: "24px",
+                                    borderRadius: v2
+                                        ? isNarrow
+                                            ? "24px 24px 0 0"
+                                            : "22px"
+                                        : "24px",
                                     boxShadow:
                                         "0 0 0 1px rgba(255,255,255,0.05), 0 40px 80px -20px rgba(0,0,0,0.5)",
-                                    maxWidth: "512px",
+                                    maxWidth: v2 ? "600px" : "512px",
                                 }}
                             >
-                                <DialogTitle className="sr-only">
-                                    {isReconnect ? "Reconnect user" : "Add user"}
-                                </DialogTitle>
-                                <button
-                                    aria-label="Close add user"
-                                    className="absolute top-3 right-3 z-20 flex h-11 w-11 items-center justify-center rounded-full text-muted hover:bg-surface-hover"
-                                    onClick={onClose}
-                                    type="button"
-                                >
-                                    <XMarkIcon className="h-5 w-5" />
-                                </button>
+                                {v2 && (
+                                    <button
+                                        aria-label="Close"
+                                        className="absolute top-3 right-3 z-10 flex h-10 w-10 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-hover hover:text-default"
+                                        onClick={onClose}
+                                        type="button"
+                                    >
+                                        <XMarkIcon className="h-5 w-5" />
+                                    </button>
+                                )}
+                                {/* Decorative header gradient */}
+                                {!v2 && (
+                                    <div
+                                        className="h-1.5 w-full shrink-0"
+                                        style={{
+                                            background:
+                                                "linear-gradient(90deg, var(--color-primary) 0%, color-mix(in srgb, var(--color-primary) 60%, var(--color-secondary)) 50%, var(--color-secondary) 100%)",
+                                        }}
+                                    />
+                                )}
 
                                 {/* Content */}
-                                <div className="overflow-y-auto p-6 md:p-8">
+                                <div
+                                    className={
+                                        v2 ? "overflow-y-auto p-5 sm:p-6" : "overflow-y-auto p-8"
+                                    }
+                                >
                                     <AnimatePresence mode="wait">
                                         {/* Step: Select Method - 3 Tabs */}
                                         {step === "tabs" && (
@@ -655,81 +731,126 @@ export function CreateUserModal({
                                                 key="tabs"
                                                 transition={{ duration: 0.2 }}
                                             >
-                                                <div className="mb-6 pr-6">
-                                                    <motion.div
-                                                        animate={{ scale: 1 }}
-                                                        className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl"
-                                                        initial={false}
-                                                        style={{
-                                                            background:
-                                                                "var(--color-primary-muted)",
-                                                        }}
-                                                        transition={{ delay: 0.1, type: "spring" }}
-                                                    >
-                                                        {isReconnect ? (
-                                                            <ArrowPathIcon className="h-5 w-5 text-primary" />
-                                                        ) : (
-                                                            <UsersIcon className="h-5 w-5 text-primary" />
-                                                        )}
-                                                    </motion.div>
-                                                    <h2
-                                                        className="mb-2 font-bold text-2xl"
-                                                        style={{ color: "var(--color-text)" }}
-                                                    >
-                                                        {isJellyfinReconnect
-                                                            ? "Reconnect Server Sign-in"
-                                                            : isNuvioReconnect
-                                                              ? "Reconnect Nuvio Account"
-                                                              : isReconnect
-                                                                ? "Reconnect Stremio Account"
-                                                                : "Add a user"}
-                                                    </h2>
-                                                    <p
-                                                        className="text-sm"
-                                                        style={{ color: "var(--color-text-muted)" }}
-                                                    >
-                                                        {isJellyfinReconnect
-                                                            ? `Sign ${userName} in to their server again`
-                                                            : isNuvioReconnect
-                                                              ? `Sign ${userName} in to Nuvio again`
-                                                              : isReconnect
-                                                                ? `Choose how you'd like to reconnect ${userName}'s Stremio account`
-                                                                : "Choose how you'd like to add this user"}
-                                                    </p>
-                                                    {/* Without their password: signing in on their own page renews
-                            the sign-in SlickSync holds (server/routes/publicLibrary.js). */}
-                                                    {isReconnect && (
-                                                        <button
-                                                            className="mt-3 inline-flex items-center gap-1.5 text-primary text-xs hover:underline"
-                                                            onClick={() => {
-                                                                const app =
-                                                                    providerType === "nuvio"
-                                                                        ? "nuvio"
-                                                                        : providerType ===
-                                                                            "jellyfin"
-                                                                          ? "jellyfin"
-                                                                          : "stremio";
-                                                                copyToClipboard(
-                                                                    `${window.location.origin}/login?app=${app}`
-                                                                );
-                                                                toast.success(
-                                                                    `Link copied - when ${userName} signs in there, they're reconnected`
-                                                                );
+                                                {v2 && (
+                                                    <AddPersonHead
+                                                        step2={
+                                                            provider === "stremio"
+                                                                ? authMethod !== "oauth"
+                                                                : provider === "nuvio"
+                                                                  ? nuvioAuthMethod ===
+                                                                    "credentials"
+                                                                  : !!jellyfinServer
+                                                        }
+                                                    />
+                                                )}
+                                                {!v2 && (
+                                                    <div className="mb-6 text-center">
+                                                        <motion.div
+                                                            animate={{ scale: 1 }}
+                                                            className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl"
+                                                            initial={{ scale: 0 }}
+                                                            style={{
+                                                                background:
+                                                                    "linear-gradient(135deg, var(--color-primary) 0%, color-mix(in srgb, var(--color-primary) 70%, var(--color-secondary)) 100%)",
+                                                                boxShadow:
+                                                                    "0 8px 32px -8px var(--color-primary)",
                                                             }}
-                                                            type="button"
+                                                            transition={{
+                                                                delay: 0.1,
+                                                                type: "spring",
+                                                            }}
                                                         >
-                                                            <ClipboardIcon className="h-3.5 w-3.5" />
-                                                            Or copy a link for {userName} to sign in
-                                                            themselves
-                                                        </button>
-                                                    )}
-                                                </div>
+                                                            {isReconnect ? (
+                                                                <ArrowPathIcon className="h-8 w-8 text-white" />
+                                                            ) : (
+                                                                <UsersIcon className="h-8 w-8 text-white" />
+                                                            )}
+                                                        </motion.div>
+                                                        <h2
+                                                            className="mb-2 font-bold text-2xl"
+                                                            style={{ color: "var(--color-text)" }}
+                                                        >
+                                                            {isJellyfinReconnect
+                                                                ? "Reconnect Server Sign-in"
+                                                                : isNuvioReconnect
+                                                                  ? "Reconnect Nuvio Account"
+                                                                  : isReconnect
+                                                                    ? "Reconnect Stremio Account"
+                                                                    : "Add New User"}
+                                                        </h2>
+                                                        <p
+                                                            className="text-sm"
+                                                            style={{
+                                                                color: "var(--color-text-muted)",
+                                                            }}
+                                                        >
+                                                            {isJellyfinReconnect
+                                                                ? `Sign ${userName} in to their server again`
+                                                                : isNuvioReconnect
+                                                                  ? `Sign ${userName} in to Nuvio again`
+                                                                  : isReconnect
+                                                                    ? `Choose how you'd like to reconnect ${userName}'s Stremio account`
+                                                                    : "Choose how you'd like to add this user"}
+                                                        </p>
+                                                        {/* Without their password: signing in on their own page renews
+                            the sign-in SlickSync holds (server/routes/publicLibrary.js). */}
+                                                        {isReconnect && (
+                                                            <button
+                                                                className="mt-3 inline-flex items-center gap-1.5 text-primary text-xs hover:underline"
+                                                                onClick={() => {
+                                                                    const app =
+                                                                        providerType === "nuvio"
+                                                                            ? "nuvio"
+                                                                            : providerType ===
+                                                                                "jellyfin"
+                                                                              ? "jellyfin"
+                                                                              : "stremio";
+                                                                    copyToClipboard(
+                                                                        `${window.location.origin}/login?app=${app}`
+                                                                    );
+                                                                    toast.success(
+                                                                        `Link copied - when ${userName} signs in there, they're reconnected`
+                                                                    );
+                                                                }}
+                                                                type="button"
+                                                            >
+                                                                <ClipboardIcon className="h-3.5 w-3.5" />
+                                                                Or copy a link for {userName} to
+                                                                sign in themselves
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
 
                                                 {/* The selected tab's colour is a class, never an inline style:
                           a page-recolouring browser extension (Dark Reader and the
                           like) freezes inline backgrounds it has already rewritten,
                           which left every tab clicked lit up at once in Firefox. */}
-                                                {!isReconnect && (
+                                                {v2 && (
+                                                    <AppTiles
+                                                        onPick={(a: AddPersonApp) => {
+                                                            setAioPicked(a === "aiostreams");
+                                                            setProvider(
+                                                                a === "aiostreams" ? "jellyfin" : a
+                                                            );
+                                                        }}
+                                                        value={
+                                                            provider === "jellyfin" && aioPicked
+                                                                ? "aiostreams"
+                                                                : provider
+                                                        }
+                                                    />
+                                                )}
+                                                {v2 && (
+                                                    <SignInQuestion
+                                                        app={
+                                                            provider === "jellyfin" && aioPicked
+                                                                ? "aiostreams"
+                                                                : provider
+                                                        }
+                                                    />
+                                                )}
+                                                {!(isReconnect || v2) && (
                                                     <div
                                                         className="mb-5 flex gap-2 rounded-xl p-1"
                                                         style={{
@@ -738,7 +859,7 @@ export function CreateUserModal({
                                                     >
                                                         <button
                                                             aria-pressed={provider === "stremio"}
-                                                            className={`flex-1 rounded-lg py-2 font-semibold text-sm transition-colors ${provider === "stremio" ? "bg-primary text-white" : "bg-transparent text-muted hover:text-default"}`}
+                                                            className={`flex-1 rounded-lg py-2 font-semibold text-sm transition-colors ${provider === "stremio" ? "bg-primary-solid text-white" : "bg-transparent text-muted hover:text-default"}`}
                                                             onClick={() => setProvider("stremio")}
                                                             type="button"
                                                         >
@@ -746,7 +867,7 @@ export function CreateUserModal({
                                                         </button>
                                                         <button
                                                             aria-pressed={provider === "nuvio"}
-                                                            className={`flex-1 rounded-lg py-2 font-semibold text-sm transition-colors ${provider === "nuvio" ? "bg-primary text-white" : "bg-transparent text-muted hover:text-default"}`}
+                                                            className={`flex-1 rounded-lg py-2 font-semibold text-sm transition-colors ${provider === "nuvio" ? "bg-primary-solid text-white" : "bg-transparent text-muted hover:text-default"}`}
                                                             onClick={() => setProvider("nuvio")}
                                                             type="button"
                                                         >
@@ -754,13 +875,23 @@ export function CreateUserModal({
                                                         </button>
                                                         <button
                                                             aria-pressed={provider === "jellyfin"}
-                                                            className={`flex-1 rounded-lg py-2 font-semibold text-sm transition-colors ${provider === "jellyfin" ? "bg-primary text-white" : "bg-transparent text-muted hover:text-default"}`}
+                                                            className={`flex-1 rounded-lg py-2 font-semibold text-sm transition-colors ${provider === "jellyfin" ? "bg-primary-solid text-white" : "bg-transparent text-muted hover:text-default"}`}
                                                             onClick={() => setProvider("jellyfin")}
                                                             type="button"
                                                         >
-                                                            Jellyfin | AIOStreams
+                                                            Jellyfin
                                                         </button>
                                                     </div>
+                                                )}
+                                                {!(isReconnect || v2) && (
+                                                    <p
+                                                        className="-mt-3 mb-4 text-center text-xs"
+                                                        style={{
+                                                            color: "var(--color-text-subtle)",
+                                                        }}
+                                                    >
+                                                        Also for AIOStreams and AIOMetadata
+                                                    </p>
                                                 )}
 
                                                 {(provider === "jellyfin" ||
@@ -845,7 +976,7 @@ export function CreateUserModal({
                                                                                 1
                                                                                     ? "it"
                                                                                     : "them"}{" "}
-                                                                                from the household
+                                                                                from the profiles
                                                                                 card on the Users
                                                                                 page.
                                                                             </p>
@@ -950,168 +1081,219 @@ export function CreateUserModal({
                                                     !isNuvioReconnect && (
                                                         <>
                                                             {/* 3 Tab Options */}
-                                                            <div className="space-y-3">
-                                                                {/* Credentials Option (Email/Password) */}
-                                                                <motion.button
-                                                                    className={`group relative w-full overflow-hidden rounded-2xl p-4 text-left transition-all ${authMethod === "credentials" ? "auth-opt-on" : "auth-opt-off"}`}
-                                                                    onClick={() =>
-                                                                        setAuthMethod("credentials")
-                                                                    }
-                                                                    style={{
-                                                                        opacity:
+                                                            {v2 && (
+                                                                <div>
+                                                                    <MethodTile
+                                                                        easiest
+                                                                        icon={
+                                                                            <LinkIcon className="h-[18px] w-[18px]" />
+                                                                        }
+                                                                        line="Link their account securely. No password shared."
+                                                                        onClick={() => {
+                                                                            setAuthMethod("oauth");
+                                                                            setStep("oauth");
+                                                                            handleStartOAuth();
+                                                                        }}
+                                                                        title="Approve in Stremio"
+                                                                    />
+                                                                    <MethodTile
+                                                                        icon={
+                                                                            <UserIcon className="h-[18px] w-[18px]" />
+                                                                        }
+                                                                        line="Type their Stremio sign-in here"
+                                                                        onClick={() =>
+                                                                            setAuthMethod(
+                                                                                "credentials"
+                                                                            )
+                                                                        }
+                                                                        selected={
                                                                             authMethod ===
                                                                             "credentials"
-                                                                                ? 1
-                                                                                : 0.85,
-                                                                    }}
-                                                                    type="button"
-                                                                    whileHover={{
-                                                                        scale: 1.02,
-                                                                        y: -2,
-                                                                    }}
-                                                                    whileTap={{ scale: 0.98 }}
-                                                                >
-                                                                    <div className="relative flex items-center gap-4">
-                                                                        <div className="ao-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
-                                                                            <svg
-                                                                                aria-hidden="true"
-                                                                                className="ao-glyph h-5 w-5"
-                                                                                fill="none"
-                                                                                focusable="false"
-                                                                                stroke="currentColor"
-                                                                                strokeWidth="2"
-                                                                                viewBox="0 0 24 24"
-                                                                            >
-                                                                                <path
-                                                                                    d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"
-                                                                                    strokeLinecap="round"
-                                                                                    strokeLinejoin="round"
-                                                                                />
-                                                                            </svg>
-                                                                        </div>
-                                                                        <div className="min-w-0 flex-1">
-                                                                            <span className="ao-title font-semibold">
-                                                                                Credentials
-                                                                            </span>
-                                                                            <p className="ao-sub mt-0.5 text-sm">
-                                                                                Email and password
-                                                                            </p>
-                                                                        </div>
-                                                                    </div>
-                                                                </motion.button>
-
-                                                                {/* Auth Key Option */}
-                                                                <motion.button
-                                                                    className={`group relative w-full overflow-hidden rounded-2xl p-4 text-left transition-all ${authMethod === "authKey" ? "auth-opt-on" : "auth-opt-off"}`}
-                                                                    onClick={() =>
-                                                                        setAuthMethod("authKey")
-                                                                    }
-                                                                    style={{
-                                                                        opacity:
-                                                                            authMethod === "authKey"
-                                                                                ? 1
-                                                                                : 0.85,
-                                                                    }}
-                                                                    type="button"
-                                                                    whileHover={{
-                                                                        scale: 1.02,
-                                                                        y: -2,
-                                                                    }}
-                                                                    whileTap={{ scale: 0.98 }}
-                                                                >
-                                                                    <div className="relative flex items-center gap-4">
-                                                                        <div className="ao-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
-                                                                            <svg
-                                                                                aria-hidden="true"
-                                                                                className="ao-glyph h-5 w-5"
-                                                                                fill="none"
-                                                                                focusable="false"
-                                                                                stroke="currentColor"
-                                                                                strokeWidth="2"
-                                                                                viewBox="0 0 24 24"
-                                                                            >
-                                                                                <path
-                                                                                    d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"
-                                                                                    strokeLinecap="round"
-                                                                                    strokeLinejoin="round"
-                                                                                />
-                                                                            </svg>
-                                                                        </div>
-                                                                        <div className="min-w-0 flex-1">
-                                                                            <span className="ao-title font-semibold">
-                                                                                Auth Key
-                                                                            </span>
-                                                                            <p className="ao-sub mt-0.5 text-sm">
-                                                                                Paste from Stremio
-                                                                                settings
-                                                                            </p>
-                                                                        </div>
-                                                                    </div>
-                                                                </motion.button>
-
-                                                                {/* Stremio OAuth Option */}
-                                                                <motion.button
-                                                                    className={`group relative w-full overflow-hidden rounded-2xl p-4 text-left transition-all ${authMethod === "oauth" ? "auth-opt-on" : "auth-opt-off"}`}
-                                                                    onClick={() => {
-                                                                        setAuthMethod("oauth");
-                                                                        setStep("oauth");
-                                                                        handleStartOAuth();
-                                                                    }}
-                                                                    style={{
-                                                                        opacity:
-                                                                            authMethod === "oauth"
-                                                                                ? 1
-                                                                                : 0.85,
-                                                                    }}
-                                                                    type="button"
-                                                                    whileHover={{
-                                                                        scale: 1.02,
-                                                                        y: -2,
-                                                                    }}
-                                                                    whileTap={{ scale: 0.98 }}
-                                                                >
-                                                                    <div
-                                                                        className="absolute inset-0 opacity-0 transition-opacity group-hover:opacity-100"
-                                                                        style={{
-                                                                            background:
-                                                                                "linear-gradient(135deg, color-mix(in srgb, var(--color-primary) 10%, transparent) 0%, transparent 50%)",
-                                                                        }}
+                                                                        }
+                                                                        title="Email and password"
                                                                     />
-                                                                    <div className="relative flex items-center gap-4">
-                                                                        <div className="ao-icon-grad flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
-                                                                            <svg
-                                                                                aria-hidden="true"
-                                                                                className="h-5 w-5 text-white"
-                                                                                fill="none"
-                                                                                focusable="false"
-                                                                                stroke="currentColor"
-                                                                                strokeWidth="2"
-                                                                                viewBox="0 0 24 24"
-                                                                            >
-                                                                                <path
-                                                                                    d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"
-                                                                                    strokeLinecap="round"
-                                                                                    strokeLinejoin="round"
-                                                                                />
-                                                                            </svg>
-                                                                        </div>
-                                                                        <div className="min-w-0 flex-1">
-                                                                            <div className="flex items-center gap-2">
-                                                                                <span className="ao-title font-semibold">
-                                                                                    Stremio OAuth
-                                                                                </span>
-                                                                                <span className="ao-badge rounded-full px-2 py-0.5 font-bold text-[10px] uppercase tracking-wider">
-                                                                                    Recommended
-                                                                                </span>
+                                                                    <MethodTile
+                                                                        icon={
+                                                                            <KeyIcon className="h-[18px] w-[18px]" />
+                                                                        }
+                                                                        line="Paste it from Stremio’s settings"
+                                                                        onClick={() =>
+                                                                            setAuthMethod("authKey")
+                                                                        }
+                                                                        selected={
+                                                                            authMethod === "authKey"
+                                                                        }
+                                                                        title="Auth key"
+                                                                    />
+                                                                </div>
+                                                            )}
+                                                            {!v2 && (
+                                                                <div className="space-y-3">
+                                                                    {/* Credentials Option (Email/Password) */}
+                                                                    <motion.button
+                                                                        className={`group relative w-full overflow-hidden rounded-2xl p-4 text-left transition-all ${authMethod === "credentials" ? "auth-opt-on" : "auth-opt-off"}`}
+                                                                        onClick={() =>
+                                                                            setAuthMethod(
+                                                                                "credentials"
+                                                                            )
+                                                                        }
+                                                                        style={{
+                                                                            opacity:
+                                                                                authMethod ===
+                                                                                "credentials"
+                                                                                    ? 1
+                                                                                    : 0.85,
+                                                                        }}
+                                                                        type="button"
+                                                                        whileHover={{
+                                                                            scale: 1.02,
+                                                                            y: -2,
+                                                                        }}
+                                                                        whileTap={{ scale: 0.98 }}
+                                                                    >
+                                                                        <div className="relative flex items-center gap-4">
+                                                                            <div className="ao-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                                                                                <svg
+                                                                                    aria-hidden="true"
+                                                                                    className="ao-glyph h-5 w-5"
+                                                                                    fill="none"
+                                                                                    stroke="currentColor"
+                                                                                    strokeWidth="2"
+                                                                                    viewBox="0 0 24 24"
+                                                                                >
+                                                                                    <path
+                                                                                        d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"
+                                                                                        strokeLinecap="round"
+                                                                                        strokeLinejoin="round"
+                                                                                    />
+                                                                                </svg>
                                                                             </div>
-                                                                            <p className="ao-sub mt-0.5 text-sm">
-                                                                                Securely link via
-                                                                                OAuth
-                                                                            </p>
+                                                                            <div className="min-w-0 flex-1">
+                                                                                <span className="ao-title font-semibold">
+                                                                                    Credentials
+                                                                                </span>
+                                                                                <p className="ao-sub mt-0.5 text-sm">
+                                                                                    Email and
+                                                                                    password
+                                                                                </p>
+                                                                            </div>
                                                                         </div>
-                                                                    </div>
-                                                                </motion.button>
-                                                            </div>
+                                                                    </motion.button>
+
+                                                                    {/* Auth Key Option */}
+                                                                    <motion.button
+                                                                        className={`group relative w-full overflow-hidden rounded-2xl p-4 text-left transition-all ${authMethod === "authKey" ? "auth-opt-on" : "auth-opt-off"}`}
+                                                                        onClick={() =>
+                                                                            setAuthMethod("authKey")
+                                                                        }
+                                                                        style={{
+                                                                            opacity:
+                                                                                authMethod ===
+                                                                                "authKey"
+                                                                                    ? 1
+                                                                                    : 0.85,
+                                                                        }}
+                                                                        type="button"
+                                                                        whileHover={{
+                                                                            scale: 1.02,
+                                                                            y: -2,
+                                                                        }}
+                                                                        whileTap={{ scale: 0.98 }}
+                                                                    >
+                                                                        <div className="relative flex items-center gap-4">
+                                                                            <div className="ao-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                                                                                <svg
+                                                                                    aria-hidden="true"
+                                                                                    className="ao-glyph h-5 w-5"
+                                                                                    fill="none"
+                                                                                    stroke="currentColor"
+                                                                                    strokeWidth="2"
+                                                                                    viewBox="0 0 24 24"
+                                                                                >
+                                                                                    <path
+                                                                                        d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"
+                                                                                        strokeLinecap="round"
+                                                                                        strokeLinejoin="round"
+                                                                                    />
+                                                                                </svg>
+                                                                            </div>
+                                                                            <div className="min-w-0 flex-1">
+                                                                                <span className="ao-title font-semibold">
+                                                                                    Auth Key
+                                                                                </span>
+                                                                                <p className="ao-sub mt-0.5 text-sm">
+                                                                                    Paste from
+                                                                                    Stremio settings
+                                                                                </p>
+                                                                            </div>
+                                                                        </div>
+                                                                    </motion.button>
+
+                                                                    {/* Stremio OAuth Option */}
+                                                                    <motion.button
+                                                                        className={`group relative w-full overflow-hidden rounded-2xl p-4 text-left transition-all ${authMethod === "oauth" ? "auth-opt-on" : "auth-opt-off"}`}
+                                                                        onClick={() => {
+                                                                            setAuthMethod("oauth");
+                                                                            setStep("oauth");
+                                                                            handleStartOAuth();
+                                                                        }}
+                                                                        style={{
+                                                                            opacity:
+                                                                                authMethod ===
+                                                                                "oauth"
+                                                                                    ? 1
+                                                                                    : 0.85,
+                                                                        }}
+                                                                        type="button"
+                                                                        whileHover={{
+                                                                            scale: 1.02,
+                                                                            y: -2,
+                                                                        }}
+                                                                        whileTap={{ scale: 0.98 }}
+                                                                    >
+                                                                        <div
+                                                                            className="absolute inset-0 opacity-0 transition-opacity group-hover:opacity-100"
+                                                                            style={{
+                                                                                background:
+                                                                                    "linear-gradient(135deg, color-mix(in srgb, var(--color-primary) 10%, transparent) 0%, transparent 50%)",
+                                                                            }}
+                                                                        />
+                                                                        <div className="relative flex items-center gap-4">
+                                                                            <div className="ao-icon-grad flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                                                                                <svg
+                                                                                    aria-hidden="true"
+                                                                                    className="h-5 w-5 text-white"
+                                                                                    fill="none"
+                                                                                    stroke="currentColor"
+                                                                                    strokeWidth="2"
+                                                                                    viewBox="0 0 24 24"
+                                                                                >
+                                                                                    <path
+                                                                                        d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"
+                                                                                        strokeLinecap="round"
+                                                                                        strokeLinejoin="round"
+                                                                                    />
+                                                                                </svg>
+                                                                            </div>
+                                                                            <div className="min-w-0 flex-1">
+                                                                                <div className="flex items-center gap-2">
+                                                                                    <span className="ao-title font-semibold">
+                                                                                        Stremio
+                                                                                        OAuth
+                                                                                    </span>
+                                                                                    <span className="ao-badge rounded-full px-2 py-0.5 font-bold text-[10px] uppercase tracking-wider">
+                                                                                        Recommended
+                                                                                    </span>
+                                                                                </div>
+                                                                                <p className="ao-sub mt-0.5 text-sm">
+                                                                                    Securely link
+                                                                                    via OAuth
+                                                                                </p>
+                                                                            </div>
+                                                                        </div>
+                                                                    </motion.button>
+                                                                </div>
+                                                            )}
 
                                                             {/* Show form based on selected auth method (except OAuth which goes to separate step) */}
                                                             {authMethod !== "oauth" && (
@@ -1194,6 +1376,9 @@ export function CreateUserModal({
                                                                                                 ? "Enter Stremio email"
                                                                                                 : "Enter Stremio account email"
                                                                                         }
+                                                                                        ref={need.bind(
+                                                                                            "email"
+                                                                                        )}
                                                                                         style={{
                                                                                             background:
                                                                                                 "var(--color-surface-hover)",
@@ -1204,6 +1389,10 @@ export function CreateUserModal({
                                                                                         value={
                                                                                             email
                                                                                         }
+                                                                                    />
+                                                                                    <FieldNeed
+                                                                                        at="email"
+                                                                                        need={need}
                                                                                     />
                                                                                 </div>
 
@@ -1242,6 +1431,9 @@ export function CreateUserModal({
                                                                                                     ? "Enter Stremio password"
                                                                                                     : "Enter password"
                                                                                             }
+                                                                                            ref={need.bind(
+                                                                                                "password"
+                                                                                            )}
                                                                                             style={{
                                                                                                 background:
                                                                                                     "var(--color-surface-hover)",
@@ -1271,6 +1463,10 @@ export function CreateUserModal({
                                                                                             }
                                                                                         />
                                                                                     </div>
+                                                                                    <FieldNeed
+                                                                                        at="password"
+                                                                                        need={need}
+                                                                                    />
                                                                                 </div>
 
                                                                                 {!isReconnect && (
@@ -1335,6 +1531,9 @@ export function CreateUserModal({
                                                                                             )
                                                                                         }
                                                                                         placeholder="Paste from Stremio settings"
+                                                                                        ref={need.bind(
+                                                                                            "authKey"
+                                                                                        )}
                                                                                         style={{
                                                                                             background:
                                                                                                 "var(--color-surface-hover)",
@@ -1364,6 +1563,10 @@ export function CreateUserModal({
                                                                                         }
                                                                                     />
                                                                                 </div>
+                                                                                <FieldNeed
+                                                                                    at="authKey"
+                                                                                    need={need}
+                                                                                />
                                                                                 <p
                                                                                     className="mt-2 text-xs"
                                                                                     style={{
@@ -1410,48 +1613,82 @@ export function CreateUserModal({
 
                                                 {(provider === "nuvio" || isNuvioReconnect) && (
                                                     <>
-                                                        <div className="space-y-3">
-                                                            {/* Nuvio Credentials Option */}
-                                                            <button
-                                                                className={`w-full rounded-2xl p-4 text-left transition-all ${nuvioAuthMethod === "credentials" ? "auth-opt-on" : "auth-opt-off"}`}
-                                                                onClick={() =>
-                                                                    setNuvioAuthMethod(
+                                                        {v2 && !isNuvioReconnect && (
+                                                            <div>
+                                                                <MethodTile
+                                                                    easiest
+                                                                    icon={
+                                                                        <LinkIcon className="h-[18px] w-[18px]" />
+                                                                    }
+                                                                    line="Approve on your device. No password shared."
+                                                                    onClick={() => {
+                                                                        setNuvioAuthMethod("oauth");
+                                                                        handleStartNuvioOAuth();
+                                                                    }}
+                                                                    title="Approve in Nuvio"
+                                                                />
+                                                                <MethodTile
+                                                                    icon={
+                                                                        <UserIcon className="h-[18px] w-[18px]" />
+                                                                    }
+                                                                    line="Type their Nuvio sign-in here"
+                                                                    onClick={() =>
+                                                                        setNuvioAuthMethod(
+                                                                            "credentials"
+                                                                        )
+                                                                    }
+                                                                    selected={
+                                                                        nuvioAuthMethod ===
                                                                         "credentials"
-                                                                    )
-                                                                }
-                                                                type="button"
-                                                            >
-                                                                <span className="ao-title font-semibold">
-                                                                    Credentials
-                                                                </span>
-                                                                <p className="ao-sub mt-0.5 text-sm">
-                                                                    Email and password
-                                                                </p>
-                                                            </button>
-
-                                                            {/* Nuvio OAuth Option */}
-                                                            <button
-                                                                className={`w-full rounded-2xl p-4 text-left transition-all ${nuvioAuthMethod === "oauth" ? "auth-opt-on" : "auth-opt-off"}`}
-                                                                onClick={() => {
-                                                                    setNuvioAuthMethod("oauth");
-                                                                    handleStartNuvioOAuth();
-                                                                }}
-                                                                type="button"
-                                                            >
-                                                                <div className="flex items-center gap-2">
+                                                                    }
+                                                                    title="Email and password"
+                                                                />
+                                                            </div>
+                                                        )}
+                                                        {!(v2 && !isNuvioReconnect) && (
+                                                            <div className="space-y-3">
+                                                                {/* Nuvio Credentials Option */}
+                                                                <button
+                                                                    className={`w-full rounded-2xl p-4 text-left transition-all ${nuvioAuthMethod === "credentials" ? "auth-opt-on" : "auth-opt-off"}`}
+                                                                    onClick={() =>
+                                                                        setNuvioAuthMethod(
+                                                                            "credentials"
+                                                                        )
+                                                                    }
+                                                                    type="button"
+                                                                >
                                                                     <span className="ao-title font-semibold">
-                                                                        Nuvio OAuth
+                                                                        Credentials
                                                                     </span>
-                                                                    <span className="ao-badge rounded-full px-2 py-0.5 font-bold text-[10px] uppercase tracking-wider">
-                                                                        Recommended
-                                                                    </span>
-                                                                </div>
-                                                                <p className="ao-sub mt-0.5 text-sm">
-                                                                    Approve on your device — no
-                                                                    password shared
-                                                                </p>
-                                                            </button>
-                                                        </div>
+                                                                    <p className="ao-sub mt-0.5 text-sm">
+                                                                        Email and password
+                                                                    </p>
+                                                                </button>
+
+                                                                {/* Nuvio OAuth Option */}
+                                                                <button
+                                                                    className={`w-full rounded-2xl p-4 text-left transition-all ${nuvioAuthMethod === "oauth" ? "auth-opt-on" : "auth-opt-off"}`}
+                                                                    onClick={() => {
+                                                                        setNuvioAuthMethod("oauth");
+                                                                        handleStartNuvioOAuth();
+                                                                    }}
+                                                                    type="button"
+                                                                >
+                                                                    <div className="flex items-center gap-2">
+                                                                        <span className="ao-title font-semibold">
+                                                                            Nuvio OAuth
+                                                                        </span>
+                                                                        <span className="ao-badge rounded-full px-2 py-0.5 font-bold text-[10px] uppercase tracking-wider">
+                                                                            Recommended
+                                                                        </span>
+                                                                    </div>
+                                                                    <p className="ao-sub mt-0.5 text-sm">
+                                                                        Approve on your device — no
+                                                                        password shared
+                                                                    </p>
+                                                                </button>
+                                                            </div>
+                                                        )}
 
                                                         {nuvioAuthMethod === "credentials" && (
                                                             <div
@@ -1520,6 +1757,9 @@ export function CreateUserModal({
                                                                                 )
                                                                             }
                                                                             placeholder="Enter Nuvio account email"
+                                                                            ref={need.bind(
+                                                                                "nuvioEmail"
+                                                                            )}
                                                                             style={{
                                                                                 background:
                                                                                     "var(--color-surface-hover)",
@@ -1528,6 +1768,10 @@ export function CreateUserModal({
                                                                             }}
                                                                             type="email"
                                                                             value={nuvioEmail}
+                                                                        />
+                                                                        <FieldNeed
+                                                                            at="nuvioEmail"
+                                                                            need={need}
                                                                         />
                                                                     </div>
                                                                     <div>
@@ -1558,6 +1802,9 @@ export function CreateUserModal({
                                                                                     )
                                                                                 }
                                                                                 placeholder="Enter password"
+                                                                                ref={need.bind(
+                                                                                    "nuvioPassword"
+                                                                                )}
                                                                                 style={{
                                                                                     background:
                                                                                         "var(--color-surface-hover)",
@@ -1584,6 +1831,10 @@ export function CreateUserModal({
                                                                                 }
                                                                             />
                                                                         </div>
+                                                                        <FieldNeed
+                                                                            at="nuvioPassword"
+                                                                            need={need}
+                                                                        />
                                                                     </div>
                                                                 </div>
                                                                 <div className="mt-6 flex gap-3">

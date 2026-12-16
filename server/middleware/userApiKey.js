@@ -6,8 +6,22 @@
 const { parsePresentedKey } = require("../utils/apiKey");
 const { getServerKey, aesGcmDecrypt } = require("../utils/encryption");
 const crypto = require("node:crypto");
+const { createKeyIndex } = require("../utils/apiKeyIndex");
 
 function createUserApiKeyMiddleware(prisma) {
+    const select = { accountId: true, apiKey: true, id: true };
+    const keys = createKeyIndex({
+        decryptRow: (user) => {
+            // Derive user-specific key and decrypt
+            const userKey = crypto
+                .createHash("sha256")
+                .update(Buffer.concat([Buffer.from(user.id || ""), getServerKey()]))
+                .digest();
+            return aesGcmDecrypt(userKey, user.apiKey);
+        },
+        loadAll: () => prisma.user.findMany({ select, where: { apiKey: { not: null } } }),
+        loadOne: (id) => prisma.user.findUnique({ select, where: { id } }),
+    });
     return async (req, _res, next) => {
         try {
             // Only check if no account session exists (user API key, not account API key)
@@ -21,29 +35,11 @@ function createUserApiKeyMiddleware(prisma) {
                 return next(); // No API key, continue with normal auth
             }
 
-            // Find user by decrypting stored keys and comparing
-            const users = await prisma.user.findMany({
-                select: { accountId: true, apiKey: true, id: true },
-                where: { apiKey: { not: null } },
-            });
-
-            const serverKey = getServerKey();
-            for (const user of users) {
-                try {
-                    // Derive user-specific key and decrypt
-                    const userKey = crypto
-                        .createHash("sha256")
-                        .update(Buffer.concat([Buffer.from(user.id || ""), serverKey]))
-                        .digest();
-                    const decrypted = aesGcmDecrypt(userKey, user.apiKey);
-                    if (decrypted === presented) {
-                        req.appUserId = user.id;
-                        req.appAccountId = user.accountId || "default";
-                        return next();
-                    }
-                } catch {
-                    // An unavailable key leaves the fallback value or next key candidate in use.
-                }
+            const user = await keys.lookup(presented);
+            if (user) {
+                req.appUserId = user.id;
+                req.appAccountId = user.accountId || "default";
+                return next();
             }
 
             // API key not found, but don't fail - might be account API key or session auth

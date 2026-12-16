@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "@/components/ui/Toast";
+import { V2_SELECT_CLASS, V2SetRow } from "@/components/v2/SettingsV2";
 import { api, type WatchTrackingSettings as Settings } from "@/lib/api";
 import { readErrorMessage } from "@/lib/errors";
 
@@ -13,7 +14,7 @@ const UNFINISHED_CHOICES = [14, 30, 45, 60, 90, 180];
  * it is offered on the Unfinished shelf. Account-wide; the history poller
  * picks a change up within a minute.
  */
-export function WatchTrackingSettings() {
+export function WatchTrackingSettings({ rows = false }: { rows?: boolean } = {}) {
     const [value, setValue] = useState<Settings | null>(null);
 
     useEffect(() => {
@@ -51,6 +52,52 @@ export function WatchTrackingSettings() {
     const unfinished = UNFINISHED_CHOICES.includes(value.unfinishedAfterDays)
         ? UNFINISHED_CHOICES
         : [...UNFINISHED_CHOICES, value.unfinishedAfterDays].sort((a, b) => a - b);
+
+    // The v2 page design: the same two choices as short rows in a box.
+    if (rows) {
+        return (
+            <>
+                <V2SetRow
+                    control={
+                        <select
+                            aria-label="Counts as finished at"
+                            className={V2_SELECT_CLASS}
+                            onChange={(e) => save({ finishedPercent: Number(e.target.value) })}
+                            value={value.finishedPercent}
+                        >
+                            {finished.map((p) => (
+                                <option key={p} value={p}>
+                                    {p}% watched
+                                    {p === value.defaults.finishedPercent ? " (default)" : ""}
+                                </option>
+                            ))}
+                        </select>
+                    }
+                    line="How far into a movie or episode it counts as watched rather than stopped part-way. Lower it if your shows have long end credits."
+                    title="Counts as finished at"
+                />
+                <V2SetRow
+                    control={
+                        <select
+                            aria-label="Unfinished shelf after"
+                            className={V2_SELECT_CLASS}
+                            onChange={(e) => save({ unfinishedAfterDays: Number(e.target.value) })}
+                            value={value.unfinishedAfterDays}
+                        >
+                            {unfinished.map((d) => (
+                                <option key={d} value={d}>
+                                    {d} days untouched
+                                    {d === value.defaults.unfinishedAfterDays ? " (default)" : ""}
+                                </option>
+                            ))}
+                        </select>
+                    }
+                    line="How long a started show can go untouched before Activity → Graveyard offers it on the Unfinished shelf."
+                    title="Unfinished shelf after"
+                />
+            </>
+        );
+    }
 
     return (
         <div className="grid gap-3 sm:grid-cols-2">

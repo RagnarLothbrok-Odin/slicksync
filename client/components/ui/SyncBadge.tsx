@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { useTVStops } from "@/components/tv/useTVModal";
 import { startAdaptivePoll } from "@/lib/adaptivePoll";
 import { api } from "@/lib/api";
 import { Badge } from "./Badge";
@@ -11,7 +13,7 @@ interface SyncBadgeProps {
     groupId?: string;
     isSyncing?: boolean;
     onReconnect?: (id: string) => void;
-    onSync?: (id: string) => void;
+    onSync?: (id: string) => void | Promise<void>;
     size?: "sm" | "md";
     userId?: string;
 }
@@ -85,7 +87,22 @@ export function SyncBadge({
     const initial = readCached();
     const [status, setStatus] = useState<SyncStatus>(initial || "checking");
     const [isLoading, setIsLoading] = useState(!initial);
-    const prevIsSyncing = useRef(isSyncing);
+    // A sync started from this badge (the caller may not track it), and the
+    // moment after any sync while its real answer is read: the badge keeps
+    // saying Syncing through both, then shows how it landed (Effects → Sync result).
+    const [ownBusy, setOwnBusy] = useState(false);
+    const busy = isSyncing || ownBusy;
+    const [wasBusy, setWasBusy] = useState(busy);
+    const [settling, setSettling] = useState(false);
+    const [landed, setLanded] = useState<"ring" | "nudge" | null>(null);
+    if (wasBusy !== busy) {
+        setWasBusy(busy);
+        if (busy) {
+            setLanded(null);
+        } else {
+            setSettling(true);
+        }
+    }
     // Mirrors `status`/the real per-member error text outside React's state
     // so the click handler below can read the just-refreshed verdict
     // synchronously after awaiting fetchSyncStatus() - `status` itself is
@@ -254,20 +271,48 @@ export function SyncBadge({
 
     // When sync completes, refetch the actual status instead of assuming success
     useEffect(() => {
-        if (prevIsSyncing.current && !isSyncing) {
-            fetchSyncStatusVerified();
+        if (!settling) {
+            return;
         }
-        prevIsSyncing.current = isSyncing;
-    }, [isSyncing, fetchSyncStatusVerified]);
+        let live = true;
+        void fetchSyncStatusVerified().finally(() => {
+            if (!live) {
+                return;
+            }
+            setSettling(false);
+            const s = statusRef.current;
+            setLanded(
+                s === "synced"
+                    ? "ring"
+                    : s === "error" || s === "unsynced" || s === "connect"
+                      ? "nudge"
+                      : null
+            );
+        });
+        return () => {
+            live = false;
+        };
+    }, [settling, fetchSyncStatusVerified]);
+
+    const runSync = async () => {
+        const id = userId || groupId;
+        if (!(onSync && id) || busy || settling) {
+            return;
+        }
+        setOwnBusy(true);
+        try {
+            await onSync(id);
+        } finally {
+            setOwnBusy(false);
+        }
+    };
 
     // While a sync runs, or while the very first check is in flight, the badge
     // says so. Otherwise it shows the last verdict it actually has, including
     // during a background refresh.
-    const finalStatus = isSyncing
-        ? "syncing"
-        : isLoading && status === "checking"
-          ? "checking"
-          : status;
+    const isTV = useTVStops();
+    const finalStatus =
+        busy || settling ? "syncing" : isLoading && status === "checking" ? "checking" : status;
 
     const getStatusConfig = () => {
         const syncedDot = "#22c55e";
@@ -332,12 +377,26 @@ export function SyncBadge({
     }
 
     const config = getStatusConfig();
+    // TV: a badge that does something on a click is its own remote stop, and
+    // OK does the same thing.
+    const tv = (node: React.ReactNode, onEnter: () => void) =>
+        isTV ? (
+            <TVFocusable className="inline-flex rounded-full" onEnterPress={onEnter}>
+                {node}
+            </TVFocusable>
+        ) : (
+            node
+        );
     const isSpinning = finalStatus === "syncing" || finalStatus === "checking";
 
     const content = (
-        <Badge className={`${className} bg-surface-hover`} size={size} variant={config.variant}>
+        <Badge
+            className={`${className} bg-surface-hover${landed === "nudge" ? "fx-nudge" : ""}`}
+            size={size}
+            variant={config.variant}
+        >
             <div
-                className={`mr-1 h-2 w-2 rounded-full ${isSpinning ? "animate-spin" : ""}`}
+                className={`mr-1 h-2 w-2 rounded-full ${isSpinning ? "animate-spin" : ""}${landed === "ring" && finalStatus === "synced" ? "fx-ring" : ""}`}
                 style={{ backgroundColor: config.dot }}
             />
             {config.text}
@@ -346,7 +405,7 @@ export function SyncBadge({
 
     // Handle reconnect status separately
     if (finalStatus === "connect" && onReconnect && userId) {
-        return (
+        return tv(
             <button
                 className="relative z-10 cursor-pointer border-0 shadow-none ring-0 focus:outline-none"
                 onClick={(e) => {
@@ -354,10 +413,12 @@ export function SyncBadge({
                     e.preventDefault();
                     onReconnect(userId);
                 }}
+                tabIndex={isTV ? -1 : undefined}
                 type="button"
             >
                 {content}
-            </button>
+            </button>,
+            () => onReconnect(userId)
         );
     }
 
@@ -373,51 +434,84 @@ export function SyncBadge({
     // reality, and uses the real per-member error text instead of a generic
     // guess about credentials.
     if (finalStatus === "error" && groupId) {
-        return (
+        const recheck = async () => {
+            const toastId = `sync-error-${groupId || userId}`;
+            toast.loading("Checking...", { id: toastId });
+            await fetchSyncStatus();
+            if (statusRef.current === "error" || statusRef.current === "connect") {
+                toast.error(
+                    lastMessageRef.current || "Fix user credentials to resolve sync errors",
+                    { id: toastId }
+                );
+            } else {
+                toast.success("Already synced", {
+                    id: toastId,
+                    line: "It just hadn’t refreshed yet.",
+                });
+            }
+        };
+        const box = (
             <button
-                className="w-full cursor-pointer border-0 bg-transparent p-0 text-left"
-                onClick={async (e) => {
+                className="cursor-pointer"
+                onClick={(e) => {
                     e.stopPropagation();
-                    const toastId = `sync-error-${groupId || userId}`;
-                    toast.loading("Checking...", { id: toastId });
-                    await fetchSyncStatus();
-                    if (statusRef.current === "error" || statusRef.current === "connect") {
-                        toast.error(
-                            lastMessageRef.current || "Fix user credentials to resolve sync errors",
-                            { id: toastId }
-                        );
-                    } else {
-                        toast.success("Actually already synced - this just hadn't refreshed yet", {
-                            id: toastId,
-                        });
-                    }
+                    recheck();
                 }}
                 type="button"
             >
                 {content}
             </button>
         );
+        return isTV ? (
+            <TVFocusable className="inline-flex rounded-full" onEnterPress={recheck}>
+                {box}
+            </TVFocusable>
+        ) : (
+            box
+        );
     }
 
-    // Only make unsynced clickable, not error
-    if (onSync && (userId || groupId) && finalStatus === "unsynced") {
-        return (
+    // Tapping the badge syncs, whatever it says: Synced and Stale can be
+    // synced again. Error keeps its own behavior above.
+    if (
+        onSync &&
+        (finalStatus === "unsynced" || finalStatus === "synced" || finalStatus === "stale")
+    ) {
+        return tv(
             <button
                 className="relative z-10 cursor-pointer border-0 shadow-none ring-0 focus:outline-none"
                 onClick={(e) => {
                     e.stopPropagation();
                     e.preventDefault();
-                    const id = userId || groupId;
-                    if (id) {
-                        onSync(id);
-                    }
+                    void runSync();
                 }}
+                tabIndex={isTV ? -1 : undefined}
+                title={finalStatus === "unsynced" ? "Sync" : "Sync again"}
                 type="button"
             >
                 {content}
-            </button>
+            </button>,
+            () => {
+                void runSync();
+            }
         );
     }
 
+    // While it is syncing or checking, a tap on the badge does nothing - and
+    // must not fall through to the card under it and open the person's page.
+    if (onSync && (finalStatus === "syncing" || finalStatus === "checking")) {
+        return (
+            <span
+                className="inline-flex"
+                onClick={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                }}
+                role="none"
+            >
+                {content}
+            </span>
+        );
+    }
     return content;
 }

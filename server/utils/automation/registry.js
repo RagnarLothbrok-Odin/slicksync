@@ -164,7 +164,8 @@ const TRIGGERS = {
         label: "A new user is created",
     },
     "user.expired": {
-        description: "Fires when the expiration job retires a user whose expiresAt has passed.",
+        description:
+            "Fires when the expiration job retires a user whose expiresAt has passed. They wait in Recently deleted for 30 days.",
         fields: [
             { label: "Username", name: "username", type: "string" },
             { label: "User ID", name: "userId", type: "string" },
@@ -172,6 +173,21 @@ const TRIGGERS = {
             { label: "Provider", name: "providerType", type: "string" },
         ],
         label: "A user's access expires",
+    },
+    // Fired by utils/userExpiration.js, once per person per end date, the same
+    // night the admin and the person get their own warning.
+    "user.expiring": {
+        description: "Three days before a membership ends (the same day you get your own warning).",
+        fields: [
+            { label: "Their name", name: "username", type: "string" },
+            { label: "User ID", name: "userId", type: "string" },
+            { label: "Email", name: "email", type: "string" },
+            { label: "Provider", name: "providerType", type: "string" },
+            { label: "End date and time", name: "expiresAt", type: "string" },
+            { label: "End date", name: "endsOn", type: "string" },
+            { label: "Days left", name: "daysLeft", type: "number" },
+        ],
+        label: "Someone’s access is ending soon",
     },
     // Checked hourly (automation/inactivity.js) from the same "Last seen" the
     // person cards show. Its own triggerConfig carries the number of days.
@@ -378,6 +394,29 @@ const WEBHOOK_REFUSALS = {
     "unsupported protocol": "Webhook redirected to an address that is not http or https",
 };
 
+const { setAccountSyncKeys } = require("../accountSync");
+const { updateAccountSyncKey } = require("../accountSyncKey");
+
+// A promotion swaps two keys, so running it twice undoes it. Two events from
+// one failure can both reach the action; a swap this recent stands.
+const PROMOTE_DEBOUNCE_MS = 5 * 60 * 1000;
+async function promotedRecently(prisma, accountId, syncKey, id) {
+    try {
+        const acc = await prisma.appAccount.findUnique({
+            select: { sync: true },
+            where: { id: accountId },
+        });
+        let cfg = acc?.sync;
+        if (typeof cfg === "string") {
+            cfg = JSON.parse(cfg);
+        }
+        const at = cfg?.[syncKey]?.[id]?.at;
+        return !!at && Date.now() - new Date(at).getTime() < PROMOTE_DEBOUNCE_MS;
+    } catch {
+        return false;
+    }
+}
+
 const ACTIONS = {
     "addon.disable": {
         configFields: [
@@ -516,6 +555,13 @@ const ACTIONS = {
                     throw new Error("The backup credential no longer exists");
                 }
 
+                // Two events for one failure (check_failed and failover_activated)
+                // can both run this action. A second swap would put the dead key
+                // back as primary, so a promotion made moments ago stands.
+                if (await promotedRecently(prisma, accountId, "vaultPromotions", entry.id)) {
+                    return `"${entry.name}" was already promoted a moment ago - nothing to do`;
+                }
+
                 let oldSecret = null,
                     newSecret = null;
                 try {
@@ -553,34 +599,23 @@ const ACTIONS = {
                         where: { id: backup.id },
                     }),
                 ]);
+                for (const id of [entry.id, backup.id]) {
+                    await require("../vaultAccess").recordVaultAccess(prisma, {
+                        accountId,
+                        action: "swapped",
+                        entryId: id,
+                    });
+                }
 
                 // Stamp the promotion so the vault monitor can complete the round
                 // trip: when the demoted key (now sitting in the backup entry)
                 // passes a check again, the secrets swap back automatically.
                 try {
-                    const acc = await prisma.appAccount.findUnique({
-                        select: { sync: true },
-                        where: { id: accountId },
-                    });
-                    let cfg2 = acc?.sync;
-                    if (typeof cfg2 === "string") {
-                        try {
-                            cfg2 = JSON.parse(cfg2);
-                        } catch {
-                            cfg2 = {};
-                        }
-                    }
-                    if (!cfg2 || typeof cfg2 !== "object") {
-                        cfg2 = {};
-                    }
-                    cfg2.vaultPromotions = {
-                        ...(cfg2.vaultPromotions || {}),
+                    // Fresh read, one key: nothing else in the settings is ours to write.
+                    await updateAccountSyncKey(prisma, accountId, "vaultPromotions", (cur) => ({
+                        ...(cur || {}),
                         [entry.id]: { at: new Date().toISOString(), backupId: backup.id },
-                    };
-                    await prisma.appAccount.update({
-                        data: { sync: JSON.stringify(cfg2) },
-                        where: { id: accountId },
-                    });
+                    }));
                 } catch (e) {
                     console.warn("[Automation] promotion stamp failed:", e?.message);
                 }
@@ -641,24 +676,33 @@ const ACTIONS = {
                 );
             }
 
-            cfg[field] = backupKey;
-            cfg[`${field}Backup`] = primary; // the dead key becomes the backup - kept, not discarded
+            // Same double-run guard as the Vault path: a second swap right after
+            // the first would put the failed key back as primary.
+            const stamp = cfg.promotedKeys?.[provider]?.at;
+            if (stamp && Date.now() - new Date(stamp).getTime() < PROMOTE_DEBOUNCE_MS) {
+                return `The ${payload?.providerLabel || provider} key was already promoted a moment ago - nothing to do`;
+            }
+
             // Stamped so the daily key check can swap back automatically the
-            // moment the demoted original passes a check again.
-            cfg.promotedKeys = {
-                ...(cfg.promotedKeys || {}),
-                [provider]: { at: new Date().toISOString() },
+            // moment the demoted original passes a check again. Only the keys this
+            // action owns are written (on a fresh read - see accountSync.js).
+            const keys = {
+                [field]: backupKey,
+                [`${field}Backup`]: primary, // the dead key becomes the backup - kept, not discarded
+                promotedKeys: {
+                    ...(cfg.promotedKeys || {}),
+                    [provider]: { at: new Date().toISOString() },
+                },
             };
             // Reset this provider's health so lookups stop routing around a
             // "failed primary" that is now the working key, and the next check
             // records the truth fresh.
             if (cfg.keyHealth?.[provider]) {
-                delete cfg.keyHealth[provider];
+                const health = { ...cfg.keyHealth };
+                delete health[provider];
+                keys.keyHealth = health;
             }
-            await prisma.appAccount.update({
-                data: { sync: JSON.stringify(cfg) },
-                where: { id: accountId },
-            });
+            await setAccountSyncKeys(prisma, accountId, keys);
 
             let rotated = 0;
             if (primary && primary !== backupKey) {
@@ -696,6 +740,60 @@ const ACTIONS = {
             const { notifyGeneric } = require("./notify");
             await notifyGeneric(prisma, accountId, title, message);
             return `Sent notification "${title}"`;
+        },
+    },
+
+    // The person on the event (a trigger that carries a userId) hears from you:
+    // a push to the devices they turned notifications on for, and a line on their
+    // own home page. A test run never messages anyone.
+    "person.message": {
+        configFields: [
+            { label: "Title", name: "title", required: true, type: "string" },
+            {
+                hint: "Use {{username}}, {{endsOn}} and {{daysLeft}} where the trigger has them.",
+                label: "Message",
+                name: "message",
+                required: true,
+                type: "text",
+            },
+        ],
+        description:
+            "A push to the devices they turned notifications on for, and a line on their home page. The run says how many it reached.",
+        label: "Message the person",
+        async run({ prisma, accountId, config, payload, test }) {
+            const title = interpolate(config.title, payload);
+            const text = interpolate(config.message, payload);
+            if (!payload.userId) {
+                throw new Error(
+                    "This event has no person to message - use a trigger about someone"
+                );
+            }
+            if (test) {
+                return `Test run: would message ${payload.username || "the person"} "${title}". Nobody was messaged.`;
+            }
+            const user = await prisma.user.findFirst({
+                select: { id: true, username: true },
+                where: { accountId, id: payload.userId },
+            });
+            if (!user) {
+                throw new Error("That person is no longer here");
+            }
+            if (!text.trim()) {
+                throw new Error("The message is empty");
+            }
+            const { messagePerson } = require("../personMessages");
+            const { reached, pushed } = await messagePerson(prisma, accountId, user.id, {
+                kind: "note",
+                text,
+                title,
+                url: "/user",
+            });
+            if (pushed > 0) {
+                return `Reached ${user.username}: ${pushed} device${pushed === 1 ? "" : "s"}, and a line on their home page`;
+            }
+            return reached
+                ? `Couldn’t reach ${user.username}: no devices with notifications on, line added to their home page`
+                : `Couldn’t reach ${user.username}: no devices with notifications on, and the home page line was not saved`;
         },
     },
 
@@ -934,12 +1032,12 @@ const ACTIONS = {
                     const result = await syncUserAddons(
                         prisma,
                         id,
-                        [],
                         false,
                         reqLike,
                         decrypt,
                         () => accountId,
-                        true
+                        true,
+                        { source: "automation" }
                     );
                     if (result?.success) {
                         synced++;
@@ -1040,6 +1138,11 @@ const ACTIONS = {
                 }
                 headers[key] = value;
             }
+            // Rule-written headers (API keys, tokens) belong to the URL the rule
+            // names; a redirect to another origin must not carry them along.
+            const customHeaderNames = Object.keys(headers).filter(
+                (h) => h.toLowerCase() !== "content-type"
+            );
 
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -1054,7 +1157,7 @@ const ACTIONS = {
                             method: "POST",
                             signal: controller.signal,
                         },
-                        policy
+                        { ...policy, dropHeadersCrossOrigin: customHeaderNames }
                     );
                 } catch (e) {
                     const refused = WEBHOOK_REFUSALS[e?.message];
@@ -1064,6 +1167,12 @@ const ACTIONS = {
                         });
                     }
                     throw e;
+                }
+                // Only the status matters; don't leave the response body open.
+                try {
+                    await res.body?.cancel();
+                } catch {
+                    // Cleanup is best effort.
                 }
                 if (!res.ok) {
                     throw new Error(`Webhook returned ${res.status}`);

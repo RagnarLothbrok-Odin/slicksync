@@ -22,6 +22,8 @@ import { SettingsNavigation } from "@/components/settings/SettingsNavigation";
 import { ThemesPanel } from "@/components/settings/ThemesPanel";
 import { Button, Card, ConfirmModal } from "@/components/ui";
 import { toast } from "@/components/ui/Toast";
+import { FollowCatalogsSetting } from "@/components/user/FollowCatalogsSetting";
+import { HistoryImportTile } from "@/components/user/HistoryImportTile";
 import { usePersonalPreferences } from "@/components/user/PersonalPreferences";
 import {
     PersonalDevicesPanel,
@@ -653,8 +655,16 @@ export default function UserSettingsPage() {
                         </div>
                         <div hidden={activeSection !== "sync"}>
                             <PersonalSyncPanel />
+                            <FollowCatalogsSetting
+                                authKey={authKey}
+                                userId={userId}
+                                variant="classic"
+                            />
                         </div>
                         <div hidden={activeSection !== "history"}>
+                            {userId && authKey && (
+                                <HistoryImportTile authKey={authKey} userId={userId} />
+                            )}
                             <PersonalHistoryPanel
                                 exporting={isExportingMyData}
                                 onExport={handleExportMyData}

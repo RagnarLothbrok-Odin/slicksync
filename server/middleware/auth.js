@@ -1,5 +1,7 @@
 // Auth and CSRF middlewares (factory-style for DI/testing)
 const { checkAccountClaims, pathNeedsLiveAccount } = require("../utils/auth");
+const { portalImageCookie, PORTAL_IMAGE_COOKIE } = require("../utils/portalImageCookie");
+const { markUsed } = require("../utils/lastUsed");
 
 module.exports.createAuthGate = function createAuthGate({
     INSTANCE_TYPE,
@@ -14,6 +16,7 @@ module.exports.createAuthGate = function createAuthGate({
     isProdEnv,
     jsonwebtoken,
     prisma,
+    DEFAULT_ACCOUNT_ID,
 }) {
     const jwt = jsonwebtoken || require("jsonwebtoken");
 
@@ -22,9 +25,21 @@ module.exports.createAuthGate = function createAuthGate({
     // portal sessions are signed with the same secret, and none of them may ever
     // open an account (see checkAccountClaims). An access token in the refresh
     // slot, or the other way round, is refused too.
+    //
+    // A private instance has one account, the default one (every request there
+    // resolves to it whatever the token says), so a token for any other account
+    // id is not a way in: a stray row, however it got made, must never
+    // authenticate as the owner.
     function accountToken(token, kind) {
         try {
-            return checkAccountClaims(jwt.verify(token, JWT_SECRET), [kind]);
+            const claims = checkAccountClaims(jwt.verify(token, JWT_SECRET), [kind]);
+            if (claims && INSTANCE_TYPE !== "public") {
+                const onlyId = DEFAULT_ACCOUNT_ID || require("../utils/config").DEFAULT_ACCOUNT_ID;
+                if (claims.accId !== onlyId) {
+                    return null;
+                }
+            }
+            return claims;
         } catch {
             return null;
         }
@@ -43,10 +58,12 @@ module.exports.createAuthGate = function createAuthGate({
     // And when the lookup itself fails the account is not allowed in either:
     // waving the token through would let a disabled or deleted account back in
     // whenever the database hiccups.
+    //
+    // The same lookup records the day the account was used (see lastUsed.js).
     async function refusalFor(accId) {
         try {
             const acct = await prisma.appAccount.findUnique({
-                select: { disabled: true },
+                select: { createdAt: true, disabled: true, id: true, lastActiveDay: true },
                 where: { id: accId },
             });
             if (!acct || acct.disabled) {
@@ -57,6 +74,7 @@ module.exports.createAuthGate = function createAuthGate({
                     status: 401,
                 };
             }
+            markUsed(prisma, acct);
             return null;
         } catch {
             return {
@@ -93,7 +111,7 @@ module.exports.createAuthGate = function createAuthGate({
             maxAge: 30 * 24 * 60 * 60 * 1000,
             path: "/",
             sameSite: isProdEnv() ? "strict" : "lax",
-            secure: isProdEnv(),
+            secure: isProdEnv() || res.req?.secure === true,
         });
         // Also refresh CSRF token when access token is refreshed
         if (randomCsrfToken) {
@@ -103,7 +121,7 @@ module.exports.createAuthGate = function createAuthGate({
                 maxAge: 30 * 24 * 60 * 60 * 1000, // Match access token expiration
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
         }
         req.appAccountId = rj.accId;
@@ -146,8 +164,10 @@ module.exports.createAuthGate = function createAuthGate({
         const checkAccount = !!prisma && (!allowlisted || pathNeedsLiveAccount(req.path));
 
         const cookies = parseCookies(req);
-        const accessCookie = cookies[cookieName("sfm_at")] || cookies.sfm_at;
-        const refreshCookie = cookies[cookieName("sfm_rt")] || cookies.sfm_rt;
+        // Only the name SlickSync sets: in production that is the __Host- one, which
+        // a sibling subdomain cannot plant; the bare name could be.
+        const accessCookie = cookies[cookieName("sfm_at")];
+        const refreshCookie = cookies[cookieName("sfm_rt")];
         const bearer = extractBearerToken(req);
         const token = bearer || accessCookie;
 
@@ -181,6 +201,23 @@ module.exports.createAuthGate = function createAuthGate({
             return next();
         }
 
+        // A person signed in to their own portal: pictures only.
+        if (prisma && portalImageCookie.covers(req.path)) {
+            const accId = await portalImageCookie.account(
+                cookies[PORTAL_IMAGE_COOKIE],
+                JWT_SECRET,
+                prisma
+            );
+            if (
+                accId &&
+                (INSTANCE_TYPE === "public" ||
+                    accId === (DEFAULT_ACCOUNT_ID || require("../utils/config").DEFAULT_ACCOUNT_ID))
+            ) {
+                req.appAccountId = accId;
+                return next();
+            }
+        }
+
         // If token verification fails and path is NOT allowlisted, 401
         if (token) {
             return res.status(401).json({ message: "Invalid or expired token" });
@@ -209,7 +246,7 @@ module.exports.createCsrfGuard = function createCsrfGuard({
             return next();
         }
         const cookies = parseCookies(req);
-        const csrfCookie = cookies[cookieName("sfm_csrf")] || cookies.sfm_csrf;
+        const csrfCookie = cookies[cookieName("sfm_csrf")];
         const header = req.headers["x-csrf-token"];
         if (!(csrfCookie && header) || String(header) !== String(csrfCookie)) {
             return res.status(403).json({ message: "Invalid CSRF token" });

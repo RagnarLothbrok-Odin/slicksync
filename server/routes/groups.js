@@ -11,7 +11,7 @@ const { handleDatabaseError: _handleDatabaseError, sendError } = require("../uti
 const { findGroupById } = require("../utils/helpers");
 const { responseUtils, dbUtils: _dbUtils } = require("../utils/routeUtils");
 const { createdAtFromCuid } = require("../utils/dateUtils");
-const { removeUserFromGroup, setGroupMembers } = require("../utils/helpers/database");
+const { removeUserFromGroup, setGroupMembers, idsInAccount } = require("../utils/helpers/database");
 
 // Export a function that returns the router, allowing dependency injection
 module.exports = ({
@@ -69,7 +69,27 @@ module.exports = ({
     // from "already synced" to the normal check, so the group's new order
     // never actually got pushed down - reported as addons/reorder silently
     // not syncing to local user accounts.
-    async function syncGroupUsers(groupId, req, { forcePush = false } = {}) {
+    // A Jellyfin server given to the group (utils/jellyfinHouseholdServers.js)
+    // never stops the addon sync.
+    async function syncHouseholdServers(prismaDep, accountId, groupId) {
+        try {
+            const changes = await require("../utils/jellyfinHouseholdServers").syncForGroup(
+                prismaDep,
+                accountId || "default",
+                groupId
+            );
+            for (const c of changes) {
+                if (c.action !== "failed") {
+                    console.log(`[JellyfinServers] ${c.server}: ${c.name} ${c.action}`);
+                }
+            }
+        } catch (e) {
+            console.warn("[JellyfinServers] group sync step failed:", e?.message);
+        }
+    }
+
+    // source: what started it, for each person's Sync history (utils/syncLog.js).
+    async function syncGroupUsers(groupId, req, { forcePush = false, source = "group_sync" } = {}) {
         // Load group with scoped account
         const group = await prisma.group.findFirst({
             select: { id: true, name: true, userIds: true },
@@ -78,6 +98,9 @@ module.exports = ({
         if (!group) {
             return { error: "Group not found", groupId };
         }
+
+        // Jellyfin servers given to this group: accounts for whoever is in it.
+        await syncHouseholdServers(prisma, getAccountId(req), groupId);
 
         // Parse userIds array from stored JSON
         let userIds = [];
@@ -229,13 +252,12 @@ module.exports = ({
                 const result = await syncUserAddons(
                     prisma,
                     uid,
-                    [],
                     unsafeMode,
                     req,
                     decrypt,
                     getAccountId,
                     useCustomFields,
-                    { force: forcePush }
+                    { force: forcePush, groupName: group.name || null, source }
                 );
                 if (result?.success) {
                     synced++;
@@ -400,7 +422,10 @@ module.exports = ({
             // Find the original group
             const originalGroup = await prisma.group.findFirst({
                 include: {
-                    addons: { include: { addon: true } },
+                    addons: {
+                        include: { addon: true },
+                        where: { addon: { accountId: getAccountId(req) } },
+                    },
                 },
                 where: {
                     accountId: getAccountId(req),
@@ -466,7 +491,10 @@ module.exports = ({
 
             const group = await prisma.group.findFirst({
                 include: {
-                    addons: { include: { addon: true } },
+                    addons: {
+                        include: { addon: true },
+                        where: { addon: { accountId: getAccountId(req) } },
+                    },
                 },
                 where: {
                     accountId: getAccountId(req),
@@ -651,7 +679,10 @@ module.exports = ({
             const { period = "30d" } = req.query;
 
             const group = await findGroupById(prisma, id, accountId, {
-                addons: { include: { addon: true }, where: { isEnabled: true } },
+                addons: {
+                    include: { addon: true },
+                    where: { addon: { accountId }, isEnabled: true },
+                },
             });
             if (!group) {
                 return sendError(res, 404, "Group not found");
@@ -774,6 +805,21 @@ module.exports = ({
                 return responseUtils.notFound(res, "Group");
             }
 
+            // Every addon must be this account's own: a foreign id would link
+            // another household's addon (and its url) into this group. Checked
+            // before anything is written.
+            if (
+                addonIds !== undefined &&
+                !(await idsInAccount(
+                    prisma,
+                    "addon",
+                    Array.isArray(addonIds) ? addonIds : [],
+                    getAccountId(req)
+                ))
+            ) {
+                return responseUtils.badRequest(res, "One or more addons were not found");
+            }
+
             // Update basic fields (ignore empty strings)
             const nextName = typeof name === "string" && name.trim() === "" ? undefined : name;
             const nextDesc =
@@ -892,7 +938,19 @@ module.exports = ({
             }
 
             // Into the Trash first (30-day undo) - archive failure aborts the delete.
-            await require("../utils/trash").archiveGroupDelete(prisma, getAccountId(req), id);
+            const trashed = await require("../utils/trash").archiveGroupDelete(
+                prisma,
+                getAccountId(req),
+                id
+            );
+
+            // Its limits go, and anyone its "Switch everyone off" took off comes back.
+            const gone = await require("../utils/groupLimits")
+                .forgetGroup(prisma, getAccountId(req), id)
+                .catch((e) => {
+                    console.warn("[groups] limits kept after delete:", e?.message);
+                    return null;
+                });
 
             await prisma.$transaction([
                 // GroupMember model removed - using JSON arrays instead
@@ -906,7 +964,18 @@ module.exports = ({
                 }),
             ]);
 
-            return res.json({ message: "Group deleted and users/addons detached" });
+            // Members stop being covered by it: their pauses follow what's left.
+            if (gone) {
+                require("../utils/groupLimits")
+                    .reapplyMembers(prisma, getAccountId(req), gone)
+                    .catch(() => undefined);
+            }
+
+            // trashId: the page's Undo restores it from the Trash.
+            return res.json({
+                message: "Group deleted and users/addons detached",
+                trashId: trashed?.id ?? null,
+            });
         } catch (error) {
             console.error("Error deleting group:", error);
             if (error.code === "P2025") {
@@ -940,20 +1009,22 @@ module.exports = ({
 
             // Only an actual removal is archived - removing someone who wasn't in
             // the group would otherwise leave a no-op undo entry in the Trash.
+            let trashId = null;
             if (updatedUserIds.length !== currentUserIds.length) {
-                await require("../utils/trash").archiveMembershipRemoval(
+                const trashed = await require("../utils/trash").archiveMembershipRemoval(
                     prisma,
                     getAccountId(req),
                     groupId,
                     userId
                 );
+                trashId = trashed?.id ?? null;
             }
 
             // Removed from the list as it is when the write happens, not the copy
             // read above, so someone added in between is not lost with it.
             await removeUserFromGroup(prisma, userId, groupId, req);
 
-            res.json({ message: "User removed from group successfully" });
+            res.json({ message: "User removed from group successfully", trashId });
         } catch (error) {
             console.error("Error removing user from group:", error);
             res.status(500).json({
@@ -1221,7 +1292,7 @@ module.exports = ({
             // order, and the normal alreadySynced check can't tell that apart from
             // a no-op (see syncGroupUsers's own comment).
             console.log(`[Reorder] Success. Triggering group sync for ${groupId}`);
-            syncGroupUsers(groupId, req, { forcePush: true }).catch((e) =>
+            syncGroupUsers(groupId, req, { forcePush: true, source: "group_change" }).catch((e) =>
                 console.error("Post-reorder group sync failed:", e.message)
             );
 
@@ -1584,7 +1655,12 @@ module.exports = ({
         try {
             const { id } = req.params;
             const group = await prisma.group.findFirst({
-                include: { addons: { include: { addon: true } } },
+                include: {
+                    addons: {
+                        include: { addon: true },
+                        where: { addon: { accountId: getAccountId(req) } },
+                    },
+                },
                 where: { accountId: getAccountId(req), id },
             });
             if (!group) {
@@ -1720,6 +1796,152 @@ module.exports = ({
         }
     });
 
+    // Limits for everyone in a group (utils/groupLimits.js): a daily limit and
+    // bedtime, an age limit, and one switch that takes everyone off.
+    const limitsRoute = (method, path, fn, fallback) =>
+        router[method](path, async (req, res) => {
+            try {
+                res.json(
+                    await fn(
+                        require("../utils/groupLimits"),
+                        getAccountId(req),
+                        String(req.params.id),
+                        req.body || {}
+                    )
+                );
+            } catch (error) {
+                console.error(`Error on group limits ${path}:`, error);
+                res.status(error.status || 500).json({
+                    message: error.status ? error.message : fallback,
+                });
+            }
+        });
+    const deps = { decrypt };
+    // What Switch everyone off does to addons (groupLimits.useSwitchAddonHooks):
+    // off clears them from Stremio or Nuvio like an ended membership; back on
+    // syncs the person, which puts their groups' addons back. Syncs skip anyone
+    // switched off, so nothing returns while the switch is on.
+    require("../utils/groupLimits").useSwitchAddonHooks({
+        clear: async (accountId, userId) => {
+            const user = await prisma.user.findFirst({
+                select: {
+                    accountId: true,
+                    id: true,
+                    nuvioRefreshToken: true,
+                    nuvioUserId: true,
+                    providerType: true,
+                    stremioAuthKey: true,
+                },
+                where: { accountId, id: userId },
+            });
+            if (!user || user.providerType === "jellyfin") {
+                return;
+            }
+            const { resetUserAddons } = require("../utils/userExpiration");
+            const r = await resetUserAddons(user, decrypt, null, createProvider);
+            if (!r?.success && r?.error !== "User not connected to a provider") {
+                console.warn(`[GroupSwitch] could not clear ${userId}:`, r?.error);
+            }
+        },
+        restore: async (accountId, userId, groupName) => {
+            const user = await prisma.user.findFirst({
+                select: { isActive: true, providerType: true },
+                where: { accountId, id: userId },
+            });
+            if (!user || user.isActive === false || user.providerType === "jellyfin") {
+                return;
+            }
+            let unsafeMode = false;
+            let useCustomFields = true;
+            try {
+                const acct = await prisma.appAccount.findFirst({
+                    select: { sync: true },
+                    where: { id: accountId },
+                });
+                let cfg = acct?.sync;
+                if (typeof cfg === "string") {
+                    try {
+                        cfg = JSON.parse(cfg);
+                    } catch {
+                        cfg = null;
+                    }
+                }
+                if (cfg && typeof cfg.safe === "boolean") {
+                    unsafeMode = !cfg.safe;
+                }
+                if (cfg && typeof cfg.useCustomFields === "boolean") {
+                    useCustomFields = cfg.useCustomFields;
+                } else if (cfg && typeof cfg.useCustomNames === "boolean") {
+                    useCustomFields = cfg.useCustomNames;
+                }
+            } catch {
+                // Ignore malformed optional data.
+            }
+            const { syncUserAddons } = require("./users");
+            const req = { appAccountId: accountId, body: {}, headers: {} };
+            await syncUserAddons(
+                prisma,
+                userId,
+                unsafeMode,
+                req,
+                decrypt,
+                getAccountId,
+                useCustomFields,
+                { groupName: groupName || null, source: "group_change" }
+            );
+        },
+    });
+    // Which groups set a limit, for the Limits pills on the Groups list.
+    limitsRoute(
+        "get",
+        "/limits/overview",
+        (g, acc) => g.groupOverview(prisma, acc),
+        "Could not read the limits"
+    );
+    limitsRoute(
+        "get",
+        "/:id/screen-time",
+        (g, acc, id) => g.getGroupScreenTime(prisma, acc, id, deps),
+        "Could not read the group’s daily limit"
+    );
+    limitsRoute(
+        "put",
+        "/:id/screen-time",
+        (g, acc, id, body) => g.setGroupScreenTime(prisma, acc, id, body.limit ?? null, deps),
+        "Could not set the group’s daily limit"
+    );
+    limitsRoute(
+        "get",
+        "/:id/age-limit",
+        (g, acc, id) => g.getGroupAge(prisma, acc, id),
+        "Could not read the group’s age limit"
+    );
+    limitsRoute(
+        "put",
+        "/:id/age-limit",
+        (g, acc, id, body) =>
+            g.setGroupAge(
+                prisma,
+                acc,
+                id,
+                { blockUnrated: body.blockUnrated, value: body.value ?? null },
+                deps
+            ),
+        "Could not set the group’s age limit"
+    );
+    limitsRoute(
+        "get",
+        "/:id/switch-off",
+        (g, acc, id) => g.getSwitchOff(prisma, acc, id),
+        "Could not read the switch"
+    );
+    limitsRoute(
+        "put",
+        "/:id/switch-off",
+        (g, acc, id, body) => g.setSwitchOff(prisma, acc, id, body.on === true),
+        "Could not switch the group"
+    );
+
     // Update activity visibility for a group
     router.patch("/:id/activity-visibility", async (req, res) => {
         try {
@@ -1811,7 +2033,7 @@ module.exports = ({
 
             for (const group of groups) {
                 try {
-                    const result = await syncGroupUsers(group.id, req);
+                    const result = await syncGroupUsers(group.id, req, { source: "sync_all" });
                     if (result?.error) {
                         failedGroups++;
                     } else {
@@ -1849,7 +2071,8 @@ module.exports = ({
         _scopedWhereDep,
         decryptDep,
         groupId,
-        reqDep
+        reqDep,
+        { source } = {}
     ) {
         // Load group
         const group = await prismaDep.group.findFirst({
@@ -1859,6 +2082,7 @@ module.exports = ({
         if (!group) {
             return { error: "Group not found", groupId };
         }
+        await syncHouseholdServers(prismaDep, getAccountIdDep(reqDep), groupId);
         // Parse users
         let userIds = [];
         try {
@@ -1940,12 +2164,15 @@ module.exports = ({
                 const r = await syncUserAddons(
                     prismaDep,
                     uid,
-                    [],
                     unsafeMode,
                     reqDep,
                     decryptDep,
                     getAccountIdDep,
-                    useCustomFields
+                    useCustomFields,
+                    {
+                        groupName: group.name || null,
+                        source: source || reqDep?.syncSource || "group_change",
+                    }
                 );
                 if (r?.success) {
                     synced++;

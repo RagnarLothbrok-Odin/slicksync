@@ -1,7 +1,9 @@
 const express = require("express");
 const { logProxyRequest } = require("../utils/proxyLogger");
 const streamProxyFactory = require("./streamProxy");
+const { isSafeContentType, applyProxiedBodyHeaders } = streamProxyFactory;
 const { safeFetch, instancePolicy } = require("../utils/safeUrl");
+const { readBounded } = require("../utils/boundedBody");
 
 // In-memory cache for proxied responses (60s TTL).
 //
@@ -17,6 +19,10 @@ const CACHE_MAX_ENTRIES = 500;
 const CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 const CACHE_SWEEP_MS = 60 * 1000;
+// An addon's reply is read up to this size and for this long at most: the
+// process is shared, so one endless or huge reply must not hold it.
+const UPSTREAM_MAX_BYTES = 25 * 1024 * 1024;
+const UPSTREAM_TIMEOUT_MS = 30 * 1000;
 let _cacheBytes = 0;
 
 function sizeOf(data) {
@@ -186,6 +192,7 @@ module.exports = ({ prisma, decrypt, getAccountId: _getAccountId, getServerKey }
             if (addon) {
                 try {
                     logProxyRequest({
+                        accountId: addon.accountId,
                         addon,
                         cacheHit: false,
                         error: errorMessage,
@@ -281,7 +288,7 @@ module.exports = ({ prisma, decrypt, getAccountId: _getAccountId, getServerKey }
                 uuid
             );
 
-            res.set("Content-Type", "application/json");
+            res.set("Content-Type", applyProxiedBodyHeaders(res, "application/json"));
             res.send(rewrittenManifest);
         } catch (error) {
             console.error("Error serving proxy manifest:", error);
@@ -307,6 +314,7 @@ module.exports = ({ prisma, decrypt, getAccountId: _getAccountId, getServerKey }
             if (addon) {
                 try {
                     logProxyRequest({
+                        accountId: addon.accountId,
                         addon,
                         cacheHit,
                         error: errorMessage,
@@ -397,7 +405,7 @@ module.exports = ({ prisma, decrypt, getAccountId: _getAccountId, getServerKey }
             const cached = getCachedProxy(cacheKey);
             if (cached) {
                 cacheHit = true;
-                res.set("Content-Type", cached.contentType);
+                res.set("Content-Type", applyProxiedBodyHeaders(res, cached.contentType));
                 res.set("X-Proxy-Cache", "HIT");
                 res.send(cached.data);
                 return;
@@ -419,6 +427,7 @@ module.exports = ({ prisma, decrypt, getAccountId: _getAccountId, getServerKey }
                             "User-Agent": "SlickSync-Proxy/1.0",
                         },
                         method: req.method,
+                        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
                     },
                     instancePolicy()
                 );
@@ -446,10 +455,20 @@ module.exports = ({ prisma, decrypt, getAccountId: _getAccountId, getServerKey }
             // kind that is big and is not asked for twice in a minute.
             let cacheable = false;
 
-            // Only rewrite URLs for JSON and text content types
-            if (contentType.includes("json") || contentType.includes("text")) {
+            // Only rewrite URLs for JSON and text content types. A type that is not
+            // safe to show on our origin (HTML, JS, SVG...) is not read as text: it
+            // goes out as an attachment below and is never cached.
+            if (
+                isSafeContentType(contentType) &&
+                (contentType.includes("json") || contentType.includes("text"))
+            ) {
                 cacheable = true;
-                const text = await upstreamResponse.text();
+                const text = (
+                    await readBounded(upstreamResponse, {
+                        maxBytes: UPSTREAM_MAX_BYTES,
+                        timeoutMs: UPSTREAM_TIMEOUT_MS,
+                    })
+                ).toString("utf8");
                 let processedData = rewriteUrls(text, originalBaseUrl, proxyBaseUrl, uuid);
 
                 // If this is a stream response, encrypt stream URLs to hide them from clients
@@ -472,7 +491,10 @@ module.exports = ({ prisma, decrypt, getAccountId: _getAccountId, getServerKey }
                 responseData = processedData;
             } else {
                 // For binary content, pass through as-is
-                responseData = Buffer.from(await upstreamResponse.arrayBuffer());
+                responseData = await readBounded(upstreamResponse, {
+                    maxBytes: UPSTREAM_MAX_BYTES,
+                    timeoutMs: UPSTREAM_TIMEOUT_MS,
+                });
             }
 
             // Cache the response (only for GET requests)
@@ -480,12 +502,20 @@ module.exports = ({ prisma, decrypt, getAccountId: _getAccountId, getServerKey }
                 setCachedProxy(cacheKey, responseData, contentType);
             }
 
-            res.set("Content-Type", contentType);
+            res.set("Content-Type", applyProxiedBodyHeaders(res, contentType));
             res.set("X-Proxy-Cache", "MISS");
             res.send(responseData);
         } catch (error) {
             console.error("Error proxying request:", error);
             errorMessage = error?.message || "Internal server error";
+            // A reply that stalls mid-body is cut off by the fetch's own deadline, which ends the stream as 'aborted'.
+            if (
+                ["BODY_TOO_LARGE", "BODY_TIMEOUT", "ECONNRESET"].includes(error?.code) ||
+                ["TimeoutError", "AbortError"].includes(error?.name) ||
+                error?.message === "aborted"
+            ) {
+                return res.status(502).json({ error: "Upstream reply was too large or too slow" });
+            }
             res.status(500).json({ error: "Internal server error" });
         }
     });

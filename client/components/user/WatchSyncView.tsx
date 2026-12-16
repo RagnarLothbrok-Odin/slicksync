@@ -17,7 +17,9 @@ import {
     ArrowUturnLeftIcon,
     CheckIcon,
     ChevronDownIcon,
+    ClockIcon,
     MagnifyingGlassIcon,
+    QuestionMarkCircleIcon,
     ShieldCheckIcon,
 } from "@heroicons/react/24/outline";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -25,11 +27,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
 import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection } from "@/components/layout/PageContainer";
-import { Button } from "@/components/ui";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { Button, Modal } from "@/components/ui";
 import { SelectionCheckbox } from "@/components/ui/SelectionCheckbox";
 import { toast } from "@/components/ui/Toast";
 import { UserAvatar } from "@/components/ui/UserAvatar";
 import { KeepInStepCard } from "@/components/user/KeepInStepCard";
+import { V2DetailHead } from "@/components/v2/V2Detail";
 import {
     api,
     type WatchCopyHas,
@@ -40,7 +44,9 @@ import {
     type WatchCopyRun,
     type WatchCopySide,
 } from "@/lib/api";
+import { usePageDesign } from "@/lib/arrange";
 import { useCoarsePointer } from "@/lib/hooks/useCoarsePointer";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLayoutMode } from "@/lib/layout-mode";
 import { cachedImageUrl } from "@/lib/posterUrl";
 
@@ -112,6 +118,28 @@ const SINCE = [
     { days: 90, label: "the last 3 months" },
     { days: 365, label: "the last year" },
 ];
+
+// On TV the wrapped control becomes D-pad reachable (OK = the same handler as
+// its click); everywhere else it renders exactly as it did.
+function Tv({
+    on,
+    onEnter,
+    focusKey,
+    children,
+}: {
+    on: boolean;
+    onEnter: () => void;
+    focusKey?: string;
+    children: React.ReactNode;
+}) {
+    return on ? (
+        <TVFocusable focusKey={focusKey} onEnterPress={onEnter}>
+            {children}
+        </TVFocusable>
+    ) : (
+        children
+    );
+}
 
 function Logo({ kind, size = 40 }: { kind: string; size?: number }) {
     const look = PROVIDER_LOOK[kind] || PROVIDER_LOOK.jellyfin;
@@ -262,6 +290,8 @@ function SidePicker({
     title: string;
     onPick: (side: string) => void;
 }) {
+    const isTV = useIsTV();
+    const searchRef = useRef<HTMLInputElement>(null);
     const [search, setSearch] = useState("");
     const q = search.trim().toLowerCase();
     const shownOthers = others.filter(
@@ -274,37 +304,47 @@ function SidePicker({
         const disabled = side === other;
         const active = side === current;
         return (
-            <button
-                className="flex w-full items-center gap-2.5 rounded-xl border px-2 py-1.5 text-left transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
-                disabled={disabled}
+            <Tv
                 key={side}
-                onClick={() => onPick(side)}
-                style={{
-                    background: active
-                        ? "color-mix(in srgb, var(--color-primary) 12%, transparent)"
-                        : undefined,
-                    borderColor: active ? "var(--color-primary)" : "transparent",
+                on={isTV}
+                onEnter={() => {
+                    if (!disabled) {
+                        onPick(side);
+                    }
                 }}
-                type="button"
             >
-                {profile ? (
-                    <ProfilePic kind={kind} person={person} profile={profile} size={26} />
-                ) : (
-                    <Logo kind={kind} size={26} />
-                )}
-                <span className="flex-1 truncate text-default text-sm">{label}</span>
-                {disabled && (
-                    <span className="text-subtle text-xs">
-                        {title === "Copy to…" ? "copying from" : "copying to"}
-                    </span>
-                )}
-                {active && <CheckIcon className="h-4 w-4 text-primary" />}
-            </button>
+                <button
+                    className="flex w-full items-center gap-2.5 rounded-xl border px-2 py-1.5 text-left transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={disabled}
+                    onClick={() => onPick(side)}
+                    style={{
+                        background: active
+                            ? "color-mix(in srgb, var(--color-primary) 12%, transparent)"
+                            : undefined,
+                        borderColor: active ? "var(--color-primary)" : "transparent",
+                    }}
+                    type="button"
+                >
+                    {profile ? (
+                        <ProfilePic kind={kind} person={person} profile={profile} size={26} />
+                    ) : (
+                        <Logo kind={kind} size={26} />
+                    )}
+                    <span className="flex-1 truncate text-default text-sm">{label}</span>
+                    {disabled && (
+                        <span className="text-subtle text-xs">
+                            {title === "Copy to…" ? "copying from" : "copying to"}
+                        </span>
+                    )}
+                    {active && <CheckIcon className="h-4 w-4 text-primary" />}
+                </button>
+            </Tv>
         );
     };
     return (
         <div
             className="absolute right-0 left-0 z-30 mt-2 max-h-[70vh] overflow-y-auto rounded-2xl border border-default p-3 shadow-2xl sm:right-auto sm:w-[22rem]"
+            data-mh-root=""
             style={{ background: "var(--color-surface)" }}
         >
             <div className="mb-1 font-semibold text-sm">{title}</div>
@@ -330,53 +370,67 @@ function SidePicker({
                 <>
                     <div className="mt-3 mb-1 text-subtle text-xs">Other people</div>
                     {others.length > 5 && (
-                        <input
-                            className="mb-1.5 w-full rounded-lg border border-default bg-transparent px-2.5 py-1.5 text-default text-sm outline-none placeholder:text-muted"
-                            onChange={(e) => setSearch(e.target.value)}
-                            placeholder="Search people"
-                            value={search}
-                        />
+                        <Tv on={isTV} onEnter={() => searchRef.current?.focus()}>
+                            <input
+                                className="mb-1.5 w-full rounded-lg border border-default bg-transparent px-2.5 py-1.5 text-default text-sm outline-none placeholder:text-muted"
+                                onChange={(e) => setSearch(e.target.value)}
+                                placeholder="Search people"
+                                ref={searchRef}
+                                value={search}
+                            />
+                        </Tv>
                     )}
                     {shownOthers.map((o) => {
                         const disabled = o.side === other;
                         const active = o.side === current;
                         const pill = PROVIDER_PILL[o.kind] || PROVIDER_PILL.jellyfin;
                         return (
-                            <button
-                                className="flex w-full items-center gap-2.5 rounded-xl border px-2 py-1.5 text-left transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
-                                disabled={disabled}
+                            <Tv
                                 key={o.side}
-                                onClick={() => onPick(o.side)}
-                                style={{
-                                    background: active
-                                        ? "color-mix(in srgb, var(--color-primary) 12%, transparent)"
-                                        : undefined,
-                                    borderColor: active ? "var(--color-primary)" : "transparent",
+                                on={isTV}
+                                onEnter={() => {
+                                    if (!disabled) {
+                                        onPick(o.side);
+                                    }
                                 }}
-                                type="button"
                             >
-                                <ProfilePic
-                                    kind={o.kind}
-                                    person={o.person || null}
-                                    profile={null}
-                                    size={26}
-                                />
-                                <span className="min-w-0 flex-1 truncate text-default text-sm">
-                                    {o.person?.username}
-                                </span>
-                                {o.detail && (
-                                    <span className="whitespace-nowrap text-subtle text-xs">
-                                        {o.detail}
-                                    </span>
-                                )}
-                                <span
-                                    className="whitespace-nowrap rounded-full px-2 py-0.5 text-[10px]"
-                                    style={{ background: pill.bg, color: pill.fg }}
+                                <button
+                                    className="flex w-full items-center gap-2.5 rounded-xl border px-2 py-1.5 text-left transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
+                                    disabled={disabled}
+                                    onClick={() => onPick(o.side)}
+                                    style={{
+                                        background: active
+                                            ? "color-mix(in srgb, var(--color-primary) 12%, transparent)"
+                                            : undefined,
+                                        borderColor: active
+                                            ? "var(--color-primary)"
+                                            : "transparent",
+                                    }}
+                                    type="button"
                                 >
-                                    {o.name}
-                                </span>
-                                {active && <CheckIcon className="h-4 w-4 text-primary" />}
-                            </button>
+                                    <ProfilePic
+                                        kind={o.kind}
+                                        person={o.person || null}
+                                        profile={null}
+                                        size={26}
+                                    />
+                                    <span className="min-w-0 flex-1 truncate text-default text-sm">
+                                        {o.person?.username}
+                                    </span>
+                                    {o.detail && (
+                                        <span className="whitespace-nowrap text-subtle text-xs">
+                                            {o.detail}
+                                        </span>
+                                    )}
+                                    <span
+                                        className="whitespace-nowrap rounded-full px-2 py-0.5 text-[10px]"
+                                        style={{ background: pill.bg, color: pill.fg }}
+                                    >
+                                        {o.name}
+                                    </span>
+                                    {active && <CheckIcon className="h-4 w-4 text-primary" />}
+                                </button>
+                            </Tv>
                         );
                     })}
                     {shownOthers.length === 0 && (
@@ -414,6 +468,7 @@ function Slot({
     compact: boolean;
 }) {
     const owner = choice?.sideInfo.person || person;
+    const isTV = useIsTV();
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
     const close = useCallback(() => setOpen(false), []);
@@ -427,75 +482,80 @@ function Slot({
             >
                 {direction === "from" ? "COPY FROM" : "COPY TO"}
             </div>
-            <button
-                aria-expanded={open}
-                className={`flex w-full items-center gap-3 rounded-[18px] text-left ${choice ? "slot-on" : "slot-off"}`}
-                onClick={() => setOpen((o) => !o)}
-                style={
-                    choice
-                        ? ({ "--slot": color, padding: compact ? 12 : 16 } as React.CSSProperties)
-                        : ({
-                              "--slot": color,
-                              justifyContent: "center",
-                              minHeight: compact ? 72 : 88,
-                              padding: compact ? 12 : 16,
-                          } as React.CSSProperties)
-                }
-                type="button"
-            >
-                {choice ? <Logo kind={choice.sideInfo.kind} size={compact ? 40 : 48} /> : null}
-                {!choice && (
-                    <span
-                        className="flex items-center gap-1.5 font-semibold text-default"
-                        style={{ fontSize: compact ? 15 : 16 }}
-                    >
-                        Pick a sign-in
-                        <ChevronDownIcon className="h-4 w-4 opacity-70" />
-                    </span>
-                )}
-                {choice && (
-                    <span className="min-w-0 flex-1">
+            <Tv on={isTV} onEnter={() => setOpen((o) => !o)}>
+                <button
+                    aria-expanded={open}
+                    className={`flex w-full items-center gap-3 rounded-[18px] text-left ${choice ? "slot-on" : "slot-off"}`}
+                    onClick={() => setOpen((o) => !o)}
+                    style={
+                        choice
+                            ? ({
+                                  "--slot": color,
+                                  padding: compact ? 12 : 16,
+                              } as React.CSSProperties)
+                            : ({
+                                  "--slot": color,
+                                  justifyContent: "center",
+                                  minHeight: compact ? 72 : 88,
+                                  padding: compact ? 12 : 16,
+                              } as React.CSSProperties)
+                    }
+                    type="button"
+                >
+                    {choice ? <Logo kind={choice.sideInfo.kind} size={compact ? 40 : 48} /> : null}
+                    {!choice && (
                         <span
-                            className="block font-semibold text-default"
+                            className="flex items-center gap-1.5 font-semibold text-default"
                             style={{ fontSize: compact ? 15 : 16 }}
                         >
-                            {choice?.sideInfo.name || "Pick a sign-in"}
+                            Pick a sign-in
+                            <ChevronDownIcon className="h-4 w-4 opacity-70" />
                         </span>
-                        <span className="block truncate text-muted text-xs">
-                            {[
-                                choice?.sideInfo.detail,
-                                count === null ? null : `${count.toLocaleString()} titles`,
-                            ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                        </span>
-                        {choice && (choice.profileName || person) && (
-                            <span className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full border border-default bg-surface-hover py-0.5 pr-2 pl-0.5">
-                                <ProfilePic
-                                    kind={choice.sideInfo.kind}
-                                    person={owner}
-                                    profile={choice.profile}
-                                    size={20}
-                                />
-                                <span className="truncate text-default text-xs">
-                                    {choice.profileName
-                                        ? `Profile: ${choice.profileName}`
-                                        : owner?.username}
-                                </span>
-                                {choice.profileName && (
-                                    <ChevronDownIcon className="h-3 w-3 opacity-60" />
-                                )}
+                    )}
+                    {choice && (
+                        <span className="min-w-0 flex-1">
+                            <span
+                                className="block font-semibold text-default"
+                                style={{ fontSize: compact ? 15 : 16 }}
+                            >
+                                {choice?.sideInfo.name || "Pick a sign-in"}
                             </span>
-                        )}
-                    </span>
-                )}
-                {choice && (
-                    <span className="flex shrink-0 items-center gap-1 text-muted text-xs">
-                        Change
-                        <ChevronDownIcon className="h-3 w-3" />
-                    </span>
-                )}
-            </button>
+                            <span className="block truncate text-muted text-xs">
+                                {[
+                                    choice?.sideInfo.detail,
+                                    count == null ? null : `${count.toLocaleString()} titles`,
+                                ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                            </span>
+                            {choice && (choice.profileName || person) && (
+                                <span className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full border border-default bg-surface-hover py-0.5 pr-2 pl-0.5">
+                                    <ProfilePic
+                                        kind={choice.sideInfo.kind}
+                                        person={owner}
+                                        profile={choice.profile}
+                                        size={20}
+                                    />
+                                    <span className="truncate text-default text-xs">
+                                        {choice.profileName
+                                            ? `Profile: ${choice.profileName}`
+                                            : owner?.username}
+                                    </span>
+                                    {choice.profileName && (
+                                        <ChevronDownIcon className="h-3 w-3 opacity-60" />
+                                    )}
+                                </span>
+                            )}
+                        </span>
+                    )}
+                    {choice && (
+                        <span className="flex shrink-0 items-center gap-1 text-muted text-xs">
+                            Change
+                            <ChevronDownIcon className="h-3 w-3" />
+                        </span>
+                    )}
+                </button>
+            </Tv>
             {open && (
                 <SidePicker
                     current={choice?.side || ""}
@@ -515,46 +575,66 @@ function Slot({
 }
 
 function OtherChip({ side, onUse }: { side: WatchCopySide; onUse: (role: "from" | "to") => void }) {
+    const isTV = useIsTV();
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
     const close = useCallback(() => setOpen(false), []);
     useDismiss(open, ref, close);
     return (
         <div className="relative" ref={ref}>
-            <button
-                className="inline-flex items-center gap-2 rounded-full border border-default border-dashed py-1.5 pr-3 pl-1.5"
-                onClick={() => setOpen((o) => !o)}
-                type="button"
-            >
-                <Logo kind={side.kind} size={24} />
-                <span className="text-default text-xs">{side.name}</span>
-            </button>
+            <Tv on={isTV} onEnter={() => setOpen((o) => !o)}>
+                <button
+                    className="inline-flex items-center gap-2 rounded-full border border-default border-dashed py-1.5 pr-3 pl-1.5"
+                    onClick={() => setOpen((o) => !o)}
+                    type="button"
+                >
+                    <Logo kind={side.kind} size={24} />
+                    <span className="text-default text-xs">{side.name}</span>
+                </button>
+            </Tv>
             {open && (
                 <div
                     className="absolute left-0 z-30 mt-2 flex min-w-[9rem] flex-col rounded-xl border border-default p-1.5 shadow-2xl"
+                    data-mh-root=""
                     style={{ background: "var(--color-surface)" }}
                 >
-                    <button
-                        className="rounded-lg px-3 py-1.5 text-left text-sm hover:bg-surface-hover"
-                        onClick={() => {
+                    <Tv
+                        on={isTV}
+                        onEnter={() => {
                             onUse("from");
                             setOpen(false);
                         }}
-                        style={{ color: FROM_C }}
-                        type="button"
                     >
-                        Use as From
-                    </button>
-                    <button
-                        className="rounded-lg px-3 py-1.5 text-left text-primary text-sm hover:bg-surface-hover"
-                        onClick={() => {
+                        <button
+                            className="rounded-lg px-3 py-1.5 text-left text-sm hover:bg-surface-hover"
+                            onClick={() => {
+                                onUse("from");
+                                setOpen(false);
+                            }}
+                            style={{ color: FROM_C }}
+                            type="button"
+                        >
+                            Use as From
+                        </button>
+                    </Tv>
+                    <Tv
+                        on={isTV}
+                        onEnter={() => {
                             onUse("to");
                             setOpen(false);
                         }}
-                        type="button"
                     >
-                        Use as To
-                    </button>
+                        <button
+                            className="rounded-lg px-3 py-1.5 text-left text-primary text-sm hover:bg-surface-hover"
+                            onClick={() => {
+                                onUse("to");
+                                setOpen(false);
+                            }}
+                            type="button"
+                        >
+                            Use as To
+                        </button>
+                    </Tv>
                 </div>
             )}
         </div>
@@ -572,17 +652,27 @@ function OptionChip({
     children: React.ReactNode;
     disabled?: boolean;
 }) {
+    const isTV = useIsTV();
     return (
-        <button
-            // The chosen look is a class, never inline - see .sync-chip-on in globals.css.
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-default text-xs disabled:opacity-40 ${on ? "sync-chip-on" : "sync-chip-off"}`}
-            disabled={disabled}
-            onClick={onClick}
-            type="button"
+        <Tv
+            on={isTV}
+            onEnter={() => {
+                if (!disabled) {
+                    onClick();
+                }
+            }}
         >
-            {on && <CheckIcon className="h-3.5 w-3.5" />}
-            {children}
-        </button>
+            <button
+                // The chosen look is a class, never inline - see .sync-chip-on in globals.css.
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-default text-xs disabled:opacity-40 ${on ? "sync-chip-on" : "sync-chip-off"}`}
+                disabled={disabled}
+                onClick={onClick}
+                type="button"
+            >
+                {on && <CheckIcon className="h-3.5 w-3.5" />}
+                {children}
+            </button>
+        </Tv>
     );
 }
 
@@ -600,6 +690,7 @@ function MatchPicker({
     const [list, setList] = useState<
         { id: string; name: string; year: string | null; poster: string | null }[] | null
     >(null);
+    const isTV = useIsTV();
     const ref = useRef<HTMLDivElement>(null);
     useDismiss(true, ref, onClose);
     useEffect(() => {
@@ -610,6 +701,7 @@ function MatchPicker({
     return (
         <div
             className="absolute top-[60%] left-0 z-30 w-72 rounded-2xl border border-default p-3 shadow-2xl"
+            data-mh-root=""
             ref={ref}
             style={{ background: "var(--color-surface)" }}
         >
@@ -621,31 +713,33 @@ function MatchPicker({
                 </div>
             )}
             {list?.map((c) => (
-                <button
-                    className="mt-1.5 flex w-full items-center gap-2.5 rounded-xl border border-default bg-surface-hover p-2 text-left hover:border-primary"
-                    key={c.id}
-                    onClick={() => onPick(c.id)}
-                    type="button"
-                >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    {c.poster ? (
-                        <img
-                            alt=""
-                            className="h-[45px] w-[30px] rounded-md object-cover"
-                            height={45}
-                            src={c.poster}
-                            width={30}
-                        />
-                    ) : (
-                        <span className="h-[45px] w-[30px] rounded-md bg-surface" />
-                    )}
-                    <span className="min-w-0">
-                        <span className="block truncate font-semibold text-default text-sm">
-                            {c.name}
+                <Tv key={c.id} on={isTV} onEnter={() => onPick(c.id)}>
+                    <button
+                        className="mt-1.5 flex w-full items-center gap-2.5 rounded-xl border border-default bg-surface-hover p-2 text-left hover:border-primary"
+                        data-mh-item=""
+                        onClick={() => onPick(c.id)}
+                        type="button"
+                    >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        {c.poster ? (
+                            <img
+                                alt=""
+                                className="h-[45px] w-[30px] rounded-md object-cover"
+                                height={45}
+                                src={c.poster}
+                                width={30}
+                            />
+                        ) : (
+                            <span className="h-[45px] w-[30px] rounded-md bg-surface" />
+                        )}
+                        <span className="min-w-0">
+                            <span className="block truncate font-semibold text-default text-sm">
+                                {c.name}
+                            </span>
+                            <span className="block text-muted text-xs">{c.year || ""}</span>
                         </span>
-                        <span className="block text-muted text-xs">{c.year || ""}</span>
-                    </span>
-                </button>
+                    </button>
+                </Tv>
             ))}
             <div className="mt-2 text-subtle text-xs">The source only had a name for this one.</div>
         </div>
@@ -750,6 +844,7 @@ function Poster({
     fromPic: (size: number) => React.ReactNode;
     toPic: (size: number) => React.ReactNode;
 }) {
+    const isTV = useIsTV();
     const [broken, setBroken] = useState(false);
     const src = broken ? undefined : plainPoster(item);
     const pickable = item.outcome === "copy" || matched;
@@ -790,7 +885,9 @@ function Poster({
                 )}
                 {pickable && (
                     <div className="absolute top-1.5 right-1.5">
-                        <SelectionCheckbox checked={selected} onChange={onToggle} />
+                        <Tv on={isTV} onEnter={onToggle}>
+                            <SelectionCheckbox checked={selected} onChange={onToggle} />
+                        </Tv>
                     </div>
                 )}
             </div>
@@ -798,17 +895,19 @@ function Poster({
                 {item.name || item.id}
             </div>
             {item.outcome === "match" && !matched ? (
-                <button
-                    className="mt-1.5 rounded-full px-2.5 py-1 font-semibold text-[11px]"
-                    onClick={onMatch}
-                    style={{
-                        background: "color-mix(in srgb, var(--color-primary) 22%, transparent)",
-                        color: "color-mix(in srgb, var(--color-primary) 45%, #ffffff)",
-                    }}
-                    type="button"
-                >
-                    Pick the match
-                </button>
+                <Tv on={isTV} onEnter={onMatch}>
+                    <button
+                        className="mt-1.5 rounded-full px-2.5 py-1 font-semibold text-[11px]"
+                        onClick={onMatch}
+                        style={{
+                            background: "color-mix(in srgb, var(--color-primary) 22%, transparent)",
+                            color: "color-mix(in srgb, var(--color-primary) 45%, #ffffff)",
+                        }}
+                        type="button"
+                    >
+                        Pick the match
+                    </button>
+                </Tv>
             ) : (
                 <div className="mt-1.5 flex items-center gap-1.5">
                     <StateAvatar has={item.from} pic={fromPic} size={size} />
@@ -850,6 +949,7 @@ function Group({
     onUnfold?: () => void;
     children?: React.ReactNode;
 }) {
+    const isTV = useIsTV();
     const head = (
         <>
             <span className="w-1 shrink-0 self-stretch rounded" style={{ background: color }} />
@@ -868,22 +968,24 @@ function Group({
     );
     if (folded) {
         return (
-            <button
-                className="mt-6 flex w-full items-center gap-3 rounded-2xl bg-surface px-4 py-3.5 hover:bg-surface-hover"
-                onClick={onUnfold}
-                type="button"
-            >
-                {head}
-                <span
-                    className="shrink-0 rounded-[10px] px-3 py-1.5 font-semibold text-[13px]"
-                    style={{
-                        background: "color-mix(in srgb, var(--color-primary) 14%, transparent)",
-                        color: "color-mix(in srgb, var(--color-primary) 45%, #ffffff)",
-                    }}
+            <Tv on={isTV} onEnter={() => onUnfold?.()}>
+                <button
+                    className="mt-6 flex w-full items-center gap-3 rounded-2xl bg-surface px-4 py-3.5 hover:bg-surface-hover"
+                    onClick={onUnfold}
+                    type="button"
                 >
-                    Show ›
-                </span>
-            </button>
+                    {head}
+                    <span
+                        className="shrink-0 rounded-[10px] px-3 py-1.5 font-semibold text-[13px]"
+                        style={{
+                            background: "color-mix(in srgb, var(--color-primary) 14%, transparent)",
+                            color: "color-mix(in srgb, var(--color-primary) 45%, #ffffff)",
+                        }}
+                    >
+                        Show ›
+                    </span>
+                </button>
+            </Tv>
         );
     }
     return (
@@ -904,10 +1006,18 @@ export function WatchSyncView({
     userId,
     home = "person",
     forSlot,
+    head,
 }: {
     userId: string;
     home?: "person" | "tasks";
     forSlot?: React.ReactNode;
+    /** v2: this page's own header (a person's copy page), drawn as the one header with Copy. */
+    head?: {
+        lead: React.ReactNode;
+        title: React.ReactNode;
+        status?: React.ReactNode;
+        facts?: React.ReactNode;
+    };
 }) {
     const router = useRouter();
     const search = useSearchParams();
@@ -920,6 +1030,12 @@ export function WatchSyncView({
     }, [userId]);
     const { layoutMode } = useLayoutMode();
     const compact = useCoarsePointer();
+    // v2 page design (Themes → Page design); the TV app always keeps Classic.
+    const { design } = usePageDesign();
+    const isTV = useIsTV();
+    const v2 = design === "v2" && !isTV;
+    const sinceRef = useRef<HTMLSelectElement>(null);
+    const queryRef = useRef<HTMLInputElement>(null);
 
     const [person, setPerson] = useState<string>("");
     const [sides, setSides] = useState<WatchCopySide[] | null>(null);
@@ -928,7 +1044,8 @@ export function WatchSyncView({
     const [confirmCopy, setConfirmCopy] = useState(false);
     const copyRef = useRef<HTMLDivElement>(null);
     const closeCopy = useCallback(() => setConfirmCopy(false), []);
-    useDismiss(confirmCopy, copyRef, closeCopy);
+    // v2 asks in a popup (Modal), which closes itself; the inline card needs this.
+    useDismiss(confirmCopy && !v2, copyRef, closeCopy);
     const [from, setFrom] = useState("");
     const [to, setTo] = useState("");
     const [watched, setWatched] = useState(true);
@@ -1095,9 +1212,14 @@ export function WatchSyncView({
             if (job.state === "failed") {
                 throw new Error(job.error || "The copy failed");
             }
-            toast.success(
-                `Copied ${job.done.toLocaleString()} title${job.done === 1 ? "" : "s"} to ${choiceLabel(toChoice)}${job.failed ? ` — ${job.failed} couldn’t be copied` : ""}`
-            );
+            const copiedTitle = `Copied ${job.done.toLocaleString()} title${job.done === 1 ? "" : "s"}`;
+            if (job.failed) {
+                toast.warning(copiedTitle, {
+                    line: `To ${choiceLabel(toChoice)}. ${job.failed.toLocaleString()} couldn’t be copied.`,
+                });
+            } else {
+                toast.success(copiedTitle, { line: `To ${choiceLabel(toChoice)}.` });
+            }
             setLastRun((await api.getWatchCopyStatus(userId)).lastRun);
             await load();
         } catch (e) {
@@ -1114,11 +1236,13 @@ export function WatchSyncView({
         setUndoing(true);
         try {
             const r = await api.undoWatchCopy(userId, lastRun.id);
-            toast.success(
-                r.kept
-                    ? `Undone — ${r.kept} title${r.kept === 1 ? "" : "s"} they watched since stayed as they are`
-                    : "Undone"
-            );
+            if (r.kept) {
+                toast.success("Undone", {
+                    line: `${r.kept} title${r.kept === 1 ? "" : "s"} they watched since stayed as they are.`,
+                });
+            } else {
+                toast.success("Undone");
+            }
             setConfirmUndo(false);
             setLastRun((await api.getWatchCopyStatus(userId)).lastRun);
             await load();
@@ -1155,17 +1279,19 @@ export function WatchSyncView({
             s.provider !== fromChoice?.sideInfo.provider &&
             s.provider !== toChoice?.sideInfo.provider
     );
+    const goBack = () =>
+        router.push(home === "tasks" ? "/tasks" : `/users/${encodeURIComponent(userId)}`);
     const backButton = (
-        <Button
-            leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
-            onClick={() =>
-                router.push(home === "tasks" ? "/tasks" : `/users/${encodeURIComponent(userId)}`)
-            }
-            size="sm"
-            variant="ghost"
-        >
-            {home === "tasks" ? "Tasks" : person || "Back"}
-        </Button>
+        <Tv on={isTV} onEnter={goBack}>
+            <Button
+                leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
+                onClick={goBack}
+                size="sm"
+                variant="ghost"
+            >
+                {v2 ? "Back" : home === "tasks" ? "Tasks" : person || "Back"}
+            </Button>
+        </Tv>
     );
     const subtitle =
         "Watched titles and resume points between any sign-ins and profiles - copy once, or keep them in step. Nothing is removed.";
@@ -1192,28 +1318,181 @@ export function WatchSyncView({
           ]
         : [];
 
+    // The "copy into ...?" question, anchored by whoever opens it.
+    const copyChips = (cls: string) =>
+        fromChoice &&
+        toChoice && (
+            <div
+                className={`${cls} flex flex-wrap items-center gap-2 rounded-xl bg-surface-hover p-2.5 font-semibold text-xs`}
+            >
+                <span
+                    className="inline-flex min-w-0 items-center gap-1.5"
+                    style={{ color: FROM_C }}
+                >
+                    <ProfilePic
+                        kind={fromChoice.sideInfo.kind}
+                        person={fromChoice.sideInfo.person || personInfo}
+                        profile={fromChoice.profile}
+                        size={22}
+                    />
+                    <span className="truncate">
+                        {fromChoice.profileName || choiceLabel(fromChoice)}
+                    </span>
+                </span>
+                <span className="text-muted">→</span>
+                <span className="inline-flex min-w-0 items-center gap-1.5" style={{ color: TO_C }}>
+                    <ProfilePic
+                        kind={toChoice.sideInfo.kind}
+                        person={toChoice.sideInfo.person || personInfo}
+                        profile={toChoice.profile}
+                        size={22}
+                    />
+                    <span className="truncate">
+                        {toChoice.profileName || choiceLabel(toChoice)}
+                    </span>
+                </span>
+            </div>
+        );
+    const copyConfirm = (place: string) =>
+        fromChoice &&
+        toChoice && (
+            <div
+                className={`absolute z-30 ${place} rounded-2xl border border-default p-4 shadow-2xl`}
+                style={{ background: "var(--color-surface)" }}
+            >
+                <div className="font-semibold text-default text-sm">
+                    {copyLabel} into {choiceLabel(toChoice)}?
+                </div>
+                {copyChips("mt-2.5")}
+                <p className="mt-2 text-muted text-sm">
+                    Watched marks and resume points are added there. Nothing is removed, and you can
+                    undo it from this page for 7 days.
+                </p>
+                <div className="mt-3 flex justify-end gap-2">
+                    <Tv on={isTV} onEnter={() => setConfirmCopy(false)}>
+                        <Button onClick={() => setConfirmCopy(false)} size="sm" variant="secondary">
+                            Cancel
+                        </Button>
+                    </Tv>
+                    <Tv
+                        on={isTV}
+                        onEnter={() => {
+                            setConfirmCopy(false);
+                            void runCopy();
+                        }}
+                    >
+                        <button
+                            className="rounded-lg px-3 py-1.5 font-semibold text-sm text-white"
+                            onClick={() => {
+                                setConfirmCopy(false);
+                                void runCopy();
+                            }}
+                            style={{
+                                background:
+                                    "linear-gradient(90deg, var(--color-primary), var(--color-secondary))",
+                            }}
+                            type="button"
+                        >
+                            {copyLabel}
+                        </button>
+                    </Tv>
+                </div>
+            </div>
+        );
+    // v2: the same look as every other "are you sure" window.
+    const copyConfirmV2 = fromChoice && toChoice && (
+        <div className="v2-confirm">
+            <div className="flex items-start gap-3.5">
+                <span
+                    aria-hidden="true"
+                    className="flex shrink-0 items-center justify-center rounded-xl"
+                    style={{
+                        background: "color-mix(in srgb, var(--color-primary) 16%, transparent)",
+                        color: "var(--color-primary)",
+                        height: 42,
+                        width: 42,
+                    }}
+                >
+                    <QuestionMarkCircleIcon className="h-5 w-5" />
+                </span>
+                <div className="min-w-0 flex-1 pr-6">
+                    <div
+                        className="font-bold text-[19px] leading-snug"
+                        style={{ color: "var(--color-text)" }}
+                    >
+                        {copyLabel}?
+                    </div>
+                    {copyChips("mt-3")}
+                    <p
+                        className="mt-3 text-sm leading-relaxed"
+                        style={{ color: "var(--color-text)" }}
+                    >
+                        Watched marks and resume points are added there. Nothing is removed.
+                    </p>
+                    <div
+                        className="mt-3 flex items-start gap-2 rounded-xl px-3 py-2.5 text-[13px]"
+                        style={{ background: "var(--color-surface-hover)" }}
+                    >
+                        <ClockIcon
+                            className="mt-0.5 h-4 w-4 shrink-0"
+                            style={{ color: "var(--color-text-muted)" }}
+                        />
+                        <span>You can undo it from this page for 7 days.</span>
+                    </div>
+                </div>
+            </div>
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <button
+                    className="v2-btn justify-center"
+                    onClick={closeCopy}
+                    style={{ padding: "10px 16px" }}
+                    type="button"
+                >
+                    Cancel
+                </button>
+                <button
+                    className="v2-btn v2-btn-main justify-center"
+                    onClick={() => {
+                        setConfirmCopy(false);
+                        void runCopy();
+                    }}
+                    style={{ padding: "10px 16px" }}
+                    type="button"
+                >
+                    {copyLabel}
+                </button>
+            </div>
+        </div>
+    );
+
     return (
         <>
             {layoutMode !== "nebula" && (
                 <Header
-                    actions={backButton}
-                    subtitle={subtitle}
+                    actions={v2 ? undefined : backButton}
+                    leading={v2 ? backButton : undefined}
+                    subtitle={v2 ? undefined : subtitle}
+                    // v2: just Back; the page's own title (AIOSync) sits under it.
                     title={
-                        <Breadcrumbs
-                            className="font-semibold text-xl"
-                            items={
-                                home === "tasks"
-                                    ? [{ href: "/tasks", label: "Tasks" }, { label: "AIOSync" }]
-                                    : [
-                                          { href: "/users", label: "Users" },
-                                          {
-                                              href: `/users/${encodeURIComponent(userId)}`,
-                                              label: person || "Person",
-                                          },
-                                          { label: "AIOSync" },
-                                      ]
-                            }
-                        />
+                        v2 ? (
+                            ""
+                        ) : (
+                            <Breadcrumbs
+                                className="font-semibold text-xl"
+                                items={
+                                    home === "tasks"
+                                        ? [{ href: "/tasks", label: "Tasks" }, { label: "AIOSync" }]
+                                        : [
+                                              { href: "/users", label: "Users" },
+                                              {
+                                                  href: `/users/${encodeURIComponent(userId)}`,
+                                                  label: person || "Person",
+                                              },
+                                              { label: "AIOSync" },
+                                          ]
+                                }
+                            />
+                        )
                     }
                 />
             )}
@@ -1229,8 +1508,52 @@ export function WatchSyncView({
                     {layoutMode === "nebula" && (
                         <NebulaPageHeading
                             leading={backButton}
-                            subtitle={subtitle}
-                            title="AIOSync"
+                            subtitle={v2 ? undefined : subtitle}
+                            title={v2 ? "" : "AIOSync"}
+                        />
+                    )}
+                    {v2 && (
+                        <V2DetailHead
+                            actions={
+                                <div className="relative" ref={copyRef}>
+                                    <button
+                                        aria-expanded={confirmCopy}
+                                        className="v2-btn v2-btn-main"
+                                        disabled={!toCopy.length || copying}
+                                        onClick={() => setConfirmCopy((o) => !o)}
+                                        type="button"
+                                    >
+                                        {copying ? "Copying…" : preview ? copyLabel : "Copy"}
+                                    </button>
+                                    {/* A bottom sheet on a phone, a small window on a PC. */}
+                                    <Modal
+                                        ariaLabel={`${copyLabel}?`}
+                                        isOpen={confirmCopy && !!fromChoice && !!toChoice}
+                                        lightweight
+                                        onClose={closeCopy}
+                                        sheet
+                                        size="sm"
+                                    >
+                                        {copyConfirmV2}
+                                    </Modal>
+                                </div>
+                            }
+                            facts={
+                                head?.facts ??
+                                "Copy watched titles and resume points between sign-ins. Nothing is removed."
+                            }
+                            lead={
+                                head?.lead ?? (
+                                    <span
+                                        className="v2-tool-icon"
+                                        style={{ borderRadius: 16, height: 58, width: 58 }}
+                                    >
+                                        <ArrowsRightLeftIcon className="h-7 w-7" />
+                                    </span>
+                                )
+                            }
+                            status={head?.status}
+                            title={head?.title ?? "AIOSync"}
                         />
                     )}
                     {forSlot}
@@ -1263,19 +1586,21 @@ export function WatchSyncView({
                                     </div>
                                 </div>
                                 <div className="relative shrink-0" ref={undoRef}>
-                                    <button
-                                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 font-bold text-sm sm:w-auto"
-                                        onClick={() => setConfirmUndo((o) => !o)}
-                                        style={{
-                                            background: AMBER,
-                                            boxShadow: `0 8px 22px -10px ${AMBER}`,
-                                            color: "#1a1200",
-                                        }}
-                                        type="button"
-                                    >
-                                        <ArrowUturnLeftIcon className="h-4 w-4" />
-                                        Undo this copy
-                                    </button>
+                                    <Tv on={isTV} onEnter={() => setConfirmUndo((o) => !o)}>
+                                        <button
+                                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 font-bold text-sm sm:w-auto"
+                                            onClick={() => setConfirmUndo((o) => !o)}
+                                            style={{
+                                                background: AMBER,
+                                                boxShadow: `0 8px 22px -10px ${AMBER}`,
+                                                color: "#1a1200",
+                                            }}
+                                            type="button"
+                                        >
+                                            <ArrowUturnLeftIcon className="h-4 w-4" />
+                                            Undo this copy
+                                        </button>
+                                    </Tv>
                                     {confirmUndo && (
                                         <div
                                             className="absolute right-0 left-0 z-30 mt-2 rounded-2xl border border-default p-4 shadow-2xl sm:left-auto sm:w-80"
@@ -1291,22 +1616,36 @@ export function WatchSyncView({
                                                 watched since stays.
                                             </p>
                                             <div className="mt-3 flex justify-end gap-2">
-                                                <Button
-                                                    onClick={() => setConfirmUndo(false)}
-                                                    size="sm"
-                                                    variant="secondary"
+                                                <Tv on={isTV} onEnter={() => setConfirmUndo(false)}>
+                                                    <Button
+                                                        onClick={() => setConfirmUndo(false)}
+                                                        size="sm"
+                                                        variant="secondary"
+                                                    >
+                                                        Keep it
+                                                    </Button>
+                                                </Tv>
+                                                <Tv
+                                                    on={isTV}
+                                                    onEnter={() => {
+                                                        if (!undoing) {
+                                                            void runUndo();
+                                                        }
+                                                    }}
                                                 >
-                                                    Keep it
-                                                </Button>
-                                                <button
-                                                    className="rounded-lg px-3 py-1.5 font-bold text-sm disabled:opacity-60"
-                                                    disabled={undoing}
-                                                    onClick={runUndo}
-                                                    style={{ background: AMBER, color: "#1a1200" }}
-                                                    type="button"
-                                                >
-                                                    {undoing ? "Undoing…" : "Undo copy"}
-                                                </button>
+                                                    <button
+                                                        className="rounded-lg px-3 py-1.5 font-bold text-sm disabled:opacity-60"
+                                                        disabled={undoing}
+                                                        onClick={runUndo}
+                                                        style={{
+                                                            background: AMBER,
+                                                            color: "#1a1200",
+                                                        }}
+                                                        type="button"
+                                                    >
+                                                        {undoing ? "Undoing…" : "Undo copy"}
+                                                    </button>
+                                                </Tv>
                                             </div>
                                         </div>
                                     )}
@@ -1392,15 +1731,17 @@ export function WatchSyncView({
                                             <ArrowRightIcon className="hidden h-5 w-5 md:block" />
                                             <ArrowDownIcon className="h-5 w-5 md:hidden" />
                                         </span>
-                                        <button
-                                            className="flex items-center gap-1 text-muted text-xs hover:text-default"
-                                            onClick={swap}
-                                            type="button"
-                                        >
-                                            <ArrowsRightLeftIcon className="hidden h-3.5 w-3.5 md:block" />
-                                            <ArrowsUpDownIcon className="h-3.5 w-3.5 md:hidden" />
-                                            Swap
-                                        </button>
+                                        <Tv on={isTV} onEnter={swap}>
+                                            <button
+                                                className="flex items-center gap-1 text-muted text-xs hover:text-default"
+                                                onClick={swap}
+                                                type="button"
+                                            >
+                                                <ArrowsRightLeftIcon className="hidden h-3.5 w-3.5 md:block" />
+                                                <ArrowsUpDownIcon className="h-3.5 w-3.5 md:hidden" />
+                                                Swap
+                                            </button>
+                                        </Tv>
                                     </div>
                                     <Slot
                                         choice={toChoice}
@@ -1470,27 +1811,50 @@ export function WatchSyncView({
                                                     Library
                                                 </OptionChip>
                                             )}
-                                            <label className="relative inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-default px-3 py-1.5 text-default text-xs">
-                                                Since:{" "}
-                                                {SINCE.find((s) => s.days === sinceDays)?.label}
-                                                <ChevronDownIcon className="h-3 w-3 opacity-60" />
-                                                <select
-                                                    aria-label="Since"
-                                                    className="absolute inset-0 cursor-pointer opacity-0"
-                                                    onChange={(e) =>
-                                                        setSinceDays(Number(e.target.value))
+                                            <Tv
+                                                on={isTV}
+                                                onEnter={() => {
+                                                    sinceRef.current?.focus();
+                                                    try {
+                                                        sinceRef.current?.showPicker?.();
+                                                    } catch {
+                                                        /* not allowed here */
                                                     }
-                                                    value={sinceDays}
-                                                >
-                                                    {SINCE.map((s) => (
-                                                        <option key={s.days} value={s.days}>
-                                                            {s.label}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </label>
+                                                }}
+                                            >
+                                                <label className="relative inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-default px-3 py-1.5 text-default text-xs">
+                                                    Since:{" "}
+                                                    {SINCE.find((s) => s.days === sinceDays)?.label}
+                                                    <ChevronDownIcon className="h-3 w-3 opacity-60" />
+                                                    <select
+                                                        aria-label="Since"
+                                                        className="absolute inset-0 cursor-pointer opacity-0"
+                                                        onChange={(e) =>
+                                                            setSinceDays(Number(e.target.value))
+                                                        }
+                                                        ref={sinceRef}
+                                                        value={sinceDays}
+                                                    >
+                                                        {SINCE.map((s) => (
+                                                            <option key={s.days} value={s.days}>
+                                                                {s.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </label>
+                                            </Tv>
                                         </div>
 
+                                        {v2 && (
+                                            <p
+                                                className="mt-3 flex items-center gap-2 text-xs"
+                                                style={{ color: AMBER }}
+                                            >
+                                                <ShieldCheckIcon className="h-4 w-4 shrink-0" />
+                                                SlickSync saves what {choiceLabel(toChoice)} has
+                                                first, so you can undo this copy for 7 days.
+                                            </p>
+                                        )}
                                         {error && (
                                             <div
                                                 className="mt-5 text-sm"
@@ -1508,33 +1872,61 @@ export function WatchSyncView({
 
                                         {preview && !loading && (
                                             <>
-                                                <div className="mt-5 grid grid-cols-2 gap-2.5 md:grid-cols-4">
+                                                {v2 && (
+                                                    <div className="mt-7 flex flex-wrap items-baseline gap-2.5">
+                                                        <h2 className="font-semibold text-lg">
+                                                            Titles to copy
+                                                        </h2>
+                                                        <span className="text-[13px] text-muted">
+                                                            {preview.items
+                                                                .filter((i) => i.type === "movie")
+                                                                .length.toLocaleString()}{" "}
+                                                            movies ·{" "}
+                                                            {preview.items
+                                                                .filter((i) => i.type === "series")
+                                                                .length.toLocaleString()}{" "}
+                                                            shows
+                                                        </span>
+                                                    </div>
+                                                )}
+                                                <div
+                                                    className={`${v2 ? "mt-3" : "mt-5"} grid grid-cols-2 gap-2.5 md:grid-cols-4`}
+                                                >
                                                     {tiles.map((t) => {
                                                         const on = filter === t.key;
                                                         return (
-                                                            <button
-                                                                className={`sync-tile rounded-[14px] border px-3.5 py-3 text-left ${on ? "is-on" : ""}`}
+                                                            <Tv
                                                                 key={t.key}
-                                                                onClick={() =>
+                                                                on={isTV}
+                                                                onEnter={() =>
                                                                     setFilter(on ? "all" : t.key)
                                                                 }
-                                                                style={
-                                                                    {
-                                                                        "--tile": t.color,
-                                                                    } as React.CSSProperties
-                                                                }
-                                                                type="button"
                                                             >
-                                                                <div
-                                                                    className="font-bold text-[22px]"
-                                                                    style={{ color: t.color }}
+                                                                <button
+                                                                    className={`${isTV ? "w-full" : ""}text-left sync-tile rounded-[14px] border px-3.5 py-3 ${on ? "is-on" : ""}`}
+                                                                    onClick={() =>
+                                                                        setFilter(
+                                                                            on ? "all" : t.key
+                                                                        )
+                                                                    }
+                                                                    style={
+                                                                        {
+                                                                            "--tile": t.color,
+                                                                        } as React.CSSProperties
+                                                                    }
+                                                                    type="button"
                                                                 >
-                                                                    {t.n.toLocaleString()}
-                                                                </div>
-                                                                <div className="text-muted text-xs">
-                                                                    {t.label}
-                                                                </div>
-                                                            </button>
+                                                                    <div
+                                                                        className="font-bold text-[22px]"
+                                                                        style={{ color: t.color }}
+                                                                    >
+                                                                        {t.n.toLocaleString()}
+                                                                    </div>
+                                                                    <div className="text-muted text-xs">
+                                                                        {t.label}
+                                                                    </div>
+                                                                </button>
+                                                            </Tv>
                                                         );
                                                     })}
                                                 </div>
@@ -1555,15 +1947,23 @@ export function WatchSyncView({
                                                         }}
                                                     >
                                                         <MagnifyingGlassIcon className="h-4 w-4 text-muted" />
-                                                        <input
-                                                            className="flex-1 bg-transparent text-default text-sm outline-none placeholder:text-muted"
-                                                            onChange={(e) => {
-                                                                setQuery(e.target.value);
-                                                                setShown(PAGE);
-                                                            }}
-                                                            placeholder="Search titles"
-                                                            value={query}
-                                                        />
+                                                        <Tv
+                                                            on={isTV}
+                                                            onEnter={() =>
+                                                                queryRef.current?.focus()
+                                                            }
+                                                        >
+                                                            <input
+                                                                className="flex-1 bg-transparent text-default text-sm outline-none placeholder:text-muted"
+                                                                onChange={(e) => {
+                                                                    setQuery(e.target.value);
+                                                                    setShown(PAGE);
+                                                                }}
+                                                                placeholder="Search titles"
+                                                                ref={queryRef}
+                                                                value={query}
+                                                            />
+                                                        </Tv>
                                                     </div>
                                                     <div className="flex flex-wrap gap-1.5">
                                                         {(
@@ -1641,9 +2041,9 @@ export function WatchSyncView({
                                                         <Group
                                                             action={
                                                                 g.key === "copy" ? (
-                                                                    <button
-                                                                        className="shrink-0 whitespace-nowrap rounded-[10px] px-3 py-1.5 font-semibold text-[13px]"
-                                                                        onClick={() =>
+                                                                    <Tv
+                                                                        on={isTV}
+                                                                        onEnter={() =>
                                                                             setSelected((sel) => {
                                                                                 const n = new Set(
                                                                                     sel
@@ -1664,17 +2064,47 @@ export function WatchSyncView({
                                                                                 return n;
                                                                             })
                                                                         }
-                                                                        style={{
-                                                                            background:
-                                                                                "color-mix(in srgb, var(--color-primary) 14%, transparent)",
-                                                                            color: "color-mix(in srgb, var(--color-primary) 45%, #ffffff)",
-                                                                        }}
-                                                                        type="button"
                                                                     >
-                                                                        {allOn
-                                                                            ? "Untick all"
-                                                                            : "Tick all"}
-                                                                    </button>
+                                                                        <button
+                                                                            className="shrink-0 whitespace-nowrap rounded-[10px] px-3 py-1.5 font-semibold text-[13px]"
+                                                                            onClick={() =>
+                                                                                setSelected(
+                                                                                    (sel) => {
+                                                                                        const n =
+                                                                                            new Set(
+                                                                                                sel
+                                                                                            );
+                                                                                        keys.forEach(
+                                                                                            (k) => {
+                                                                                                if (
+                                                                                                    allOn
+                                                                                                ) {
+                                                                                                    n.delete(
+                                                                                                        k
+                                                                                                    );
+                                                                                                } else {
+                                                                                                    n.add(
+                                                                                                        k
+                                                                                                    );
+                                                                                                }
+                                                                                            }
+                                                                                        );
+                                                                                        return n;
+                                                                                    }
+                                                                                )
+                                                                            }
+                                                                            style={{
+                                                                                background:
+                                                                                    "color-mix(in srgb, var(--color-primary) 14%, transparent)",
+                                                                                color: "color-mix(in srgb, var(--color-primary) 45%, #ffffff)",
+                                                                            }}
+                                                                            type="button"
+                                                                        >
+                                                                            {allOn
+                                                                                ? "Untick all"
+                                                                                : "Tick all"}
+                                                                        </button>
+                                                                    </Tv>
                                                                 ) : undefined
                                                             }
                                                             color={g.color}
@@ -1792,9 +2222,9 @@ export function WatchSyncView({
                                                                     ))}
                                                             </div>
                                                             {list.length > limit && (
-                                                                <button
-                                                                    className="mt-3.5 w-full rounded-[10px] bg-surface py-2.5 font-semibold text-[13px] text-muted hover:bg-surface-hover"
-                                                                    onClick={() =>
+                                                                <Tv
+                                                                    on={isTV}
+                                                                    onEnter={() =>
                                                                         g.key === "copy" &&
                                                                         !copyOpen
                                                                             ? setCopyOpen(true)
@@ -1802,12 +2232,26 @@ export function WatchSyncView({
                                                                                   (n) => n + PAGE
                                                                               )
                                                                     }
-                                                                    type="button"
                                                                 >
-                                                                    {g.key === "copy" && !copyOpen
-                                                                        ? `Show all ${list.length.toLocaleString()}`
-                                                                        : `Show more (${(list.length - limit).toLocaleString()} left)`}
-                                                                </button>
+                                                                    <button
+                                                                        className="mt-3.5 w-full rounded-[10px] bg-surface py-2.5 font-semibold text-[13px] text-muted hover:bg-surface-hover"
+                                                                        onClick={() =>
+                                                                            g.key === "copy" &&
+                                                                            !copyOpen
+                                                                                ? setCopyOpen(true)
+                                                                                : setShown(
+                                                                                      (n) =>
+                                                                                          n + PAGE
+                                                                                  )
+                                                                        }
+                                                                        type="button"
+                                                                    >
+                                                                        {g.key === "copy" &&
+                                                                        !copyOpen
+                                                                            ? `Show all ${list.length.toLocaleString()}`
+                                                                            : `Show more (${(list.length - limit).toLocaleString()} left)`}
+                                                                    </button>
+                                                                </Tv>
                                                             )}
                                                         </Group>
                                                     );
@@ -1819,156 +2263,74 @@ export function WatchSyncView({
                                                 )}
 
                                                 {/* In the top-bar layout the account button floats in the bottom-left corner; the bar starts after it. */}
-                                                <div
-                                                    className={`sticky bottom-3 z-20 mt-4 flex items-center justify-between gap-3 rounded-2xl border border-default py-3 pr-3.5 backdrop-blur-xl ${layoutMode === "nebula" ? "pl-[4.25rem] md:pl-20" : "pl-3.5"}`}
-                                                    style={{
-                                                        background:
-                                                            "color-mix(in srgb, var(--color-surface) 88%, transparent)",
-                                                        boxShadow:
-                                                            "0 -8px 30px -16px rgba(0,0,0,.7)",
-                                                    }}
-                                                >
+                                                {!v2 && (
                                                     <div
-                                                        className="flex min-w-0 items-center gap-2 text-xs"
-                                                        style={{ color: AMBER }}
+                                                        className={`sticky bottom-3 z-20 mt-4 flex items-center justify-between gap-3 rounded-2xl border border-default py-3 pr-3.5 ${layoutMode === "nebula" ? "pl-[4.25rem] md:pl-20" : "pl-3.5"}`}
+                                                        style={{
+                                                            background: "var(--color-surface)",
+                                                            boxShadow:
+                                                                "0 -8px 30px -16px rgba(0,0,0,.7)",
+                                                        }}
                                                     >
-                                                        <ShieldCheckIcon className="hidden h-4 w-4 shrink-0 sm:block" />
-                                                        <span className="hidden sm:inline">
-                                                            SlickSync saves what{" "}
-                                                            {choiceLabel(toChoice)} has first, so
-                                                            you can <b>undo this copy for 7 days</b>
-                                                        </span>
-                                                        <span className="leading-tight sm:hidden">
-                                                            Undo for 7 days
-                                                        </span>
-                                                    </div>
-                                                    {/* Copy asks first, naming where it goes - one tap once wrote into
-                          a real profile by accident. */}
-                                                    <div
-                                                        className="shrink-0 sm:relative"
-                                                        ref={copyRef}
-                                                    >
-                                                        <button
-                                                            aria-expanded={confirmCopy}
-                                                            className={`rounded-xl px-4 py-2.5 font-semibold text-sm text-white disabled:opacity-50 sm:px-5 ${confirmCopy ? "copy-btn-open" : ""}`}
-                                                            disabled={!toCopy.length || copying}
-                                                            onClick={() =>
-                                                                setConfirmCopy((o) => !o)
-                                                            }
-                                                            style={{
-                                                                background:
-                                                                    "linear-gradient(90deg, var(--color-primary), var(--color-secondary))",
-                                                                boxShadow:
-                                                                    "0 8px 22px -10px var(--color-primary)",
-                                                            }}
-                                                            type="button"
+                                                        <div
+                                                            className="flex min-w-0 items-center gap-2 text-xs"
+                                                            style={{ color: AMBER }}
                                                         >
-                                                            {copying ? "Copying…" : copyLabel}
-                                                        </button>
-                                                        {confirmCopy && (
-                                                            <div
-                                                                className="absolute right-0 bottom-full left-0 z-30 mb-3 rounded-2xl border border-default p-4 shadow-2xl sm:left-auto sm:w-[22rem]"
-                                                                style={{
-                                                                    background:
-                                                                        "var(--color-surface)",
+                                                            <ShieldCheckIcon className="hidden h-4 w-4 shrink-0 sm:block" />
+                                                            <span className="hidden sm:inline">
+                                                                SlickSync saves what{" "}
+                                                                {choiceLabel(toChoice)} has first,
+                                                                so you can{" "}
+                                                                <b>undo this copy for 7 days</b>
+                                                            </span>
+                                                            <span className="leading-tight sm:hidden">
+                                                                Undo for 7 days
+                                                            </span>
+                                                        </div>
+                                                        {/* Copy asks first, naming where it goes - one tap once wrote into
+                          a real profile by accident. */}
+                                                        <div
+                                                            className="shrink-0 sm:relative"
+                                                            ref={copyRef}
+                                                        >
+                                                            <Tv
+                                                                focusKey="watchsync-copy"
+                                                                on={isTV}
+                                                                onEnter={() => {
+                                                                    if (toCopy.length && !copying) {
+                                                                        setConfirmCopy((o) => !o);
+                                                                    }
                                                                 }}
                                                             >
-                                                                <div className="font-semibold text-default text-sm">
-                                                                    {copyLabel} into{" "}
-                                                                    {choiceLabel(toChoice)}?
-                                                                </div>
-                                                                <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-surface-hover p-2.5 font-semibold text-xs">
-                                                                    <span
-                                                                        className="inline-flex min-w-0 items-center gap-1.5"
-                                                                        style={{ color: FROM_C }}
-                                                                    >
-                                                                        <ProfilePic
-                                                                            kind={
-                                                                                fromChoice.sideInfo
-                                                                                    .kind
-                                                                            }
-                                                                            person={
-                                                                                fromChoice.sideInfo
-                                                                                    .person ||
-                                                                                personInfo
-                                                                            }
-                                                                            profile={
-                                                                                fromChoice.profile
-                                                                            }
-                                                                            size={22}
-                                                                        />
-                                                                        <span className="truncate">
-                                                                            {fromChoice.profileName ||
-                                                                                choiceLabel(
-                                                                                    fromChoice
-                                                                                )}
-                                                                        </span>
-                                                                    </span>
-                                                                    <span className="text-muted">
-                                                                        →
-                                                                    </span>
-                                                                    <span
-                                                                        className="inline-flex min-w-0 items-center gap-1.5"
-                                                                        style={{ color: TO_C }}
-                                                                    >
-                                                                        <ProfilePic
-                                                                            kind={
-                                                                                toChoice.sideInfo
-                                                                                    .kind
-                                                                            }
-                                                                            person={
-                                                                                toChoice.sideInfo
-                                                                                    .person ||
-                                                                                personInfo
-                                                                            }
-                                                                            profile={
-                                                                                toChoice.profile
-                                                                            }
-                                                                            size={22}
-                                                                        />
-                                                                        <span className="truncate">
-                                                                            {toChoice.profileName ||
-                                                                                choiceLabel(
-                                                                                    toChoice
-                                                                                )}
-                                                                        </span>
-                                                                    </span>
-                                                                </div>
-                                                                <p className="mt-2 text-muted text-sm">
-                                                                    Watched marks and resume points
-                                                                    are added there. Nothing is
-                                                                    removed, and you can undo it
-                                                                    from this page for 7 days.
-                                                                </p>
-                                                                <div className="mt-3 flex justify-end gap-2">
-                                                                    <Button
-                                                                        onClick={() =>
-                                                                            setConfirmCopy(false)
-                                                                        }
-                                                                        size="sm"
-                                                                        variant="secondary"
-                                                                    >
-                                                                        Cancel
-                                                                    </Button>
-                                                                    <button
-                                                                        className="rounded-lg px-3 py-1.5 font-semibold text-sm text-white"
-                                                                        onClick={() => {
-                                                                            setConfirmCopy(false);
-                                                                            void runCopy();
-                                                                        }}
-                                                                        style={{
-                                                                            background:
-                                                                                "linear-gradient(90deg, var(--color-primary), var(--color-secondary))",
-                                                                        }}
-                                                                        type="button"
-                                                                    >
-                                                                        {copyLabel}
-                                                                    </button>
-                                                                </div>
-                                                            </div>
-                                                        )}
+                                                                <button
+                                                                    aria-expanded={confirmCopy}
+                                                                    className={`rounded-xl px-4 py-2.5 font-semibold text-sm text-white disabled:opacity-50 sm:px-5 ${confirmCopy ? "copy-btn-open" : ""}`}
+                                                                    disabled={
+                                                                        !toCopy.length || copying
+                                                                    }
+                                                                    onClick={() =>
+                                                                        setConfirmCopy((o) => !o)
+                                                                    }
+                                                                    style={{
+                                                                        background:
+                                                                            "linear-gradient(90deg, var(--color-primary), var(--color-secondary))",
+                                                                        boxShadow:
+                                                                            "0 8px 22px -10px var(--color-primary)",
+                                                                    }}
+                                                                    type="button"
+                                                                >
+                                                                    {copying
+                                                                        ? "Copying…"
+                                                                        : copyLabel}
+                                                                </button>
+                                                            </Tv>
+                                                            {confirmCopy &&
+                                                                copyConfirm(
+                                                                    "left-0 right-0 bottom-full mb-3 sm:left-auto sm:w-[22rem]"
+                                                                )}
+                                                        </div>
                                                     </div>
-                                                </div>
+                                                )}
                                             </>
                                         )}
                                     </>

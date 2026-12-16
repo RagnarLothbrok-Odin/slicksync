@@ -241,6 +241,7 @@ async function runPerson(prisma, deps, setting, now = Date.now(), report = {}) {
                 ...deps,
                 now,
             });
+            require("../ownWrites").note(target.signInId, w.own);
             const failed = new Set((w.failed || []).map((f) => f.key));
             for (const i of items) {
                 if (failed.has(i.key)) {

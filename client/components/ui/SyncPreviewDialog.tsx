@@ -9,7 +9,10 @@ import {
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { type SyncPreviewPerson, SyncPreviewV2Body } from "@/components/v2/SyncPreviewV2";
 import { api } from "@/lib/api";
+import { usePageDesign } from "@/lib/arrange";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 
 // "Show me what this will do before it does it" for a user sync.
 //
@@ -29,6 +32,8 @@ interface SyncPreviewDialogProps {
     onClose: () => void;
     /** Runs the real sync. The dialog closes itself first. */
     onConfirm: () => void | Promise<void>;
+    /** v2 only: their picture and where they sign in, for the top of the window. */
+    person?: Omit<SyncPreviewPerson, "id" | "name">;
     userId: string;
     userName: string;
 }
@@ -45,7 +50,11 @@ export function SyncPreviewDialog({
     userId,
     userName,
     onConfirm,
+    person,
 }: SyncPreviewDialogProps) {
+    const { design } = usePageDesign();
+    const isTV = useIsTV();
+    const v2 = design === "v2" && !isTV;
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [plan, setPlan] = useState<{
@@ -116,6 +125,29 @@ export function SyncPreviewDialog({
             setConfirming(false);
         }
     };
+
+    if (v2) {
+        // What stays: on both sides, matched by address like the rest of this file.
+        const stay = (plan?.desired || []).filter((a) => currentUrls.has(a.transportUrl));
+        return (
+            <Modal ariaLabel={`Sync ${userName}`} isOpen={isOpen} onClose={onClose} size="lg">
+                <SyncPreviewV2Body
+                    added={added}
+                    confirming={confirming}
+                    error={error}
+                    loading={loading}
+                    nothingToDo={nothingToDo}
+                    onClose={onClose}
+                    onConfirm={handleConfirm}
+                    person={{ id: userId, name: userName, ...person }}
+                    ready={!!plan}
+                    removed={removed}
+                    reordered={reordered}
+                    stay={stay}
+                />
+            </Modal>
+        );
+    }
 
     return (
         <Modal isOpen={isOpen} onClose={onClose} size="lg" title={`Sync ${userName}`}>

@@ -5,7 +5,14 @@ const express = require("express");
 // each account's device subscriptions separate.
 module.exports = ({ prisma, getAccountId }) => {
     const router = express.Router();
-    const { getPublicKey, isPushEnabled } = require("../utils/pushNotifications");
+    const {
+        getPublicKey,
+        isPushEnabled,
+        isAllowedPushEndpoint,
+        sendPushToAccount,
+        claimTestPush,
+        TEST_PUSH_TEXT,
+    } = require("../utils/pushNotifications");
 
     // GET /api/push/vapid-key - the public key the browser needs to subscribe,
     // plus whether push is available at all on this server.
@@ -22,6 +29,19 @@ module.exports = ({ prisma, getAccountId }) => {
             if (!(endpoint && keys?.p256dh && keys?.auth)) {
                 return res.status(400).json({ error: "Invalid subscription" });
             }
+            if (!isAllowedPushEndpoint(endpoint)) {
+                return res.status(400).json({ error: "Unsupported push service" });
+            }
+            // An endpoint is one browser's; another account may not take it over.
+            const existing = await prisma.pushSubscription.findUnique({
+                select: { accountId: true },
+                where: { endpoint },
+            });
+            if (existing && existing.accountId !== accountId) {
+                return res
+                    .status(409)
+                    .json({ error: "This device is already registered to another account" });
+            }
             await prisma.pushSubscription.upsert({
                 create: {
                     accountId,
@@ -30,12 +50,7 @@ module.exports = ({ prisma, getAccountId }) => {
                     p256dh: keys.p256dh,
                     userAgent: userAgent || null,
                 },
-                update: {
-                    accountId,
-                    auth: keys.auth,
-                    p256dh: keys.p256dh,
-                    userAgent: userAgent || null,
-                },
+                update: { auth: keys.auth, p256dh: keys.p256dh, userAgent: userAgent || null },
                 where: { endpoint },
             });
             res.json({ success: true });
@@ -48,15 +63,43 @@ module.exports = ({ prisma, getAccountId }) => {
     // POST /api/push/unsubscribe - remove a subscription by endpoint.
     router.post("/unsubscribe", async (req, res) => {
         try {
+            const accountId = getAccountId(req) || "default";
             const { endpoint } = req.body || {};
             if (!endpoint) {
                 return res.status(400).json({ error: "endpoint required" });
             }
-            await prisma.pushSubscription.deleteMany({ where: { endpoint } });
+            await prisma.pushSubscription.deleteMany({ where: { accountId, endpoint } });
             res.json({ success: true });
         } catch (error) {
             console.error("Error removing push subscription:", error);
             res.status(500).json({ error: "Failed to remove subscription" });
+        }
+    });
+
+    // POST /api/push/test - a real push to every device subscribed on this
+    // account, answered device by device ({ results: [{ id, label, userAgent,
+    // ok, removed, reason }] }). Dead subscriptions are pruned as in any send.
+    // One test per 10 seconds per account.
+    router.post("/test", async (req, res) => {
+        try {
+            const accountId = getAccountId(req) || "default";
+            if (!isPushEnabled()) {
+                return res.status(503).json({ error: "Push isn’t available on this server" });
+            }
+            const wait = claimTestPush(`account:${accountId}`);
+            if (wait) {
+                return res.status(429).json({
+                    error: `Wait ${wait} second${wait === 1 ? "" : "s"} before sending another test`,
+                    retryAfter: wait,
+                });
+            }
+            const { results } = await sendPushToAccount(prisma, accountId, TEST_PUSH_TEXT, {
+                detailed: true,
+            });
+            res.json({ results });
+        } catch (error) {
+            console.error("Error sending test push:", error);
+            res.status(500).json({ error: "Failed to send the test" });
         }
     });
 

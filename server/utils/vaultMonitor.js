@@ -1,10 +1,16 @@
-// Periodically runs active-checks on vault entries and notifies (ntfy/Discord) when:
+// Periodically runs active-checks on vault entries and notifies (bell, push and Discord) when:
 //   - an entry is within its notifyDaysBefore window of expiresAt (throttled to once/day)
+//     (not for notes, entries paid once or free, or entries set to renew themselves -
+//     those get their date moved forward instead)
 //   - an automated check flips from ok -> error (throttled to once/day per entry)
 
-const { runCheck } = require("./vaultCheckers");
+const { runCheck, effectiveTestType, storableExpiry } = require("./vaultCheckers");
+const { nextRenewal } = require("./vaultRenewal");
 const { postDiscord } = require("./notify");
+const { updateAccountSyncKey } = require("./accountSyncKey");
+const { getAccountDateString, resolveAccountTimezone } = require("./dateUtils");
 const { notifyPushForType } = require("./pushNotifications");
+const { isFailing } = require("./vaultFailover");
 
 let vaultTimer = null;
 const DEFAULT_INTERVAL_HOURS = 6;
@@ -16,11 +22,67 @@ const isDebugMode = process.env.DEBUG === "true" || process.env.DEBUG === "1";
 // This replaced a separate Vault-only notification config (vaultNtfyUrl /
 // vaultDiscordWebhookUrl / vaultCheckIntervalHours / vaultNotifyEnabled) so
 // there's one place to set up notifications, not two.
+//
+// On top of that master toggle, `vaultAlerts` ({ push?: false, bell?: false,
+// discord?: false } - only what differs from the default is stored) lets each
+// channel be switched off for Vault alerts alone. Unset means on: that is what
+// happened before the switches existed, so nobody's alerts change silently.
+function vaultChannels(cfg) {
+    const v = cfg && typeof cfg.vaultAlerts === "object" && cfg.vaultAlerts ? cfg.vaultAlerts : {};
+    return { bell: v.bell !== false, discord: v.discord !== false, push: v.push !== false };
+}
+
 function getNotifyConfig(cfg) {
+    const channels = vaultChannels(cfg);
     return {
-        discordWebhookUrl: cfg?.webhookUrl || null,
+        channels,
+        // A webhook that Vault alerts are switched off for is the same as none.
+        discordWebhookUrl: channels.discord ? cfg?.webhookUrl || null : null,
         enabled: cfg?.notifyOnVault === true,
     };
+}
+
+// Bell and phone push, each only if Vault alerts are switched on for it.
+// Both on is exactly the old path (notifyPushForType does the bell row and the
+// push in one go and checks the master toggle itself).
+async function deliverVaultAlert(prisma, accountId, channels, payload) {
+    if (channels.push && channels.bell) {
+        return notifyPushForType(prisma, accountId, "notifyOnVault", payload);
+    }
+    const push = require("./pushNotifications");
+    const account = await prisma.appAccount
+        .findUnique({ select: { sync: true }, where: { id: accountId } })
+        .catch(() => null);
+    let cfg = account?.sync;
+    if (typeof cfg === "string") {
+        try {
+            cfg = JSON.parse(cfg);
+        } catch {
+            cfg = {};
+        }
+    }
+    if (!cfg || typeof cfg !== "object" || cfg.notifyOnVault !== true) {
+        return;
+    }
+    if (channels.bell) {
+        try {
+            await require("./notificationStore").persistBellNotification(
+                prisma,
+                accountId,
+                "notifyOnVault",
+                payload
+            );
+        } catch (e) {
+            console.warn("[VaultMonitor] bell write failed:", e?.message);
+        }
+    }
+    if (channels.push && push.isPushEnabled()) {
+        try {
+            await push.sendPushToAccount(prisma, accountId, payload);
+        } catch {
+            /* push is best-effort */
+        }
+    }
 }
 
 // Discord needs an absolute URL to render a clickable link; the push payload's
@@ -36,7 +98,7 @@ function getFixNowUrl(entryId) {
 }
 
 async function notify(
-    { discordWebhookUrl },
+    { discordWebhookUrl, channels = { bell: true, push: true } },
     { title, message, entryId, actionLabel = "Fix now" },
     ctx
 ) {
@@ -61,8 +123,8 @@ async function notify(
     }
     // Mirror to phone push (self-gates on notifyOnVault). Independent of Discord,
     // so vault alerts reach an installed PWA even with no webhook configured.
-    if (ctx?.prisma && ctx?.accountId) {
-        await notifyPushForType(ctx.prisma, ctx.accountId, "notifyOnVault", {
+    if (ctx?.prisma && ctx?.accountId && (channels.push || channels.bell)) {
+        await deliverVaultAlert(ctx.prisma, ctx.accountId, channels, {
             body: message,
             icon: "/android-chrome-192x192.png",
             title,
@@ -77,16 +139,468 @@ async function notify(
     }
 }
 
-function wasNotifiedToday(lastNotifiedAt) {
-    if (!lastNotifiedAt) {
-        return false;
-    }
-    const now = new Date();
-    const last = new Date(lastNotifiedAt);
-    return now.toDateString() === last.toDateString();
+// Per-entry alert bookkeeping lives in the account settings (`vaultAlertState`,
+// keyed by entry id) rather than on VaultEntry, so no schema change is needed
+// and the two alert kinds can't suppress each other:
+//   checkFailedDay - account-local day the check-failure alert last went out
+//   expiryWarnDay  - account-local day the pre-expiry warning last went out
+//   expiredFor     - the expiresAt value an "expired" alert was already sent
+//                    for (sent once; a new expiry date makes it eligible again)
+// Days are compared as whole strings (never sliced - the format differs by
+// runtime).
+function readAlertState(cfg, entryId) {
+    const all =
+        cfg && typeof cfg.vaultAlertState === "object" && cfg.vaultAlertState
+            ? cfg.vaultAlertState
+            : {};
+    return all[entryId] || {};
 }
 
-async function runVaultChecks({ prisma, decrypt, getAccountId: _getAccountId }) {
+async function patchAlertState(prisma, accountId, entryId, patch) {
+    try {
+        await updateAccountSyncKey(prisma, accountId, "vaultAlertState", (cur) => {
+            const all = cur && typeof cur === "object" ? { ...cur } : {};
+            all[entryId] = { ...(all[entryId] || {}), ...patch };
+            return all;
+        });
+    } catch (e) {
+        console.warn("[VaultMonitor] could not save alert state:", e?.message);
+    }
+}
+
+async function accountDay(prisma, accountId) {
+    const tz = await resolveAccountTimezone(prisma, accountId);
+    return getAccountDateString(new Date(), tz);
+}
+
+// The ok -> error edge: notification (throttled once a day) plus the
+// automation events. Shared by the scheduled monitor and the Test button -
+// the Test route overwrites lastCheckStatus, so without calling this too the
+// monitor would never see the edge and a failure found by a manual Test would
+// never alert. Callers decide the edge (previous status ok, now not ok).
+async function raiseCheckFailed({ prisma, accountId, cfg, entry, result }) {
+    const notifyCfg = getNotifyConfig(cfg);
+    const today = await accountDay(prisma, accountId);
+    if (notifyCfg.enabled && readAlertState(cfg, entry.id).checkFailedDay !== today) {
+        await notify(
+            notifyCfg,
+            {
+                entryId: entry.id,
+                message: `${entry.provider || entry.category}: ${result.message || "Check failed"}`,
+                tags: ["warning"],
+                title: `⚠️ ${entry.name} check failed`,
+            },
+            { accountId, prisma }
+        );
+        await patchAlertState(prisma, accountId, entry.id, { checkFailedDay: today });
+    }
+
+    // Automation rules fire on the raw ok -> error edge, deliberately NOT gated
+    // on the notify toggle: a rule whose action is "move these users to the free
+    // group" must still run on an instance with no Discord webhook configured.
+    try {
+        const { emitAutomationEvent } = require("./automation/engine");
+        // Resolve the backup once, so both events agree on whether a usable spare
+        // actually exists - "has a backup" must mean a real, active, working
+        // entry, not merely a non-null id pointing at something deleted or broken.
+        let backup = null;
+        if (entry.backupEntryId) {
+            backup = await prisma.vaultEntry
+                .findFirst({
+                    where: { accountId, id: entry.backupEntryId, isActive: true },
+                })
+                .catch(() => null);
+            if (
+                backup &&
+                ["failed", "error", "expired"].includes(
+                    String(backup.lastCheckStatus || "").toLowerCase()
+                )
+            ) {
+                backup = null;
+            }
+        }
+
+        await emitAutomationEvent(prisma, accountId, "vault.check_failed", {
+            backupName: backup ? backup.name : "",
+            category: entry.category,
+            entryId: entry.id,
+            entryName: entry.name,
+            hasBackup: !!backup,
+            message: result.message || "Check failed",
+        });
+
+        if (backup) {
+            await emitAutomationEvent(prisma, accountId, "vault.failover_activated", {
+                backupId: backup.id,
+                backupName: backup.name,
+                category: entry.category,
+                entryId: entry.id,
+                entryName: entry.name,
+                message: result.message || "Check failed",
+            });
+        }
+    } catch {
+        /* emit never throws; guarding the require itself */
+    }
+}
+
+// One entry's automated check, with everything a pass does about the answer:
+// store it, swap a recovered original key back in, raise the failure alert.
+// Shared by the scheduled pass and the quick recheck below, so both do the
+// same thing. Returns { outcome, expiresAt }; outcome is 'ok', 'fail',
+// 'transient' (busy provider - no answer), 'unknown' (no verdict) or 'error'
+// (could not run at all).
+async function checkEntryNow({ prisma, decrypt, accountId, cfg, entry, testType }) {
+    const mockReq = { appAccountId: accountId };
+
+    let outcome = "error";
+    let expiry = null;
+    try {
+        const secret = decrypt(entry.encryptedSecret, mockReq);
+        const config = entry.testConfig ? JSON.parse(entry.testConfig) : {};
+        config.identifier = entry.provider || config.identifier;
+        const result = await runCheck(testType, secret, config);
+
+        // Turned away for being busy (a rate limit, an outage): that says
+        // nothing about the credential, so the last real answer stands and
+        // nothing is raised. The next run checks again.
+        if (result.transient) {
+            outcome = "transient";
+        } else {
+            const wasOk = entry.lastCheckStatus === "ok";
+            const nowOk = result.ok === true;
+
+            const updateData = {
+                lastCheckedAt: new Date(),
+                lastCheckMessage: result.message || null,
+                lastCheckStatus: result.ok === null ? "unknown" : nowOk ? "ok" : "error",
+            };
+            // Not for an entry paid once or free: it has no end date.
+            const foundExpiry = storableExpiry(entry, result);
+            if (foundExpiry) {
+                updateData.expiresAt = foundExpiry;
+                expiry = foundExpiry;
+            }
+            await prisma.vaultEntry.update({ data: updateData, where: { id: entry.id } });
+
+            // Promotion round trip: this entry is the BACKUP half of an
+            // automatic promotion (it holds the demoted original secret),
+            // and it just passed - swap the secrets back, clear the stamp,
+            // rewrite addons carrying the interim key, and say so.
+            try {
+                const promos = cfg?.vaultPromotions || {};
+                const primaryId = Object.keys(promos).find(
+                    (pid) => promos[pid]?.backupId === entry.id
+                );
+                if (nowOk && primaryId) {
+                    const primaryEntry = await prisma.vaultEntry.findFirst({
+                        where: { accountId, id: primaryId },
+                    });
+                    if (primaryEntry) {
+                        let interimPlain = null;
+                        let recoveredPlain = null;
+                        try {
+                            interimPlain = decrypt(primaryEntry.encryptedSecret, mockReq);
+                        } catch {
+                            // An unavailable key must not prevent checking other entries.
+                        }
+                        try {
+                            recoveredPlain = decrypt(entry.encryptedSecret, mockReq);
+                        } catch {
+                            // An unavailable key must not prevent checking other entries.
+                        }
+                        await prisma.$transaction([
+                            prisma.vaultEntry.update({
+                                data: {
+                                    encryptedSecret: entry.encryptedSecret,
+                                    lastCheckMessage:
+                                        "Original key recovered - restored as primary",
+                                    lastCheckStatus: "ok",
+                                },
+                                where: { id: primaryEntry.id },
+                            }),
+                            prisma.vaultEntry.update({
+                                data: {
+                                    encryptedSecret: primaryEntry.encryptedSecret,
+                                    lastCheckMessage: "Back to being the backup",
+                                    lastCheckStatus: "unknown",
+                                },
+                                where: { id: entry.id },
+                            }),
+                        ]);
+                        for (const id of [primaryEntry.id, entry.id]) {
+                            await require("./vaultAccess").recordVaultAccess(prisma, {
+                                accountId,
+                                action: "swapped",
+                                entryId: id,
+                            });
+                        }
+                        // Fresh read: only the vaultPromotions key is ours to change.
+                        await updateAccountSyncKey(prisma, accountId, "vaultPromotions", (cur) => {
+                            const next = { ...(cur || {}) };
+                            delete next[primaryId];
+                            return next;
+                        });
+                        if (interimPlain && recoveredPlain && interimPlain !== recoveredPlain) {
+                            try {
+                                const { propagateSecretRotation } = require("./keyRotation");
+                                const {
+                                    encrypt: enc2,
+                                    decrypt: dec2,
+                                    getDecryptedManifestUrl,
+                                } = require("./encryption");
+                                const { manifestUrlHmac } = require("./hashing");
+                                await propagateSecretRotation(
+                                    prisma,
+                                    mockReq,
+                                    {
+                                        decrypt: dec2,
+                                        encrypt: enc2,
+                                        getDecryptedManifestUrl,
+                                        manifestUrlHmac,
+                                    },
+                                    {
+                                        accountId,
+                                        newSecret: recoveredPlain,
+                                        oldSecret: interimPlain,
+                                    }
+                                );
+                            } catch (e) {
+                                console.warn(
+                                    "[VaultMonitor] swap-back rotation failed:",
+                                    e?.message
+                                );
+                            }
+                        }
+                        try {
+                            const { createNotification } = require("./notificationStore");
+                            await createNotification(prisma, accountId, {
+                                body: "The original credential passed its check again, so the automatic promotion was reversed - it is the primary once more, and the spare went back to being the backup.",
+                                dedupeKey: `vaultswapback-${primaryEntry.id}-${new Date().toDateString()}`,
+                                title: `"${primaryEntry.name}" recovered - promoted back to primary`,
+                                type: "vault",
+                            });
+                        } catch {
+                            // Notification delivery must not interrupt the underlying operation.
+                        }
+                    }
+                }
+            } catch (e) {
+                console.warn("[VaultMonitor] promotion round-trip failed:", e?.message);
+            }
+
+            // ok -> error edge: alert + automation events (see raiseCheckFailed).
+            if (wasOk && !nowOk) {
+                await raiseCheckFailed({ accountId, cfg, entry, prisma, result });
+            }
+            outcome = result.ok === null ? "unknown" : nowOk ? "ok" : "fail";
+        }
+    } catch (err) {
+        console.error(`[VaultMonitor] Check failed for entry ${entry.id}:`, err.message);
+    }
+    return { expiresAt: expiry, outcome };
+}
+
+// ---- Quick recheck of a failing API key -----------------------------------
+// A key found failing is checked again after 5 minutes, then 10, 20, 40, 80
+// and every 2 hours, until it passes or 24 hours have gone by since the first
+// failure; after that the normal schedule has it alone. A pass runs the same
+// swap-back the scheduled pass does, so the original key takes over again
+// quickly after a short outage instead of hours later.
+//
+// Only plain API keys qualify (see FAST_RECHECK_TYPES). Sign-ins (Stremio,
+// Nuvio, Jellyfin, AIOStreams, IPTV logins) are rate limited and the app is
+// hardened against hammering them, and debrid / usenet provider credentials
+// may be counted against the account by the provider when they keep failing.
+//
+// One chain per entry or key; a restart drops them (the schedule takes over).
+// Chains live here in memory, keyed by account, so accounts stay separate.
+const FAST_RECHECK_TYPES = new Set([
+    "tmdb_key",
+    "omdb_key",
+    "mdblist_key",
+    "rpdb_key", // metadata keys
+    "openai_compatible", // AI service keys
+    "newznab_caps", // usenet indexer API keys (not provider logins)
+    "generic_http", // custom API-key check
+]);
+const RECHECK_FIRST_GAP_MS = 5 * 60 * 1000;
+const RECHECK_MAX_GAP_MS = 2 * 60 * 60 * 1000;
+const RECHECK_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function recheckGapMs(step) {
+    return Math.min(RECHECK_FIRST_GAP_MS * 2 ** step, RECHECK_MAX_GAP_MS);
+}
+
+const rechecks = new Map(); // key -> { key, run, startedAt, step, timer, ...extra }
+
+function recheckKey(accountId, kind, id) {
+    return `${accountId}:${kind}:${id}`;
+}
+
+function cancelRecheck(key) {
+    const chain = rechecks.get(key);
+    if (!chain) {
+        return false;
+    }
+    if (chain.timer) {
+        clearTimeout(chain.timer);
+    }
+    rechecks.delete(key);
+    return true;
+}
+
+function armRecheck(chain) {
+    const gap = recheckGapMs(chain.step);
+    if (Date.now() + gap - chain.startedAt > RECHECK_WINDOW_MS) {
+        rechecks.delete(chain.key);
+        return;
+    }
+    // Fire-and-forget scheduling: nothing awaits this, so it may be unref'd.
+    chain.timer = setTimeout(() => fireRecheck(chain), gap);
+    if (chain.timer && typeof chain.timer.unref === "function") {
+        chain.timer.unref();
+    }
+}
+
+async function fireRecheck(chain) {
+    chain.timer = null;
+    let answer = "transient";
+    try {
+        answer = await chain.run(chain);
+    } catch (e) {
+        console.warn("[VaultMonitor] recheck failed:", e?.message);
+    }
+    if (rechecks.get(chain.key) !== chain) {
+        return; // cancelled while the check ran
+    }
+    // 'fail' moves to the next gap; 'transient' (busy, no answer) keeps this one;
+    // anything else ('pass', 'gone') ends the chain.
+    if (answer === "fail") {
+        chain.step += 1;
+    } else if (answer !== "transient") {
+        rechecks.delete(chain.key);
+        return;
+    }
+    armRecheck(chain);
+}
+
+// run(chain) resolves 'pass' | 'fail' | 'transient' | 'gone'. Returns false
+// when a chain for this key is already running.
+function startRecheck(key, run, extra = {}) {
+    if (rechecks.has(key)) {
+        return false;
+    }
+    const chain = { ...extra, key, run, startedAt: Date.now(), step: 0, timer: null };
+    rechecks.set(key, chain);
+    armRecheck(chain);
+    return true;
+}
+
+function entryFingerprint(entry) {
+    return JSON.stringify([
+        entry.encryptedSecret,
+        entry.testType,
+        entry.testConfig,
+        entry.provider,
+        entry.category,
+        entry.isActive,
+    ]);
+}
+
+function isFastRecheckable(entry) {
+    return !!entry && entry.category !== "note" && FAST_RECHECK_TYPES.has(effectiveTestType(entry));
+}
+
+function readSyncConfig(account) {
+    let cfg = account?.sync;
+    if (typeof cfg === "string") {
+        try {
+            cfg = JSON.parse(cfg);
+        } catch {
+            cfg = {};
+        }
+    }
+    return cfg && typeof cfg === "object" ? cfg : {};
+}
+
+function startVaultRecheck({ prisma, decrypt, accountId, entry }) {
+    if (!isFastRecheckable(entry)) {
+        return false;
+    }
+    return startRecheck(
+        recheckKey(accountId, "vault", entry.id),
+        (chain) => recheckVaultEntry({ accountId, chain, decrypt, prisma }),
+        {
+            entryId: entry.id,
+            fingerprint: entryFingerprint(entry),
+        }
+    );
+}
+
+// Drops the quick recheck of an entry (it was deleted, edited, or passed).
+function cancelVaultRecheck(accountId, entryId) {
+    let any = false;
+    for (const chain of [...rechecks.values()]) {
+        if (
+            chain.key.startsWith(`${accountId}:vault:`) &&
+            (chain.entryId === entryId || chain.key === recheckKey(accountId, "vault", entryId))
+        ) {
+            any = cancelRecheck(chain.key) || any;
+        }
+    }
+    return any;
+}
+
+// One recheck of one entry. Gone (chain ends) when the entry was deleted,
+// switched off, edited, or already reads fine again (someone pressed Test).
+async function recheckVaultEntry({ prisma, decrypt, accountId, chain }) {
+    let entry = await prisma.vaultEntry.findFirst({
+        where: { accountId, id: chain.entryId, isActive: true },
+    });
+    if (!entry) {
+        return "gone";
+    }
+    const account = await prisma.appAccount.findUnique({
+        select: { sync: true },
+        where: { id: accountId },
+    });
+    const cfg = readSyncConfig(account);
+    if (entryFingerprint(entry) !== chain.fingerprint) {
+        // An automatic promotion rewrote this entry: the failed original now sits
+        // in the backup entry, and that is the one to watch for recovery.
+        const promo = cfg.vaultPromotions?.[chain.entryId];
+        const backup = promo?.backupId
+            ? await prisma.vaultEntry.findFirst({
+                  where: { accountId, id: promo.backupId, isActive: true },
+              })
+            : null;
+        if (!isFastRecheckable(backup)) {
+            return "gone"; // an edit: the schedule takes over
+        }
+        entry = backup;
+        chain.entryId = backup.id;
+        chain.fingerprint = entryFingerprint(backup);
+    } else if (!isFailing(entry)) {
+        return "gone";
+    }
+    const { outcome } = await checkEntryNow({
+        accountId,
+        cfg,
+        decrypt,
+        entry,
+        prisma,
+        testType: effectiveTestType(entry),
+    });
+    if (outcome === "ok") {
+        return "pass";
+    }
+    if (outcome === "fail") {
+        return "fail";
+    }
+    return outcome === "transient" || outcome === "error" ? "transient" : "gone";
+}
+async function runVaultChecks({ prisma, decrypt }) {
     try {
         const accounts = await prisma.appAccount.findMany({ select: { id: true, sync: true } });
 
@@ -110,240 +624,34 @@ async function runVaultChecks({ prisma, decrypt, getAccountId: _getAccountId }) 
             });
 
             for (const entry of entries) {
-                const mockReq = { appAccountId: account.id };
+                // A note is text to keep: nothing to check, nothing to expire.
+                if (entry.category === "note") {
+                    continue;
+                }
+
+                // The end date as it stands during this pass - a check below may replace it.
+                let expiresAt = entry.expiresAt;
+                const testType = effectiveTestType(entry);
 
                 // 1) Run the automated check, if configured
-                if (entry.testType && entry.testType !== "manual") {
-                    try {
-                        const secret = decrypt(entry.encryptedSecret, mockReq);
-                        const config = entry.testConfig ? JSON.parse(entry.testConfig) : {};
-                        config.identifier = entry.provider || config.identifier;
-                        const result = await runCheck(entry.testType, secret, config);
-
-                        const wasOk = entry.lastCheckStatus === "ok";
-                        const nowOk = result.ok === true;
-
-                        const updateData = {
-                            lastCheckedAt: new Date(),
-                            lastCheckMessage: result.message || null,
-                            lastCheckStatus:
-                                result.ok === null ? "unknown" : nowOk ? "ok" : "error",
-                        };
-                        if (result.expiresAt instanceof Date && !Number.isNaN(result.expiresAt)) {
-                            updateData.expiresAt = result.expiresAt;
-                        }
-                        await prisma.vaultEntry.update({
-                            data: updateData,
-                            where: { id: entry.id },
-                        });
-
-                        // Promotion round trip: this entry is the BACKUP half of an
-                        // automatic promotion (it holds the demoted original secret),
-                        // and it just passed - swap the secrets back, clear the stamp,
-                        // rewrite addons carrying the interim key, and say so.
-                        try {
-                            const promos = cfg?.vaultPromotions || {};
-                            const primaryId = Object.keys(promos).find(
-                                (pid) => promos[pid]?.backupId === entry.id
-                            );
-                            if (nowOk && primaryId) {
-                                const primaryEntry = await prisma.vaultEntry.findFirst({
-                                    where: { accountId: account.id, id: primaryId },
-                                });
-                                if (primaryEntry) {
-                                    let interimPlain = null;
-                                    let recoveredPlain = null;
-                                    try {
-                                        interimPlain = decrypt(
-                                            primaryEntry.encryptedSecret,
-                                            mockReq
-                                        );
-                                    } catch {
-                                        // An unavailable key leaves the fallback value or next key candidate in use.
-                                    }
-                                    try {
-                                        recoveredPlain = decrypt(entry.encryptedSecret, mockReq);
-                                    } catch {
-                                        // An unavailable key leaves the fallback value or next key candidate in use.
-                                    }
-                                    await prisma.$transaction([
-                                        prisma.vaultEntry.update({
-                                            data: {
-                                                encryptedSecret: entry.encryptedSecret,
-                                                lastCheckMessage:
-                                                    "Original key recovered - restored as primary",
-                                                lastCheckStatus: "ok",
-                                            },
-                                            where: { id: primaryEntry.id },
-                                        }),
-                                        prisma.vaultEntry.update({
-                                            data: {
-                                                encryptedSecret: primaryEntry.encryptedSecret,
-                                                lastCheckMessage: "Back to being the backup",
-                                                lastCheckStatus: "unknown",
-                                            },
-                                            where: { id: entry.id },
-                                        }),
-                                    ]);
-                                    delete cfg.vaultPromotions[primaryId];
-                                    await prisma.appAccount.update({
-                                        data: { sync: JSON.stringify(cfg) },
-                                        where: { id: account.id },
-                                    });
-                                    if (
-                                        interimPlain &&
-                                        recoveredPlain &&
-                                        interimPlain !== recoveredPlain
-                                    ) {
-                                        try {
-                                            const {
-                                                propagateSecretRotation,
-                                            } = require("./keyRotation");
-                                            const {
-                                                encrypt: enc2,
-                                                decrypt: dec2,
-                                                getDecryptedManifestUrl,
-                                            } = require("./encryption");
-                                            const { manifestUrlHmac } = require("./hashing");
-                                            await propagateSecretRotation(
-                                                prisma,
-                                                mockReq,
-                                                {
-                                                    decrypt: dec2,
-                                                    encrypt: enc2,
-                                                    getDecryptedManifestUrl,
-                                                    manifestUrlHmac,
-                                                },
-                                                {
-                                                    accountId: account.id,
-                                                    newSecret: recoveredPlain,
-                                                    oldSecret: interimPlain,
-                                                }
-                                            );
-                                        } catch (e) {
-                                            console.warn(
-                                                "[VaultMonitor] swap-back rotation failed:",
-                                                e?.message
-                                            );
-                                        }
-                                    }
-                                    try {
-                                        const {
-                                            createNotification,
-                                        } = require("./notificationStore");
-                                        await createNotification(prisma, account.id, {
-                                            body: "The original credential passed its check again, so the automatic promotion was reversed - it is the primary once more, and the spare went back to being the backup.",
-                                            dedupeKey: `vaultswapback-${primaryEntry.id}-${new Date().toDateString()}`,
-                                            title: `"${primaryEntry.name}" recovered - promoted back to primary`,
-                                            type: "vault",
-                                        });
-                                    } catch {
-                                        // Unavailable optional records leave the current result in place.
-                                    }
-                                }
-                            }
-                        } catch (e) {
-                            console.warn("[VaultMonitor] promotion round-trip failed:", e?.message);
-                        }
-
-                        // Notify on ok -> error transition (not on first-ever check, and throttled to once/day)
-                        if (
-                            wasOk &&
-                            !nowOk &&
-                            hasNotifyChannel &&
-                            !wasNotifiedToday(entry.lastNotifiedAt)
-                        ) {
-                            await notify(
-                                notifyCfg,
-                                {
-                                    entryId: entry.id,
-                                    message: `${entry.provider || entry.category}: ${result.message || "Check failed"}`,
-                                    tags: ["warning"],
-                                    title: `⚠️ ${entry.name} check failed`,
-                                },
-                                { accountId: account.id, prisma }
-                            );
-                            await prisma.vaultEntry.update({
-                                data: { lastNotifiedAt: new Date() },
-                                where: { id: entry.id },
-                            });
-                        }
-
-                        // Automation rules fire on the raw ok -> error edge, deliberately
-                        // NOT gated on hasNotifyChannel like the notification above: a rule
-                        // whose action is "move these users to the free group" must still
-                        // run on an instance with no Discord webhook configured. No throttle
-                        // needed - this is an edge, so it can't repeat while the entry stays
-                        // failing (wasOk is false on every subsequent pass).
-                        if (wasOk && !nowOk) {
-                            try {
-                                const { emitAutomationEvent } = require("./automation/engine");
-                                // Resolve the backup once, so both events agree on whether
-                                // a usable spare actually exists - "has a backup" must mean
-                                // a real, active, working entry, not merely a non-null id
-                                // pointing at something deleted or equally broken.
-                                let backup = null;
-                                if (entry.backupEntryId) {
-                                    backup = await prisma.vaultEntry
-                                        .findFirst({
-                                            where: {
-                                                accountId: account.id,
-                                                id: entry.backupEntryId,
-                                                isActive: true,
-                                            },
-                                        })
-                                        .catch(() => null);
-                                    if (
-                                        backup &&
-                                        ["failed", "error", "expired"].includes(
-                                            String(backup.lastCheckStatus || "").toLowerCase()
-                                        )
-                                    ) {
-                                        backup = null;
-                                    }
-                                }
-
-                                await emitAutomationEvent(
-                                    prisma,
-                                    account.id,
-                                    "vault.check_failed",
-                                    {
-                                        backupName: backup ? backup.name : "",
-                                        category: entry.category,
-                                        entryId: entry.id,
-                                        entryName: entry.name,
-                                        hasBackup: !!backup,
-                                        message: result.message || "Check failed",
-                                    }
-                                );
-
-                                // Emitted on the same ok -> error edge, so it can't repeat
-                                // while the entry stays failing. Consumers switch to the
-                                // backup from here on (see vaultFailover.js).
-                                if (backup) {
-                                    await emitAutomationEvent(
-                                        prisma,
-                                        account.id,
-                                        "vault.failover_activated",
-                                        {
-                                            backupId: backup.id,
-                                            backupName: backup.name,
-                                            category: entry.category,
-                                            entryId: entry.id,
-                                            entryName: entry.name,
-                                            message: result.message || "Check failed",
-                                        }
-                                    );
-                                }
-                            } catch {
-                                /* emit never throws; guarding the require itself */
-                            }
-                        }
-                    } catch (err) {
-                        console.error(
-                            `[VaultMonitor] Check failed for entry ${entry.id}:`,
-                            err.message
-                        );
+                if (testType && testType !== "manual") {
+                    const checked = await checkEntryNow({
+                        accountId: account.id,
+                        cfg,
+                        decrypt,
+                        entry,
+                        prisma,
+                        testType,
+                    });
+                    if (checked.expiresAt) {
+                        expiresAt = checked.expiresAt;
+                    }
+                    // A key that just started failing gets a quick recheck; one that
+                    // passes ends any recheck still running for it.
+                    if (checked.outcome === "ok") {
+                        cancelVaultRecheck(account.id, entry.id);
+                    } else if (checked.outcome === "fail" && !isFailing(entry)) {
+                        startVaultRecheck({ accountId: account.id, decrypt, entry, prisma });
                     }
                 }
 
@@ -351,22 +659,57 @@ async function runVaultChecks({ prisma, decrypt, getAccountId: _getAccountId }) 
                 // hasNotifyChannel is NOT part of this outer gate (it used to be) so
                 // automation rules still fire on an instance with no notification
                 // channel configured - the notify() call below keeps its own gate, and
-                // lastNotifiedAt is only written when something actually happened, so
+                // alert state is only written when something actually happened, so
                 // an instance with neither channels nor rules behaves exactly as before.
-                if (entry.expiresAt) {
-                    const msUntilExpiry = new Date(entry.expiresAt).getTime() - Date.now();
+                const hasEndDate = entry.costCycle !== "once" && entry.costCycle !== "free";
+                const renewsItself =
+                    entry.autoRenew === true &&
+                    (entry.costCycle === "monthly" || entry.costCycle === "yearly");
+                if (expiresAt && renewsItself && hasEndDate) {
+                    // Set to renew itself: a date that has passed moves forward by whole
+                    // periods, and no expiry alert is raised while the switch is on.
+                    if (new Date(expiresAt).getTime() <= Date.now()) {
+                        try {
+                            await prisma.vaultEntry.update({
+                                data: {
+                                    expiresAt: nextRenewal(
+                                        new Date(expiresAt),
+                                        entry.costCycle,
+                                        new Date()
+                                    ),
+                                },
+                                where: { id: entry.id },
+                            });
+                        } catch (e) {
+                            console.warn(
+                                `[VaultMonitor] could not renew entry ${entry.id}:`,
+                                e?.message
+                            );
+                        }
+                    }
+                } else if (expiresAt && hasEndDate) {
+                    const msUntilExpiry = new Date(expiresAt).getTime() - Date.now();
                     const daysUntilExpiry = msUntilExpiry / (1000 * 60 * 60 * 24);
                     const withinWindow = daysUntilExpiry <= (entry.notifyDaysBefore ?? 3);
                     const isSnoozed =
                         entry.snoozedUntil && new Date(entry.snoozedUntil) > new Date();
 
-                    if (withinWindow && !isSnoozed && !wasNotifiedToday(entry.lastNotifiedAt)) {
+                    const expired = daysUntilExpiry < 0;
+                    const expiresKey = new Date(expiresAt).toISOString();
+                    const state = readAlertState(cfg, entry.id);
+                    const today = await accountDay(prisma, account.id);
+                    // Expired: announce once per expiry date (not daily forever).
+                    // Approaching: at most once a day.
+                    const alreadySent = expired
+                        ? state.expiredFor === expiresKey
+                        : state.expiryWarnDay === today;
+
+                    if (withinWindow && !isSnoozed && !alreadySent) {
                         let didNotify = false;
                         if (hasNotifyChannel) {
-                            const daysText =
-                                daysUntilExpiry < 0
-                                    ? `expired ${Math.abs(Math.round(daysUntilExpiry))} day(s) ago`
-                                    : `expires in ${Math.round(daysUntilExpiry)} day(s)`;
+                            const daysText = expired
+                                ? `expired ${Math.abs(Math.round(daysUntilExpiry))} day(s) ago`
+                                : `expires in ${Math.round(daysUntilExpiry)} day(s)`;
                             await notify(
                                 notifyCfg,
                                 {
@@ -374,17 +717,17 @@ async function runVaultChecks({ prisma, decrypt, getAccountId: _getAccountId }) 
                                     entryId: entry.id,
                                     message: `${entry.provider || entry.category}: ${daysText}`,
                                     tags: ["hourglass"],
-                                    title: `⏰ ${entry.name} ${daysUntilExpiry < 0 ? "has expired" : "expiring soon"}`,
+                                    title: `⏰ ${entry.name} ${expired ? "has expired" : "expiring soon"}`,
                                 },
                                 { accountId: account.id, prisma }
                             );
                             didNotify = true;
                         }
 
-                        // Unlike the check-failure edge above, this condition stays true on
-                        // every pass until the credential is rotated, so it relies on the
-                        // same once-a-day lastNotifiedAt throttle the notification uses -
-                        // otherwise a 6h monitor would fire the rule four times a day.
+                        // This condition stays true on every pass until the credential is
+                        // rotated, so the rule relies on the same once-a-day / once-ever
+                        // bookkeeping as the notification - otherwise a 6h monitor would
+                        // fire it four times a day.
                         let didFire = false;
                         try {
                             const { emitAutomationEvent } = require("./automation/engine");
@@ -405,17 +748,21 @@ async function runVaultChecks({ prisma, decrypt, getAccountId: _getAccountId }) 
                         }
 
                         if (didNotify || didFire) {
-                            await prisma.vaultEntry.update({
-                                data: { lastNotifiedAt: new Date() },
-                                where: { id: entry.id },
-                            });
+                            await patchAlertState(
+                                prisma,
+                                account.id,
+                                entry.id,
+                                expired ? { expiredFor: expiresKey } : { expiryWarnDay: today }
+                            );
                         }
                     }
                 }
             }
         }
+        require("./jobStatus").noteRun("vaultChecks", { ok: true });
     } catch (err) {
         console.error("[VaultMonitor] Run failed:", err.message);
+        require("./jobStatus").noteRun("vaultChecks", { message: err.message, ok: false });
     }
 }
 
@@ -434,4 +781,24 @@ function scheduleVaultMonitor({ prisma, decrypt, getAccountId }) {
     console.log(`[VaultMonitor] Scheduled every ${intervalHours}h`);
 }
 
-module.exports = { runVaultChecks, scheduleVaultMonitor };
+module.exports = {
+    _test: {
+        entryFingerprint,
+        getNotifyConfig,
+        notify,
+        RECHECK_WINDOW_MS,
+        recheckGapMs,
+        rechecks,
+        vaultChannels,
+    },
+    cancelRecheck,
+    cancelVaultRecheck,
+    checkEntryNow,
+    FAST_RECHECK_TYPES,
+    raiseCheckFailed,
+    recheckKey,
+    runVaultChecks,
+    scheduleVaultMonitor,
+    startRecheck,
+    startVaultRecheck,
+};

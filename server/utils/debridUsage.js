@@ -87,6 +87,8 @@ async function fetchTorBoxUsage(apiKey) {
         const activeDownloads = torrents.filter((t) => t && t.download_finished === false).length;
         return {
             activeDownloads,
+            // Plan name + list price, for the edit form's "Use $3 a month" offer
+            plan: require("./vaultCheckers").TORBOX_PLANS[user?.plan] || null,
             premiumDaysLeft: user?.premium_expires_at ? daysUntil(user.premium_expires_at) : null,
         };
     } catch {
@@ -119,6 +121,13 @@ async function fetchDebridUsage(testType, apiKey) {
 //  - TorBox: download_finished === true means finished; TorBox's API has no
 //    separate "finished at" field, so `updated_at` is used as the best
 //    available proxy (a finished torrent generally stops being touched).
+// Never fewer than one whole day: a 0 (or junk) here would make every
+// finished torrent eligible immediately, including ones just downloaded.
+function wholeDays(afterDays) {
+    const n = Math.floor(Number(afterDays));
+    return Number.isFinite(n) && n >= 1 ? n : 7;
+}
+
 async function listEligibleRealDebridTorrents(apiKey, afterDays) {
     const { signal, cancel } = timeoutSignal(15_000);
     try {
@@ -131,7 +140,7 @@ async function listEligibleRealDebridTorrents(apiKey, afterDays) {
             return [];
         }
         const torrents = await res.json();
-        const cutoffMs = Date.now() - afterDays * 24 * 60 * 60 * 1000;
+        const cutoffMs = Date.now() - wholeDays(afterDays) * 24 * 60 * 60 * 1000;
         return (Array.isArray(torrents) ? torrents : [])
             .filter(
                 (t) =>
@@ -157,7 +166,7 @@ async function listEligibleTorBoxTorrents(apiKey, afterDays) {
         }
         const body = await res.json();
         const torrents = Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : [];
-        const cutoffMs = Date.now() - afterDays * 24 * 60 * 60 * 1000;
+        const cutoffMs = Date.now() - wholeDays(afterDays) * 24 * 60 * 60 * 1000;
         return torrents
             .filter(
                 (t) =>
@@ -239,4 +248,5 @@ module.exports = {
     fetchRealDebridUsage,
     fetchTorBoxUsage,
     listEligibleTorrents,
+    wholeDays,
 };

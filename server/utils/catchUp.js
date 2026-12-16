@@ -238,26 +238,42 @@ async function start(prisma, decrypt, accountId, userId, { showId, season, episo
     }
 
     const now = deps.now || Date.now();
-    const list = await episodesFor(prisma, decrypt, accountId, userId, showId, deps);
-    const targets = list.episodes.filter(upTo(s, ep)).filter((e) => aired(e.released, now));
-    if (!targets.length) {
-        throw fail("No aired episodes up to there");
-    }
-    const person = await personFor(prisma, accountId, userId);
-    const provider = providerFor(person, decrypt, deps.createProvider);
-
+    // Claim the slot before the first await, so a double tap starts one run.
+    // The previous run's card and Undo stay in place until this one is set up.
+    const previous = running;
     const job = {
-        alreadyWatched: targets.filter((t) => t.watched).length,
+        alreadyWatched: 0,
         error: null,
         recorded: 0,
-        server: provider ? { how: null, marked: 0, state: "waiting", total: null } : null,
-        show: list.name || list.showId,
+        server: null,
+        show: showId,
         startedAt: new Date(now).toISOString(),
         state: "running",
-        total: targets.length,
+        total: 0,
         upTo: `S${s}E${ep}`,
     };
     jobs.set(userId, job);
+    let list, targets, provider;
+    try {
+        list = await episodesFor(prisma, decrypt, accountId, userId, showId, deps);
+        targets = list.episodes.filter(upTo(s, ep)).filter((e) => aired(e.released, now));
+        if (!targets.length) {
+            throw fail("No aired episodes up to there");
+        }
+        const person = await personFor(prisma, accountId, userId);
+        provider = providerFor(person, decrypt, deps.createProvider);
+    } catch (e) {
+        if (previous) {
+            jobs.set(userId, previous);
+        } else {
+            jobs.delete(userId);
+        }
+        throw e;
+    }
+    job.show = list.name || list.showId;
+    job.total = targets.length;
+    job.alreadyWatched = targets.filter((t) => t.watched).length;
+    job.server = provider ? { how: null, marked: 0, state: "waiting", total: null } : null;
     const record = { added: [], serverIds: [] };
     undoable.set(userId, record);
 
@@ -380,15 +396,25 @@ async function undo(prisma, decrypt, accountId, userId, deps = {}) {
     const provider = record.serverIds.length
         ? providerFor(person, decrypt, deps.createProvider)
         : null;
-    undoable.delete(userId);
     job.state = "undoing";
+    job.error = null;
     const work = (async () => {
+        // What could not be taken back stays in the record, so Undo can be tried again.
+        const leftAdded = [];
+        const leftServer = [];
         for (const a of record.added) {
             const where = { accountId, userId, videoId: a.videoId };
-            if (a.existed) {
-                await prisma.episodeWatchHistory.updateMany({ data: { completed: false }, where });
-            } else {
-                await prisma.episodeWatchHistory.deleteMany({ where });
+            try {
+                if (a.existed) {
+                    await prisma.episodeWatchHistory.updateMany({
+                        data: { completed: false },
+                        where,
+                    });
+                } else {
+                    await prisma.episodeWatchHistory.deleteMany({ where });
+                }
+            } catch {
+                leftAdded.push(a);
             }
         }
         if (provider) {
@@ -396,13 +422,24 @@ async function undo(prisma, decrypt, accountId, userId, deps = {}) {
                 try {
                     await provider.setPlayed(itemId, false);
                 } catch {
-                    /* left played there */
+                    leftServer.push(itemId);
                 }
             });
+        } else {
+            leftServer.push(...record.serverIds);
         }
-        job.state = "undone";
+        const failed = leftAdded.length + leftServer.length;
+        if (failed) {
+            record.added = leftAdded;
+            record.serverIds = leftServer;
+            job.state = "done";
+            job.error = `${failed} couldn’t be undone - try Undo again`;
+        } else {
+            undoable.delete(userId);
+            job.state = "undone";
+        }
     })().catch((e) => {
-        job.state = "failed";
+        job.state = "done";
         job.error = e?.message || "Could not undo";
     });
     if (deps.wait) {

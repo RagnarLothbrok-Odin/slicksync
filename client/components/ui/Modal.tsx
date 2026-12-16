@@ -6,6 +6,7 @@ import clsx from "clsx";
 import { useReducedMotion } from "framer-motion";
 import { Fragment, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 import { useCoarsePointer } from "@/lib/hooks/useCoarsePointer";
 import { cachedImageUrl } from "@/lib/posterUrl";
 import { Button } from "./Button";
@@ -41,6 +42,7 @@ interface ModalProps {
      * exit motion either way - the library shell had none in practice. */
     lightweight?: boolean;
     onClose: () => void;
+    sheet?: boolean;
     size?: "sm" | "md" | "lg" | "xl" | "full";
     title?: string;
 }
@@ -63,6 +65,7 @@ const sizeMaxWidthPx = {
 
 export function Modal({
     isOpen,
+    sheet = false,
     onClose,
     title,
     ariaLabel,
@@ -73,6 +76,7 @@ export function Modal({
     backdropImage,
     lightweight = false,
 }: ModalProps) {
+    useBackCloses(isOpen, onClose);
     // On a phone or tablet the close is a plain fade. The default close also
     // shrinks and slides the panel, and a transform on a panel whose backdrop
     // art is a large blurred image makes WebKit re-rasterize that image on
@@ -193,6 +197,7 @@ export function Modal({
                 ariaLabel={ariaLabel}
                 isOpen={isOpen}
                 onClose={onClose}
+                sheet={sheet}
                 size={size}
                 titleId={title ? titleId : undefined}
             >
@@ -229,7 +234,12 @@ export function Modal({
                 </TransitionChild>
 
                 {/* Modal container */}
-                <div className="fixed inset-0 flex items-center justify-center p-4">
+                <div
+                    className={clsx(
+                        "fixed inset-0 flex justify-center",
+                        sheet ? "items-end sm:items-center sm:p-4" : "items-center p-4"
+                    )}
+                >
                     <TransitionChild
                         as={Fragment}
                         enter="ease-out duration-200"
@@ -274,6 +284,7 @@ export function Modal({
 // The shell behind `lightweight` - see that prop's comment on Modal.
 function LightShell({
     isOpen,
+    sheet = false,
     onClose,
     size,
     titleId,
@@ -281,6 +292,7 @@ function LightShell({
     children,
 }: {
     isOpen: boolean;
+    sheet?: boolean;
     onClose: () => void;
     size: NonNullable<ModalProps["size"]>;
     titleId?: string;
@@ -367,7 +379,12 @@ function LightShell({
                 onWheel={(e) => e.preventDefault()}
                 style={{ background: "rgba(0, 0, 0, 0.55)", touchAction: "none" }}
             />
-            <div className="pointer-events-none fixed inset-0 flex items-center justify-center p-4">
+            <div
+                className={clsx(
+                    "pointer-events-none fixed inset-0 flex justify-center",
+                    sheet ? "items-end sm:items-center sm:p-4" : "items-center p-4"
+                )}
+            >
                 <div
                     aria-label={titleId ? undefined : ariaLabel || "Media details"}
                     aria-labelledby={titleId}
@@ -404,6 +421,7 @@ interface ConfirmModalProps {
     isOpen: boolean;
     onClose: () => void;
     onConfirm: () => void;
+    sheet?: boolean;
     title: string;
     variant?: "danger" | "warning" | "default";
 }

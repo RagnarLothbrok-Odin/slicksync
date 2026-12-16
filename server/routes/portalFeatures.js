@@ -385,7 +385,7 @@ module.exports = ({ prisma, personAsking, decrypt, createProvider, JWT_SECRET })
                               prisma,
                               req.person.accountId,
                               12,
-                              req.person.id
+                              { userId: req.person.id }
                           );
             res.json({ items });
         })

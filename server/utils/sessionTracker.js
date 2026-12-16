@@ -15,6 +15,10 @@ const { resolveAccountTimezone, getAccountDayNumber } = require("./dateUtils");
 const { postDiscord, fetchMetadata } = require("./notify");
 const { getUserAvatarUrl } = require("./avatarUtils");
 const { resolveSinglePoster } = require("./libraryHelpers");
+const stremioSaves = require("./stremioSaves");
+const ownWrites = require("./ownWrites");
+const watchCredit = require("./watchCredit");
+const streamStart = require("./streamStart");
 
 // Shares the same debug log file as activityMonitor.js's heartbeat() - one
 // combined trace of the whole pipeline from library fetch through gating.
@@ -347,7 +351,14 @@ function hasReachedEnd(position, duration) {
  * Process watch sessions for a user's library
  * Called during each 5-minute sync
  */
-async function processUserSessions(prisma, accountId, userId, library, now = new Date()) {
+async function processUserSessions(
+    prisma,
+    accountId,
+    userId,
+    library,
+    now = new Date(),
+    users = []
+) {
     if (!(library && Array.isArray(library)) || library.length === 0) {
         console.log(`[SessionTracker] No library items for user ${userId}`);
         return { sessionsClosed: 0, sessionsCreated: 0, sessionsUpdated: 0 };
@@ -364,16 +375,30 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
     // Fetch user data once (used for session records; the "started watching"
     // notification is sent from the proxy pipeline, not here - see the note
     // at the session-create site below).
-    const _user = await prisma.user.findUnique({
+    const user = await prisma.user.findUnique({
         select: {
             colorIndex: true,
             discordWebhookUrl: true,
             email: true,
             id: true,
+            providerType: true,
             username: true,
         },
         where: { id: userId },
     });
+    const readsStremioSaves = (user?.providerType || "stremio") === "stremio";
+    // The newest opening in the whole library: lets a stream elsewhere be ruled
+    // out as this app's (stremioSaves.openedNothingSince).
+    if (readsStremioSaves) {
+        let newestOpenedAt = null;
+        for (const it of library) {
+            const t = Date.parse(it?.state?.lastWatched || "");
+            if (Number.isFinite(t) && (newestOpenedAt == null || t > newestOpenedAt)) {
+                newestOpenedAt = t;
+            }
+        }
+        stremioSaves.libraryRead(userId, newestOpenedAt, nowMs);
+    }
 
     // Get all active sessions for this user
     const activeSessions = await prisma.watchSession.findMany({
@@ -506,6 +531,21 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
         if (watchDate) {
             lastActivityByItemId.set(itemId, watchDate);
         }
+        // Stremio's lastWatched stays at the moment a title was opened, so it says
+        // nothing about a viewing that is still going. Its saves do (stremioSaves.js):
+        // the same window, counted from the last real save.
+        let savedRecently = false;
+        if (readsStremioSaves) {
+            stremioSaves.observe(userId, itemId, item, nowMs);
+            const lastSave = stremioSaves.lastSaveAt(userId, itemId, nowMs);
+            savedRecently =
+                lastSave != null &&
+                nowMs - lastSave < CHECK_INTERVAL_MS * 3.6 &&
+                !stremioSaves.viewing(userId, itemId, null, nowMs)?.ended;
+            if (lastSave != null && (!watchDate || lastSave > watchDate.getTime())) {
+                lastActivityByItemId.set(itemId, new Date(lastSave));
+            }
+        }
         // state.timeOffset only, never state.overallTimeWatched here - the latter
         // is a lifetime-cumulative counter that can run to absurd values (see the
         // docs/runtime-behavior.md note this file already documents elsewhere), unsafe to treat
@@ -518,7 +558,12 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
             lastPositionByItemId.set(itemId, currentPositionForItem);
         }
 
-        const isActive = isActivelyWatching(item, userId, nowMs);
+        // A copy SlickSync made (Copy watch history, Keep in step) carries the
+        // source's real date and a new position, but nobody is playing it here.
+        // Only while the item is still exactly as written: real playback changes it.
+        const isActive =
+            !ownWrites.isOwn(userId, itemId, item) &&
+            (isActivelyWatching(item, userId, nowMs) || savedRecently);
         // Playback that ran to the end still gets its session created or
         // updated below, so the duration and the History row are recorded as
         // for any other checkpoint - it just is not kept open afterwards: it
@@ -597,9 +642,20 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                 const previousPosition =
                     existingSession.lastPosition ?? existingSession.startPosition;
                 const hasPositionData = previousPosition != null && !Number.isNaN(currentPosition);
+                // What the move is worth, not the move itself: only ground past the
+                // furthest point reached, and never more than the real time since
+                // the position last moved (see watchCredit.js - a skip ahead and an
+                // older spot saved by a second device were both counted as viewing).
+                const gainedSeconds = hasPositionData
+                    ? watchCredit.credit(
+                          existingSession,
+                          currentPosition,
+                          lastActivityByItemId.get(itemId)?.getTime(),
+                          nowMs
+                      )
+                    : 0;
                 const sessionDurationSeconds = hasPositionData
-                    ? (existingSession.durationSeconds || 0) +
-                      Math.max(0, Math.floor((currentPosition - previousPosition) / 1000))
+                    ? (existingSession.durationSeconds || 0) + gainedSeconds
                     : Math.min(
                           MAX_WALLCLOCK_FALLBACK_SECONDS,
                           Math.max(
@@ -649,6 +705,21 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                     where: { id: existingSession.id },
                 });
                 sessionsUpdated++;
+                if (hasPositionData && currentPosition !== previousPosition) {
+                    heartbeat("sessionTracker:position_moved", {
+                        countedSeconds: gainedSeconds,
+                        fromSeconds: Math.floor(previousPosition / 1000),
+                        itemId,
+                        sessionId: existingSession.id,
+                        toSeconds: Math.floor(currentPosition / 1000),
+                    });
+                }
+                // The close loop below works from this same object: it must see what
+                // was just written, or it would measure the same move a second time.
+                existingSession.durationSeconds = sessionDurationSeconds;
+                if (!Number.isNaN(currentPosition)) {
+                    existingSession.lastPosition = currentPosition;
+                }
                 heartbeat("sessionTracker:session_updated", {
                     itemId,
                     sessionId: existingSession.id,
@@ -722,6 +793,11 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                     // "resumed near where it was left off" apart from "genuinely
                     // watched this much fresh in one sitting".
                     let priorLastPosition = null;
+                    // Whether that earlier viewing ran to the end: playing it again
+                    // from an earlier point is then a new viewing, not ground covered.
+                    let priorReachedEnd = false;
+                    // When that last known position was saved (the row's end time).
+                    let priorSavedAtMs = null;
                     // What an earlier sitting of this same title TODAY had already
                     // accumulated. There is one row per title, and reopening it used to
                     // start its duration over - so a film watched in three sittings
@@ -737,6 +813,7 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                                 durationSeconds: true,
                                 endTime: true,
                                 lastPosition: true,
+                                totalDuration: true,
                                 videoId: true,
                             },
                             where: {
@@ -747,8 +824,15 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                                 },
                             },
                         });
+                        priorReachedEnd =
+                            !!priorRow &&
+                            hasReachedEnd(
+                                priorRow.lastPosition,
+                                priorRow.totalDuration ?? state.duration
+                            );
                         if (priorRow && (!priorRow.videoId || priorRow.videoId === videoId)) {
                             priorLastPosition = priorRow.lastPosition ?? null;
+                            priorSavedAtMs = priorRow.endTime ? priorRow.endTime.getTime() : null;
                             if (
                                 priorRow.endTime &&
                                 priorRow.durationSeconds > 0 &&
@@ -822,7 +906,7 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                     // the end on the FIRST-ever observation is far more likely to mean
                     // "this was finished at some earlier, untracked time and we're only
                     // just now seeing that state" than "watched start-to-finish in the
-                    // instant between polls" - same principle as getMaxOverallTimeWatched
+                    // instant between polls" - same principle as getMaxSeen
                     // (metricsProcessor.js): recovering to/starting at an already-complete
                     // value must never register as fresh progress. Don't seed in that case;
                     // let it accrue from here via the normal incremental delta instead.
@@ -875,6 +959,50 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                                 0,
                                 Math.floor((cappedMs - baselineMs) / 1000)
                             );
+                            // And never more than the real time since that position was
+                            // saved: stopping at 40:00 and coming back twenty minutes
+                            // later at 75:00 is a skip, not 35 minutes of viewing.
+                            if (
+                                priorLastPosition != null &&
+                                priorSavedAtMs != null &&
+                                sessionStartTime.getTime() > priorSavedAtMs
+                            ) {
+                                const sinceSaved =
+                                    Math.floor(
+                                        (sessionStartTime.getTime() - priorSavedAtMs) / 1000
+                                    ) + watchCredit.SLACK_SECONDS;
+                                seedDurationSeconds = Math.min(seedDurationSeconds, sinceSaved);
+                            }
+                            // Nor more than the time since its stream opened, when it
+                            // came through AIOStreams: opening a film, skipping ahead and
+                            // pausing is a skip too, and there is no earlier save of this
+                            // sitting to measure it from (streamStart.js).
+                            const sinceStreamOpened = await streamStart.limitToStreamStart(
+                                prisma,
+                                seedDurationSeconds,
+                                {
+                                    accountId: accountIdValue,
+                                    // No earlier save: a new title. A position with no save time: not known.
+                                    afterMs:
+                                        priorLastPosition == null
+                                            ? null
+                                            : (priorSavedAtMs ?? Number.NaN),
+                                    nowMs,
+                                    series: item.type === "series",
+                                    title: item.name,
+                                    userIds: [userId],
+                                    users,
+                                }
+                            );
+                            if (sinceStreamOpened < seedDurationSeconds) {
+                                heartbeat("sessionTracker:limited_to_stream_start", {
+                                    fromSeconds: seedDurationSeconds,
+                                    itemId,
+                                    toSeconds: sinceStreamOpened,
+                                    userId,
+                                });
+                                seedDurationSeconds = sinceStreamOpened;
+                            }
                         }
                     }
                     // An earlier sitting today adds to this one: what it had, plus
@@ -941,6 +1069,22 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                     });
                     sessionsCreated++;
                     reopenedSessionIds.add(newSession.id);
+                    watchCredit.begin(newSession.id, {
+                        alreadyReached: priorReachedEnd ? null : priorLastPosition,
+                        position: startPositionValue,
+                        savedAtMs: sessionStartTime.getTime(),
+                    });
+                    heartbeat("sessionTracker:session_opened_at", {
+                        itemId,
+                        lastKnownSeconds:
+                            priorLastPosition == null ? null : Math.floor(priorLastPosition / 1000),
+                        positionSeconds:
+                            startPositionValue == null
+                                ? null
+                                : Math.floor(startPositionValue / 1000),
+                        sessionId: newSession.id,
+                        startsWithSeconds: initialDurationSeconds,
+                    });
                     console.log("[SessionTracker] Session created/reactivated successfully");
                     heartbeat("sessionTracker:session_created", {
                         itemId,
@@ -1004,7 +1148,7 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
             const hasPositionData = previousPosition != null && lastPositionValue != null;
             const sessionDurationSeconds = hasPositionData
                 ? (session.durationSeconds || 0) +
-                  Math.max(0, Math.floor((lastPositionValue - previousPosition) / 1000))
+                  watchCredit.credit(session, lastPositionValue, endTime.getTime(), nowMs)
                 : Math.min(
                       MAX_WALLCLOCK_FALLBACK_SECONDS,
                       Math.max(
@@ -1012,6 +1156,7 @@ async function processUserSessions(prisma, accountId, userId, library, now = new
                           Math.floor((endTime.getTime() - session.startTime.getTime()) / 1000)
                       )
                   );
+            watchCredit.end(session.id);
 
             await prisma.watchSession.update({
                 data: {
@@ -1042,7 +1187,8 @@ async function processAccountSessions(
     accountId,
     users,
     getLibraryForUser,
-    now = new Date()
+    now = new Date(),
+    allUsers = users
 ) {
     const accountIdValue = accountId || "default";
     let totalCreated = 0;
@@ -1058,7 +1204,8 @@ async function processAccountSessions(
                     accountIdValue,
                     user.id,
                     library,
-                    now
+                    now,
+                    allUsers
                 );
                 totalCreated += result.sessionsCreated;
                 totalUpdated += result.sessionsUpdated;
@@ -1104,15 +1251,15 @@ async function getRecentSessions(prisma, accountId, since, limit = 100) {
 async function getActiveSessions(prisma, accountId) {
     const accountIdValue = accountId || "default";
 
-    return prisma.watchSession.findMany({
-        orderBy: {
-            startTime: "desc",
-        },
+    // Sorted in JS, not SQL - see buildNowPlaying in metricsBuilder.js: the
+    // ORDER BY made SQLite scan every session the account ever had.
+    const sessions = await prisma.watchSession.findMany({
         where: {
             accountId: accountIdValue,
             isActive: true,
         },
     });
+    return sessions.sort((a, b) => b.startTime.getTime() - a.startTime.getTime());
 }
 
 module.exports = {

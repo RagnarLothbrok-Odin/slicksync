@@ -152,11 +152,7 @@ async function appendTraxAddon(user, addons, prisma) {
             );
             return addons;
         }
-        const {
-            buildTraxManifest,
-            getListsForAccount,
-            traxPathVersion,
-        } = require("../routes/traxAddon");
+        const { buildTraxManifest, getListsForAccount } = require("../routes/traxAddon");
         const lists = await getListsForAccount(prisma, user.accountId);
         // The person's own rows. Read here rather than trusted from `user`, which
         // arrives from many different selects and may not carry the column.
@@ -176,8 +172,9 @@ async function appendTraxAddon(user, addons, prisma) {
         const manifest = buildTraxManifest(rowsUser, lists);
         // Version segment in the path = cache bust: Nuvio never refetches a
         // manifest while the URL is unchanged (see TRAX_MANIFEST_VERSION), and a
-        // change to the person's rows changes it too (traxPathVersion).
-        const transportUrl = `${base}/trax/${user.traxToken}/v${traxPathVersion(rowsUser)}/manifest.json`;
+        // change to the person's rows changes it too (traxPathVersion), and so
+        // does a catalog change for someone who follows them (traxCatalogFollow.js).
+        const transportUrl = `${base}/trax/${user.traxToken}/v${await require("./traxCatalogFollow").addressVersion(prisma, { ...rowsUser, accountId: user.accountId }, lists)}/manifest.json`;
 
         // Every OTHER url carrying this user's trax token is a previous version
         // of this same addon and has to go. The version segment is part of the
@@ -345,10 +342,30 @@ async function getDesiredAddons(
             ...defaultProtectedNames.map(normalizeName),
         ]);
 
-        // Helper function to check if an addon is protected (by name)
+        // Cinemeta and Local Files are also known by their manifest id and
+        // address, so a renamed or translated copy ("Cinemeta (FR)") is still
+        // kept. Safe mode only, like the names.
+        const defaultIdSet = new Set(unsafeMode ? [] : defaultAddons.ids || []);
+        const defaultUrlSet = new Set(
+            unsafeMode
+                ? []
+                : (defaultAddons.manifestUrls || []).map((u) => String(u).trim().toLowerCase())
+        );
+
+        // Helper function to check if an addon is protected (by name, or for the
+        // default addons by id or address)
         const isProtected = (addon) => {
             const n = addon?.manifest?.name || addon?.transportName || addon?.name;
-            return n && protectedNameSet.has(normalizeName(n));
+            if (n && protectedNameSet.has(normalizeName(n))) {
+                return true;
+            }
+            if (addon?.manifest?.id && defaultIdSet.has(addon.manifest.id)) {
+                return true;
+            }
+            const url = String(addon?.transportUrl || addon?.manifestUrl || "")
+                .trim()
+                .toLowerCase();
+            return !!url && defaultUrlSet.has(url);
         };
 
         // Parse excluded addons - these are database IDs stored in the database

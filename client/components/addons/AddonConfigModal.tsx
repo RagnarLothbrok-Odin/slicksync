@@ -2,6 +2,7 @@
 
 import { EyeIcon, EyeSlashIcon } from "@heroicons/react/24/outline";
 import { useId, useMemo, useState } from "react";
+import { VaultKeyButton } from "@/components/addons/VaultKeyButton";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { toast } from "@/components/ui/Toast";
@@ -41,13 +42,26 @@ export function AddonConfigModal({
     const [fields, setFields] = useState<AddonConfigField[] | null>(null);
     const [revealed, setRevealed] = useState<Set<string>>(new Set());
     const [saving, setSaving] = useState(false);
+    // Fields filled from the Vault: key -> the entry's name, until the field is typed in again.
+    const [fromVault, setFromVault] = useState<Record<string, string>>({});
 
     // Fields state initializes lazily from the decoded config each time the
     // modal opens fresh (keyed remount handles reset - see call site).
     const current = fields ?? decoded?.fields ?? [];
 
-    const setField = (key: string, value: string) => {
+    const setField = (key: string, value: string, vaultName?: string) => {
         setFields(current.map((f) => (f.key === key ? { ...f, value } : f)));
+        setFromVault((prev) => {
+            if (vaultName) {
+                return { ...prev, [key]: vaultName };
+            }
+            if (!(key in prev)) {
+                return prev;
+            }
+            const next = { ...prev };
+            delete next[key];
+            return next;
+        });
     };
 
     const handleSave = async () => {
@@ -101,6 +115,14 @@ export function AddonConfigModal({
                                                     ? "comma-separated"
                                                     : f.kind}
                                             </span>
+                                        )}
+                                        {f.sensitive && f.kind !== "boolean" && (
+                                            <VaultKeyButton
+                                                fieldKey={f.key}
+                                                onPick={(value, name) =>
+                                                    setField(f.key, value, name)
+                                                }
+                                            />
                                         )}
                                         {f.sensitive && (
                                             <button
@@ -156,6 +178,9 @@ export function AddonConfigModal({
                                         value={f.value}
                                     />
                                 )}
+                                {fromVault[f.key] && (
+                                    <p className="mt-1 text-subtle text-xs">{`From the Vault: ${fromVault[f.key]}`}</p>
+                                )}
                             </div>
                         ))}
                     </div>
@@ -163,7 +188,13 @@ export function AddonConfigModal({
                         <Button disabled={saving} onClick={onClose} size="sm" variant="ghost">
                             Cancel
                         </Button>
-                        <Button disabled={saving} onClick={handleSave} size="sm" variant="primary">
+                        <Button
+                            data-save-window=""
+                            disabled={saving}
+                            onClick={handleSave}
+                            size="sm"
+                            variant="primary"
+                        >
                             {saving ? "Saving…" : "Save & redeploy"}
                         </Button>
                     </div>

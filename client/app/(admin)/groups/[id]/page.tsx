@@ -19,9 +19,17 @@ import {
     XMarkIcon,
 } from "@heroicons/react/24/outline";
 import { motion } from "framer-motion";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, {
+    Fragment,
+    memo,
+    useCallback,
+    useEffect,
+    useId,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import type { LabelProps, TooltipPayloadEntry, TooltipValueType } from "recharts";
 import {
     Bar,
@@ -35,10 +43,13 @@ import {
     XAxis,
     YAxis,
 } from "recharts";
-import { DetailToolbar } from "@/components/layout/DetailToolbar";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
+import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection, StaggerContainer, StaggerItem } from "@/components/layout/PageContainer";
 import { AvatarPickerModal } from "@/components/modals/AvatarPickerModal";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVLink } from "@/components/tv/TVLink";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Avatar,
     AvatarColorSwatches,
@@ -57,10 +68,17 @@ import {
     UserAvatar,
     VersionBadge,
 } from "@/components/ui";
+import { ArmedButton, ArmedFloat, findMenuButton } from "@/components/ui/ArmedButton";
 import { DraggableList } from "@/components/ui/DragSortable";
 import { toast } from "@/components/ui/Toast";
+import { showUndoable } from "@/components/ui/undoToast";
+import { LimitsButton } from "@/components/user/LimitsButton";
+import { GroupV2 } from "@/components/v2/GroupV2";
 import { type Addon, ApiError, api, type Group, type User } from "@/lib/api";
+import { usePageDesign } from "@/lib/arrange";
+import { CHART_TOOLTIP_LABEL_STYLE, CHART_TOOLTIP_STYLE } from "@/lib/chartTooltip";
 import { readErrorMessage } from "@/lib/errors";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
 import { useLayoutMode } from "@/lib/layout-mode";
 import { displayEmail } from "@/lib/providers";
@@ -92,14 +110,8 @@ interface AggregatedContentData {
 }
 
 // Memoized tooltip style (same as UserDetailsPage)
-const TOOLTIP_STYLE = {
-    backdropFilter: "blur(12px)",
-    backgroundColor: "rgba(30, 30, 56, 0.9)",
-    border: "1px solid rgba(255,255,255,0.1)",
-    borderRadius: "12px",
-} as const;
-
-const TOOLTIP_LABEL_STYLE = { color: "#fff" } as const;
+const TOOLTIP_STYLE = CHART_TOOLTIP_STYLE;
+const TOOLTIP_LABEL_STYLE = CHART_TOOLTIP_LABEL_STYLE;
 
 function formatMinutes(minutes: number): string {
     if (minutes < 60) {
@@ -180,7 +192,13 @@ const GroupWatchTimeChart = memo(function GroupWatchTimeChartLocal({
                 <ResponsiveContainer height="100%" width="100%">
                     <LineChart data={data} margin={{ bottom: 40 }}>
                         <CartesianGrid stroke="rgba(255,255,255,0.1)" strokeDasharray="3 3" />
-                        <XAxis dataKey="date" fontSize={12} stroke="#64748b" />
+                        <XAxis
+                            dataKey="date"
+                            fontSize={12}
+                            interval="preserveStartEnd"
+                            minTickGap={28}
+                            stroke="#64748b"
+                        />
                         <YAxis
                             fontSize={12}
                             stroke="#64748b"
@@ -235,7 +253,7 @@ const GroupWatchTimeChart = memo(function GroupWatchTimeChartLocal({
                             className="h-3 w-3 rounded-full"
                             style={{ backgroundColor: USER_COLORS[index % USER_COLORS.length] }}
                         />
-                        <span className="truncate text-muted text-sm" style={{ maxWidth: "120px" }}>
+                        <span className="break-words text-muted text-sm">
                             {user.username || user.name || "Unknown"}
                         </span>
                     </div>
@@ -357,7 +375,13 @@ const GroupContentBreakdownChart = memo(function GroupContentBreakdownChartLocal
                         margin={{ bottom: 80 }}
                     >
                         <CartesianGrid stroke="rgba(255,255,255,0.1)" strokeDasharray="3 3" />
-                        <XAxis dataKey="date" fontSize={12} stroke="#64748b" />
+                        <XAxis
+                            dataKey="date"
+                            fontSize={12}
+                            interval="preserveStartEnd"
+                            minTickGap={28}
+                            stroke="#64748b"
+                        />
                         <YAxis fontSize={12} stroke="#64748b" width={60} />
                         <Tooltip
                             contentStyle={TOOLTIP_STYLE}
@@ -440,11 +464,49 @@ const GroupContentBreakdownChart = memo(function GroupContentBreakdownChartLocal
 });
 
 // Sortable Addon Item Component with clean draggable card design
+// Makes its children reachable by the TV remote (OK = onEnter); a no-op wrapper elsewhere.
+function TVAvatarWrap({
+    isTV,
+    onEnter,
+    children,
+}: {
+    isTV: boolean;
+    onEnter: () => void;
+    children: React.ReactNode;
+}) {
+    return isTV ? <TVFocusable onEnterPress={onEnter}>{children}</TVFocusable> : children;
+}
+
+// TV: the remote starts on Sync Group, not on the Active switch before it.
+const GROUP_SYNC_KEY = "group-sync";
+function GroupTVPage({ children }: { children: React.ReactNode }) {
+    return <TVPageProvider initialFocusKey={GROUP_SYNC_KEY}>{children}</TVPageProvider>;
+}
+
 export default function GroupDetailPage() {
     const { layoutMode } = useLayoutMode();
+    const { design } = usePageDesign();
+    const isTV = useIsTV();
+    const v2 = design === "v2" && !isTV;
+    const Wrapper = isTV ? GroupTVPage : Fragment;
+    const tv = (node: React.ReactNode, onEnter: () => void, focusKey?: string) =>
+        isTV ? (
+            <TVFocusable focusKey={focusKey} onEnterPress={onEnter}>
+                {node}
+            </TVFocusable>
+        ) : (
+            node
+        );
     const params = useParams();
     const router = useRouter();
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+    // v2: the red "Delete?" / "Remove?" that comes up at the ⋯ after its menu item is pressed.
+    const [armed, setArmed] = useState<{
+        kind: "group" | "member";
+        id: string;
+        name: string;
+        anchor: HTMLElement;
+    } | null>(null);
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
     const [isAddMemberModalOpen, setIsAddMemberModalOpen] = useState(false);
     const [isAddAddonModalOpen, setIsAddAddonModalOpen] = useState(false);
@@ -731,11 +793,17 @@ export default function GroupDetailPage() {
         }
     }, [params.id, refetchData, addons.length]);
 
+    const groupName = group?.name || "Group";
     const handleDelete = useCallback(async () => {
         setIsDeleting(true);
         try {
-            await api.deleteGroup(params.id as string);
-            toast.success("Group deleted successfully");
+            const id = params.id as string;
+            const name = groupName;
+            const res = (await api.deleteGroup(id)) as { trashId?: string | null } | undefined;
+            // Undo brings the group back (with its people and addons) and returns to it.
+            showUndoable(`${name} deleted`, res?.trashId, `${name} is back`, () =>
+                router.push(`/groups/${id}`)
+            );
             router.push("/groups");
         } catch (err) {
             toast.error(readErrorMessage(err, "Failed to delete group"));
@@ -743,14 +811,23 @@ export default function GroupDetailPage() {
             setIsDeleting(false);
             setIsDeleteModalOpen(false);
         }
-    }, [params.id, router]);
+    }, [params.id, router, groupName]);
 
     const handleRemoveUser = useCallback(
         async (userId: string, userName: string) => {
             setUsersSyncing(true);
             try {
-                await api.removeUserFromGroup(params.id as string, userId);
-                toast.success(`${userName} removed from group`);
+                const res = (await api.removeUserFromGroup(params.id as string, userId)) as
+                    | { trashId?: string | null }
+                    | undefined;
+                showUndoable(
+                    `${userName} removed from ${groupName}`,
+                    res?.trashId,
+                    `${userName} is back`,
+                    () => {
+                        void refetchData();
+                    }
+                );
                 await refetchData();
             } catch (err) {
                 toast.error(readErrorMessage(err, `Failed to remove ${userName}`));
@@ -758,7 +835,7 @@ export default function GroupDetailPage() {
                 setUsersSyncing(false);
             }
         },
-        [params.id, refetchData]
+        [params.id, refetchData, groupName]
     );
 
     // Sync individual user
@@ -926,6 +1003,22 @@ export default function GroupDetailPage() {
         [params.id, refetchData]
     );
 
+    // The pencil on the v2 title: name and/or description in one save.
+    const handleRename = useCallback(
+        async (patch: { name?: string; description?: string }) => {
+            try {
+                await api.updateGroup(params.id as string, patch);
+                toast.success("Group updated");
+                await refetchData();
+                return true;
+            } catch (err) {
+                toast.error((err instanceof Error && err.message) || "Failed to update group");
+                return false;
+            }
+        },
+        [params.id, refetchData]
+    );
+
     // Handle toggle active status
     const handleToggleActive = useCallback(async () => {
         try {
@@ -1032,50 +1125,136 @@ export default function GroupDetailPage() {
         (addon) => !addons.some((groupAddon) => groupAddon.id === addon.id)
     );
 
+    // v2's numbers strip: the last seven days of the same data the charts use.
+    const v2Watch = useMemo(() => {
+        const cutoff = new Date(Date.now() - 6 * 86_400_000);
+        const cutKey = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, "0")}-${String(cutoff.getDate()).padStart(2, "0")}`;
+        const perUser = new Map<string, number>();
+        let total = 0;
+        for (const day of watchTimeData) {
+            if (day.date < cutKey) {
+                continue;
+            }
+            for (const u of groupUsers) {
+                const m = Number(day[u.id]) || 0;
+                total += m;
+                perUser.set(u.id, (perUser.get(u.id) || 0) + m);
+            }
+        }
+        let top: { name: string; minutes: number } | null = null;
+        for (const u of groupUsers) {
+            const m = perUser.get(u.id) || 0;
+            if (m > 0 && (!top || m > top.minutes)) {
+                top = { minutes: m, name: u.username || u.name || "Unknown" };
+            }
+        }
+        let movies = 0;
+        let shows = 0;
+        for (const day of contentBreakdownData) {
+            if (day.date < cutKey) {
+                continue;
+            }
+            for (const u of groupUsers) {
+                movies += Number(day[`${u.id}_movies`]) || 0;
+                shows += Number(day[`${u.id}_series`]) || 0;
+            }
+        }
+        return {
+            moviePercent: movies + shows > 0 ? Math.round((movies / (movies + shows)) * 100) : null,
+            top,
+            weekMinutes: total,
+        };
+    }, [watchTimeData, contentBreakdownData, groupUsers]);
+
+    const chartsGrid = (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            {isLoadingCharts ? (
+                <div className="col-span-2 py-16 text-center">
+                    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                        <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
+                    </div>
+                    <p className="text-muted">Loading chart data...</p>
+                </div>
+            ) : watchTimeData.length > 0 && groupUsers.length > 0 ? (
+                <>
+                    <GroupWatchTimeChart data={watchTimeData} users={groupUsers} />
+                    <GroupContentBreakdownChart data={contentBreakdownData} users={groupUsers} />
+                </>
+            ) : (
+                <div className="col-span-2 py-16 text-center">
+                    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                        <ChartBarIcon className="h-8 w-8 text-muted" />
+                    </div>
+                    <h3 className="mb-2 font-medium text-default text-lg">No Activity Data</h3>
+                    <p className="text-muted">
+                        Watch time data will appear once users start streaming content.
+                    </p>
+                </div>
+            )}
+        </div>
+    );
+
     const detailActions = (
         <div className="flex flex-wrap items-center justify-end gap-3">
-            <div className="flex items-center gap-2">
-                <span className="text-muted text-sm">Active</span>
-                <ToggleSwitch
-                    checked={group?.isActive !== false}
-                    onChange={handleToggleActive}
-                    size="sm"
-                    title="Activate group"
-                />
-            </div>
-            <Button
-                isLoading={isSyncing}
-                leftIcon={
-                    <ArrowPathIcon className={`h-5 w-5 ${isSyncing ? "animate-spin" : ""}`} />
-                }
-                onClick={handleSync}
-                variant="glass"
-            >
-                Sync Group
-            </Button>
-            <Button
-                leftIcon={<PencilIcon className="h-5 w-5" />}
-                onClick={() => setIsEditModalOpen(true)}
-                variant="glass"
-            >
-                Edit
-            </Button>
-            <Button
-                leftIcon={<TrashIcon className="h-5 w-5" />}
-                onClick={() => setIsDeleteModalOpen(true)}
-                variant="danger"
-            >
-                Delete
-            </Button>
+            {tv(
+                <div className="flex items-center gap-2">
+                    <span className="text-muted text-sm">Active</span>
+                    <ToggleSwitch
+                        checked={group?.isActive !== false}
+                        onChange={handleToggleActive}
+                        size="sm"
+                    />
+                </div>,
+                handleToggleActive
+            )}
+            {/* Daily limit, bedtime and age limit for everyone in the group, in one popup. */}
+            {group?.id && (
+                <LimitsButton forGroup id={group.id} name={group.name || "this group"} size="md" />
+            )}
+            {tv(
+                <Button
+                    isLoading={isSyncing}
+                    leftIcon={
+                        <ArrowPathIcon className={`h-5 w-5 ${isSyncing ? "animate-spin" : ""}`} />
+                    }
+                    onClick={handleSync}
+                    variant="glass"
+                >
+                    Sync Group
+                </Button>,
+                handleSync,
+                GROUP_SYNC_KEY
+            )}
+            {tv(
+                <Button
+                    leftIcon={<PencilIcon className="h-5 w-5" />}
+                    onClick={() => setIsEditModalOpen(true)}
+                    variant="glass"
+                >
+                    Edit
+                </Button>,
+                () => setIsEditModalOpen(true)
+            )}
+            {tv(
+                <ArmedButton
+                    armedLabel="Delete?"
+                    leftIcon={<TrashIcon className="h-5 w-5" />}
+                    onConfirm={handleDelete}
+                    variant="danger"
+                >
+                    Delete
+                </ArmedButton>,
+                () => setIsDeleteModalOpen(true)
+            )}
         </div>
     );
 
     return (
-        <>
+        <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
-                    actions={detailActions}
-                    subtitle={isLoading ? "" : group?.description || ""}
+                    actions={v2 ? undefined : detailActions}
+                    subtitle={v2 ? "" : isLoading ? "" : group?.description || ""}
                     title={
                         <Breadcrumbs
                             className="font-semibold text-xl"
@@ -1098,541 +1277,708 @@ export default function GroupDetailPage() {
                     }
                 >
                     {layoutMode === "nebula" && (
-                        <DetailToolbar
-                            actions={detailActions}
-                            backHref="/groups"
-                            backLabel="Groups"
-                            title={isLoading ? "Loading group" : group?.name || "Group"}
+                        <NebulaPageHeading
+                            actions={v2 ? undefined : detailActions}
+                            subtitle={
+                                v2
+                                    ? undefined
+                                    : isLoading
+                                      ? "Groups"
+                                      : group?.description || "Groups"
+                            }
+                            title={
+                                v2 ? "Groups" : isLoading ? "Loading..." : group?.name || "Group"
+                            }
                         />
                     )}
-                    {/* Group Hero Section */}
-                    <PageSection className="mb-8">
-                        <Card className="profile-hero" padding="lg">
-                            <div className="relative">
-                                <div className="profile-hero-layout flex flex-col items-start gap-4 sm:flex-row">
-                                    {/* Group Icon with Color Picker */}
-                                    <motion.div
-                                        animate={{ opacity: 1, scale: 1 }}
-                                        className="profile-hero-avatar relative shrink-0"
-                                        initial={false}
-                                        ref={colorPickerRef}
-                                        transition={{ stiffness: 200, type: "spring" }}
-                                    >
-                                        <button
-                                            aria-label="Change profile picture"
-                                            className="cursor-pointer transition-transform hover:scale-105"
-                                            onClick={() => setShowAvatarPicker(true)}
-                                            type="button"
-                                        >
-                                            <Avatar
-                                                className="shadow-lg ring-4 ring-[var(--color-bg)]"
-                                                colorIndex={group?.colorIndex ?? 0}
-                                                name={group?.name || "G"}
-                                                size="2xl"
-                                                src={group?.avatarUrl || undefined}
-                                            />
-                                        </button>
-                                        <AvatarPickerModal
-                                            currentAvatarUrl={group?.avatarUrl}
-                                            currentColorIndex={group?.colorIndex ?? 0}
-                                            isOpen={showAvatarPicker}
-                                            name={group?.name || "Group"}
-                                            onClose={() => setShowAvatarPicker(false)}
-                                            onSave={handleAvatarSave}
-                                        />
-                                    </motion.div>
+                    {v2 && (
+                        <>
+                            <GroupV2
+                                addons={addons}
+                                charts={chartsGrid}
+                                group={group}
+                                isLoading={isLoading}
+                                isSyncing={isSyncing}
+                                onAddAddon={() => setIsAddAddonModalOpen(true)}
+                                onAddPerson={() => setIsAddMemberModalOpen(true)}
+                                onChangePicture={() => setShowAvatarPicker(true)}
+                                onClearAddons={() => setIsClearAddonsModalOpen(true)}
+                                onClearMembers={() => setIsClearMembersModalOpen(true)}
+                                onDelete={() => {
+                                    const anchor = findMenuButton("More");
+                                    if (anchor) {
+                                        setArmed({
+                                            anchor,
+                                            id: params.id as string,
+                                            kind: "group",
+                                            name: groupName,
+                                        });
+                                    } else {
+                                        void handleDelete();
+                                    }
+                                }}
+                                onEdit={() => setIsEditModalOpen(true)}
+                                onRemoveAddon={handleRemoveAddon}
+                                onRemoveUser={(id, name) => {
+                                    const anchor = findMenuButton(`${name} options`);
+                                    if (anchor) {
+                                        setArmed({ anchor, id, kind: "member", name });
+                                    } else {
+                                        void handleRemoveUser(id, name);
+                                    }
+                                }}
+                                onRename={handleRename}
+                                onReorder={handleDragEnd}
+                                onSync={handleSync}
+                                onSyncUser={handleSyncUser}
+                                onToggleActive={handleToggleActive}
+                                people={groupUsers}
+                                syncingUsers={syncingUsers}
+                                usersSyncing={usersSyncing}
+                                watch={v2Watch}
+                            />
+                            <AvatarPickerModal
+                                currentAvatarUrl={group?.avatarUrl}
+                                currentColorIndex={group?.colorIndex ?? 0}
+                                isOpen={showAvatarPicker}
+                                name={group?.name || "Group"}
+                                onClose={() => setShowAvatarPicker(false)}
+                                onSave={handleAvatarSave}
+                            />
+                        </>
+                    )}
+                    {!v2 && (
+                        <>
+                            {/* Group Hero Section */}
+                            <PageSection className="mb-8">
+                                <Card padding="lg">
+                                    <div className="relative">
+                                        {/* On a phone the member avatars drop under the title, or they squeeze the description to a syllable a line. */}
+                                        <div className="flex items-start gap-4 max-md:flex-wrap">
+                                            {/* Group Icon with Color Picker */}
+                                            <motion.div
+                                                animate={{ opacity: 1, scale: 1 }}
+                                                className="relative shrink-0"
+                                                initial={{ opacity: 0, scale: 0.8 }}
+                                                ref={colorPickerRef}
+                                                transition={{ stiffness: 200, type: "spring" }}
+                                            >
+                                                <TVAvatarWrap
+                                                    isTV={isTV}
+                                                    onEnter={() => setShowAvatarPicker(true)}
+                                                >
+                                                    <button
+                                                        aria-label="Change avatar"
+                                                        className="cursor-pointer transition-transform hover:scale-105"
+                                                        onClick={() => setShowAvatarPicker(true)}
+                                                        type="button"
+                                                    >
+                                                        <Avatar
+                                                            className="shadow-lg ring-4 ring-[var(--color-bg)]"
+                                                            colorIndex={group?.colorIndex ?? 0}
+                                                            name={group?.name || "G"}
+                                                            size="2xl"
+                                                            src={group?.avatarUrl || undefined}
+                                                        />
+                                                    </button>
+                                                </TVAvatarWrap>
+                                                <AvatarPickerModal
+                                                    currentAvatarUrl={group?.avatarUrl}
+                                                    currentColorIndex={group?.colorIndex ?? 0}
+                                                    isOpen={showAvatarPicker}
+                                                    name={group?.name || "Group"}
+                                                    onClose={() => setShowAvatarPicker(false)}
+                                                    onSave={handleAvatarSave}
+                                                />
+                                            </motion.div>
 
-                                    {/* Info */}
-                                    <div className="min-w-0 flex-1">
-                                        {/* Name with sync badge */}
-                                        <div className="mb-1 flex flex-wrap items-center gap-2">
-                                            <InlineEdit
-                                                className="inline-flex font-bold text-2xl"
-                                                maxLength={50}
-                                                onSave={handleNameUpdate}
-                                                placeholder="Enter group name..."
-                                                value={group?.name || "Group"}
-                                            />
-                                            <SyncBadge
-                                                groupId={group?.id || ""}
-                                                isSyncing={groupSyncing}
-                                                key={`group-sync-${group?.id}-${groupSyncing}`}
-                                                onSync={async (id) => {
-                                                    setGroupSyncing(true);
-                                                    setUsersSyncing(true);
-                                                    try {
-                                                        await api.syncGroup(id);
-                                                        toast.success(
-                                                            `Synced ${group?.name} successfully`
-                                                        );
-                                                    } catch (err) {
-                                                        toast.error(
-                                                            readErrorMessage(
-                                                                err,
-                                                                `Failed to sync ${group?.name}`
-                                                            )
-                                                        );
-                                                    }
-                                                    setTimeout(() => {
-                                                        setGroupSyncing(false);
-                                                        setUsersSyncing(false);
-                                                    }, 300);
-                                                }}
-                                                size="sm"
-                                            />
-                                        </div>
-                                        <div className="mb-4">
-                                            <InlineEdit
-                                                className="profile-description text-muted"
-                                                maxLength={200}
-                                                onSave={handleDescriptionUpdate}
-                                                placeholder="Enter description..."
-                                                value={group?.description || undefined}
-                                            />
-                                        </div>
+                                            {/* Info */}
+                                            <div className="min-w-0 flex-1">
+                                                {/* Name with sync badge */}
+                                                <div className="mb-1 flex flex-wrap items-center gap-2">
+                                                    <InlineEdit
+                                                        className="inline-flex font-bold text-2xl"
+                                                        maxLength={50}
+                                                        onSave={handleNameUpdate}
+                                                        placeholder="Enter group name..."
+                                                        value={group?.name || "Group"}
+                                                    />
+                                                    <SyncBadge
+                                                        groupId={group?.id || ""}
+                                                        isSyncing={groupSyncing}
+                                                        key={`group-sync-${group?.id}-${groupSyncing}`}
+                                                        onSync={async (id) => {
+                                                            setGroupSyncing(true);
+                                                            setUsersSyncing(true);
+                                                            try {
+                                                                await api.syncGroup(id);
+                                                                toast.success(
+                                                                    `Synced ${group?.name} successfully`
+                                                                );
+                                                            } catch (err) {
+                                                                toast.error(
+                                                                    readErrorMessage(
+                                                                        err,
+                                                                        `Failed to sync ${group?.name}`
+                                                                    )
+                                                                );
+                                                            }
+                                                            setTimeout(() => {
+                                                                setGroupSyncing(false);
+                                                                setUsersSyncing(false);
+                                                            }, 300);
+                                                        }}
+                                                        size="sm"
+                                                    />
+                                                </div>
+                                                <div className="mb-4">
+                                                    <InlineEdit
+                                                        className="text-muted"
+                                                        maxLength={200}
+                                                        onSave={handleDescriptionUpdate}
+                                                        placeholder="Enter description..."
+                                                        value={group?.description || undefined}
+                                                    />
+                                                </div>
 
-                                        {/* Quick stats row */}
-                                        <div className="flex flex-wrap items-center gap-6">
-                                            <div className="flex items-center gap-2">
-                                                <UsersIcon className="h-5 w-5 text-secondary" />
-                                                <span className="font-medium text-default">
-                                                    {groupUsers.length}
-                                                </span>
-                                                <span className="text-muted">
-                                                    member{groupUsers.length === 1 ? "" : "s"}
-                                                </span>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <PuzzlePieceIcon className="h-5 w-5 text-secondary" />
-                                                <span className="font-medium text-default">
-                                                    {addons.length}
-                                                </span>
-                                                <span className="text-muted">
-                                                    addon{addons.length === 1 ? "" : "s"}
-                                                </span>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <ClockIcon className="h-5 w-5 text-secondary" />
-                                                {/* Was hardcoded to "Last sync: Unknown" - a string
+                                                {/* Quick stats row */}
+                                                <div className="flex flex-wrap items-center gap-6">
+                                                    <div className="flex items-center gap-2">
+                                                        <UsersIcon className="h-5 w-5 text-secondary" />
+                                                        <span className="font-medium text-default">
+                                                            {groupUsers.length}
+                                                        </span>
+                                                        <span className="text-muted">
+                                                            member
+                                                            {groupUsers.length === 1 ? "" : "s"}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <PuzzlePieceIcon className="h-5 w-5 text-secondary" />
+                                                        <span className="font-medium text-default">
+                                                            {addons.length}
+                                                        </span>
+                                                        <span className="text-muted">
+                                                            addon{addons.length === 1 ? "" : "s"}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <ClockIcon className="h-5 w-5 text-secondary" />
+                                                        {/* Was hardcoded to "Last sync: Unknown" - a string
                           literal with no data behind it, shown for every group
                           forever. Now the newest sync among the group's
                           members, or Never if none of them has synced. */}
-                                                <span className="text-muted">
-                                                    Last sync: {formatLastSync(group?.lastSyncedAt)}
-                                                </span>
+                                                        <span className="text-muted">
+                                                            Last sync:{" "}
+                                                            {formatLastSync(group?.lastSyncedAt)}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <CalendarIcon className="h-5 w-5 text-secondary" />
+                                                        <span className="text-muted">
+                                                            Created:{" "}
+                                                            {group?.createdAt
+                                                                ? new Date(
+                                                                      group.createdAt
+                                                                  ).toLocaleDateString()
+                                                                : "Unknown"}
+                                                        </span>
+                                                    </div>
+                                                </div>
                                             </div>
-                                            <div className="flex items-center gap-2">
-                                                <CalendarIcon className="h-5 w-5 text-secondary" />
-                                                <span className="text-muted">
-                                                    Created:{" "}
-                                                    {group?.createdAt
-                                                        ? new Date(
-                                                              group.createdAt
-                                                          ).toLocaleDateString()
-                                                        : "Unknown"}
-                                                </span>
+
+                                            {/* Avatar stack - show on mobile too */}
+                                            <div className="mt-4 flex shrink-0 items-start max-md:basis-full md:mt-0">
+                                                <AvatarGroup
+                                                    max={5}
+                                                    size="md"
+                                                    users={groupUsers.map((u) => ({
+                                                        email: u.email,
+                                                        id: u.id,
+                                                        name: u.name || u.username || "Unknown",
+                                                        src: u.avatarUrl ?? undefined,
+                                                        useGravatar: u.useGravatar,
+                                                    }))}
+                                                />
                                             </div>
                                         </div>
                                     </div>
+                                </Card>
+                            </PageSection>
 
-                                    {/* Avatar stack - show on mobile too */}
-                                    <div className="mt-4 hidden shrink-0 items-start sm:flex md:mt-0">
-                                        <AvatarGroup
-                                            max={5}
-                                            size="md"
-                                            users={groupUsers.map((u) => ({
-                                                email: u.email,
-                                                id: u.id,
-                                                name: u.name || u.username || "Unknown",
-                                                src: u.avatarUrl ?? undefined,
-                                                useGravatar: u.useGravatar,
-                                            }))}
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-                        </Card>
-                    </PageSection>
-
-                    {/* Members Section */}
-                    <PageSection className="mb-8" delay={0.1}>
-                        <Card padding="lg">
-                            <div className="detail-section-header mb-6 flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/20">
-                                        <UsersIcon className="h-5 w-5 text-blue-400" />
-                                    </div>
-                                    <div>
-                                        <h3 className="font-semibold text-default text-lg">
-                                            Members
-                                        </h3>
-                                        <p className="text-muted text-sm">
-                                            {groupUsers.length} user
-                                            {groupUsers.length === 1 ? "" : "s"} in this group
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    {groupUsers.length > 0 && (
-                                        <Button
-                                            className="text-error hover:bg-error-muted"
-                                            onClick={() => setIsClearMembersModalOpen(true)}
-                                            size="sm"
-                                            variant="ghost"
-                                        >
-                                            <TrashIcon className="mr-1 h-4 w-4" />
-                                            Clear All
-                                        </Button>
-                                    )}
-                                    <Button
-                                        leftIcon={<UserPlusIcon className="h-4 w-4" />}
-                                        onClick={() => setIsAddMemberModalOpen(true)}
-                                        size="sm"
-                                        variant="primary"
-                                    >
-                                        Add Member
-                                    </Button>
-                                </div>
-                            </div>
-
-                            <StaggerContainer className="space-y-3">
-                                {isLoading ? (
-                                    <div className="py-8 text-center text-muted text-sm">
-                                        Loading...
-                                    </div>
-                                ) : groupUsers.length > 0 ? (
-                                    groupUsers.map((user) => {
-                                        const displayName = user.name || user.username || "Unknown";
-                                        const isUserSyncing =
-                                            syncingUsers.has(user.id) || usersSyncing;
-                                        return (
-                                            <StaggerItem key={user.id}>
-                                                <motion.div
-                                                    className="detail-member-row group flex items-center gap-4 overflow-hidden rounded-xl bg-surface-hover p-4 transition-colors hover:bg-surface"
-                                                    whileHover={{ x: 4 }}
+                            {/* Members Section */}
+                            <PageSection className="mb-8" delay={0.1}>
+                                <Card padding="lg">
+                                    <div className="mb-6 flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/20">
+                                                <UsersIcon className="h-5 w-5 text-blue-400" />
+                                            </div>
+                                            <div>
+                                                <h3 className="font-semibold text-default text-lg">
+                                                    Members
+                                                </h3>
+                                                <p className="text-muted text-sm">
+                                                    {groupUsers.length} user
+                                                    {groupUsers.length === 1 ? "" : "s"} in this
+                                                    group
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            {groupUsers.length > 0 &&
+                                                tv(
+                                                    <Button
+                                                        className="text-error hover:bg-error-muted"
+                                                        onClick={() =>
+                                                            setIsClearMembersModalOpen(true)
+                                                        }
+                                                        size="sm"
+                                                        variant="ghost"
+                                                    >
+                                                        <TrashIcon className="mr-1 h-4 w-4" />
+                                                        Clear All
+                                                    </Button>,
+                                                    () => setIsClearMembersModalOpen(true)
+                                                )}
+                                            {tv(
+                                                <Button
+                                                    leftIcon={<UserPlusIcon className="h-4 w-4" />}
+                                                    onClick={() => setIsAddMemberModalOpen(true)}
+                                                    size="sm"
+                                                    variant="primary"
                                                 >
-                                                    <UserAvatar
-                                                        colorIndex={user.colorIndex}
-                                                        email={user.email}
-                                                        name={displayName}
-                                                        size="md"
-                                                        src={user.avatarUrl ?? undefined}
-                                                        useGravatar={user.useGravatar}
-                                                        userId={user.id}
-                                                    />
+                                                    Add Member
+                                                </Button>,
+                                                () => setIsAddMemberModalOpen(true)
+                                            )}
+                                        </div>
+                                    </div>
 
-                                                    <div className="min-w-0 flex-1">
-                                                        <div className="flex items-center gap-2">
-                                                            <Link
-                                                                className="truncate font-medium text-default transition-colors hover:text-primary"
-                                                                href={`/users/${user.id}`}
-                                                            >
-                                                                {displayName}
-                                                            </Link>
-                                                            <SyncBadge
-                                                                isSyncing={isUserSyncing}
-                                                                key={`user-sync-${user.id}-${isUserSyncing}`}
-                                                                onSync={() =>
-                                                                    handleSyncUser(
-                                                                        user.id,
-                                                                        displayName
-                                                                    )
-                                                                }
-                                                                size="sm"
+                                    <StaggerContainer className="space-y-3">
+                                        {isLoading ? (
+                                            <div className="py-8 text-center text-muted text-sm">
+                                                Loading...
+                                            </div>
+                                        ) : groupUsers.length > 0 ? (
+                                            groupUsers.map((user) => {
+                                                const displayName =
+                                                    user.name || user.username || "Unknown";
+                                                const isUserSyncing =
+                                                    syncingUsers.has(user.id) || usersSyncing;
+                                                return (
+                                                    <StaggerItem key={user.id}>
+                                                        <motion.div
+                                                            className="group flex items-center gap-4 overflow-hidden rounded-xl bg-surface-hover p-4 transition-colors hover:bg-surface"
+                                                            whileHover={{ x: 4 }}
+                                                        >
+                                                            <UserAvatar
+                                                                colorIndex={user.colorIndex}
+                                                                email={user.email}
+                                                                name={displayName}
+                                                                size="md"
+                                                                src={user.avatarUrl ?? undefined}
+                                                                useGravatar={user.useGravatar}
                                                                 userId={user.id}
                                                             />
-                                                        </div>
-                                                        <p className="truncate text-muted text-sm">
-                                                            {displayEmail(user.email)}
-                                                        </p>
-                                                    </div>
 
-                                                    <div className="flex items-center gap-2 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
-                                                        <Button
-                                                            disabled={isUserSyncing}
-                                                            leftIcon={
-                                                                <ArrowPathIcon
-                                                                    className={`h-4 w-4 ${isUserSyncing ? "animate-spin" : ""}`}
-                                                                />
-                                                            }
-                                                            onClick={() =>
-                                                                handleSyncUser(user.id, displayName)
-                                                            }
-                                                            size="sm"
-                                                            variant="ghost"
-                                                        >
-                                                            Sync
-                                                        </Button>
-                                                        <Button
-                                                            className="text-error hover:bg-error-muted"
-                                                            leftIcon={
-                                                                <UserMinusIcon className="h-4 w-4" />
-                                                            }
-                                                            onClick={() =>
-                                                                handleRemoveUser(
-                                                                    user.id,
-                                                                    displayName
-                                                                )
-                                                            }
-                                                            size="sm"
-                                                            variant="ghost"
-                                                        >
-                                                            Remove
-                                                        </Button>
-                                                    </div>
-                                                </motion.div>
-                                            </StaggerItem>
-                                        );
-                                    })
-                                ) : (
-                                    <div className="py-8 text-center text-muted text-sm">
-                                        No members in this group
-                                    </div>
-                                )}
-                            </StaggerContainer>
-                        </Card>
-                    </PageSection>
-
-                    {/* Addons Section */}
-                    <PageSection delay={0.2}>
-                        <Card padding="lg">
-                            <div className="detail-section-header mb-6 flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/20">
-                                        <PuzzlePieceIcon className="h-5 w-5 text-purple-400" />
-                                    </div>
-                                    <div>
-                                        <h3 className="font-semibold text-default text-lg">
-                                            Assigned Addons
-                                        </h3>
-                                        <p className="text-muted text-sm">
-                                            {addons.length} addon{addons.length === 1 ? "" : "s"}{" "}
-                                            shared with this group
-                                            {addons.length > 0 && (
-                                                <span className="ml-2 inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-primary-muted/15 px-2 py-0.5 font-medium text-primary text-xs">
-                                                    <Bars3Icon className="h-3.5 w-3.5" />
-                                                    Drag cards to reorder
-                                                </span>
-                                            )}
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    {addons.length > 0 && (
-                                        <Button
-                                            className="text-error hover:bg-error-muted"
-                                            onClick={() => setIsClearAddonsModalOpen(true)}
-                                            size="sm"
-                                            variant="ghost"
-                                        >
-                                            <TrashIcon className="mr-1 h-4 w-4" />
-                                            Clear All
-                                        </Button>
-                                    )}
-                                    <Button
-                                        leftIcon={<PlusIcon className="h-4 w-4" />}
-                                        onClick={() => setIsAddAddonModalOpen(true)}
-                                        size="sm"
-                                        variant="primary"
-                                    >
-                                        Add Addon
-                                    </Button>
-                                </div>
-                            </div>
-
-                            {isLoading ? (
-                                <div className="py-8 text-center text-muted text-sm">
-                                    Loading...
-                                </div>
-                            ) : addons.length > 0 ? (
-                                (() => {
-                                    const addonIds = addons
-                                        .filter((addon) => addon.id)
-                                        .map((addon) => String(addon.id));
-                                    return (
-                                        <DraggableList
-                                            items={addonIds}
-                                            onDragEnd={handleDragEnd}
-                                            renderItem={({
-                                                id,
-                                                dragHandleProps,
-                                                itemProps,
-                                                isDragging,
-                                            }) => {
-                                                const addon = addons.find(
-                                                    (a) => String(a.id) === id
-                                                );
-                                                if (!addon) {
-                                                    return null;
-                                                }
-                                                const anyAddon = addon;
-                                                const logo =
-                                                    anyAddon.customLogo ||
-                                                    anyAddon.manifest?.logo ||
-                                                    addon.logo ||
-                                                    anyAddon.iconUrl;
-                                                return (
-                                                    <motion.div
-                                                        className={`group flex items-center gap-4 overflow-hidden rounded-xl border bg-surface-hover p-4 transition-all hover:bg-surface ${
-                                                            isDragging
-                                                                ? "scale-[1.01] border-primary shadow-lg shadow-primary/25"
-                                                                : "border-default hover:border-primary hover:shadow-md"
-                                                        }`}
-                                                        ref={itemProps.ref}
-                                                        style={itemProps.style}
-                                                    >
-                                                        <div
-                                                            {...dragHandleProps}
-                                                            className="shrink-0 cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
-                                                        >
-                                                            <Bars3Icon className="h-5 w-5 text-subtle" />
-                                                        </div>
-                                                        <Link
-                                                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-4"
-                                                            href={`/addons/${addon.id}`}
-                                                            onClick={(e) => e.stopPropagation()}
-                                                        >
-                                                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-hover">
-                                                                {logo ? (
-                                                                    <img
-                                                                        alt={addon.name}
-                                                                        className="h-8 w-8 object-contain"
-                                                                        height={32}
-                                                                        src={logo}
-                                                                        width={32}
+                                                            <div className="min-w-0 flex-1">
+                                                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                                    <TVLink
+                                                                        className="break-words font-medium text-default transition-colors hover:text-primary"
+                                                                        href={`/users/${user.id}`}
+                                                                    >
+                                                                        {displayName}
+                                                                    </TVLink>
+                                                                    <SyncBadge
+                                                                        isSyncing={isUserSyncing}
+                                                                        key={`user-sync-${user.id}-${isUserSyncing}`}
+                                                                        onSync={() =>
+                                                                            handleSyncUser(
+                                                                                user.id,
+                                                                                displayName
+                                                                            )
+                                                                        }
+                                                                        size="sm"
+                                                                        userId={user.id}
                                                                     />
-                                                                ) : (
-                                                                    <PuzzlePieceIcon className="h-6 w-6 text-primary" />
+                                                                </div>
+                                                                <p className="break-words text-muted text-sm">
+                                                                    {displayEmail(user.email)}
+                                                                </p>
+                                                            </div>
+
+                                                            <div className="hover-reveal flex items-center gap-2 transition-opacity">
+                                                                {tv(
+                                                                    <Button
+                                                                        disabled={isUserSyncing}
+                                                                        leftIcon={
+                                                                            <ArrowPathIcon
+                                                                                className={`h-4 w-4 ${isUserSyncing ? "animate-spin" : ""}`}
+                                                                            />
+                                                                        }
+                                                                        onClick={() =>
+                                                                            handleSyncUser(
+                                                                                user.id,
+                                                                                displayName
+                                                                            )
+                                                                        }
+                                                                        size="sm"
+                                                                        variant="ghost"
+                                                                    >
+                                                                        Sync
+                                                                    </Button>,
+                                                                    () => {
+                                                                        if (!isUserSyncing) {
+                                                                            handleSyncUser(
+                                                                                user.id,
+                                                                                displayName
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                )}
+                                                                {tv(
+                                                                    <ArmedButton
+                                                                        armedLabel="Remove?"
+                                                                        className="text-error hover:bg-error-muted"
+                                                                        leftIcon={
+                                                                            <UserMinusIcon className="h-4 w-4" />
+                                                                        }
+                                                                        onConfirm={() =>
+                                                                            handleRemoveUser(
+                                                                                user.id,
+                                                                                displayName
+                                                                            )
+                                                                        }
+                                                                        size="sm"
+                                                                        variant="ghost"
+                                                                    >
+                                                                        Remove
+                                                                    </ArmedButton>,
+                                                                    () =>
+                                                                        handleRemoveUser(
+                                                                            user.id,
+                                                                            displayName
+                                                                        )
                                                                 )}
                                                             </div>
-                                                            <div className="min-w-0 flex-1">
-                                                                <div className="mb-1 flex items-center gap-2">
-                                                                    <h4 className="min-w-0 flex-1 truncate font-semibold text-base text-default">
-                                                                        {addon.name ||
-                                                                            "Unnamed Addon"}
-                                                                    </h4>
-                                                                    {addon.version && (
-                                                                        <VersionBadge
-                                                                            size="sm"
-                                                                            version={addon.version}
-                                                                        />
-                                                                    )}
+                                                        </motion.div>
+                                                    </StaggerItem>
+                                                );
+                                            })
+                                        ) : (
+                                            <div className="py-8 text-center text-muted text-sm">
+                                                No members in this group
+                                            </div>
+                                        )}
+                                    </StaggerContainer>
+                                </Card>
+                            </PageSection>
+
+                            {/* Addons Section */}
+                            <PageSection delay={0.2}>
+                                <Card padding="lg">
+                                    <div className="mb-6 flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/20">
+                                                <PuzzlePieceIcon className="h-5 w-5 text-purple-400" />
+                                            </div>
+                                            <div>
+                                                <h3 className="font-semibold text-default text-lg">
+                                                    Assigned Addons
+                                                </h3>
+                                                <p className="text-muted text-sm">
+                                                    {addons.length} addon
+                                                    {addons.length === 1 ? "" : "s"} shared with
+                                                    this group
+                                                    {addons.length > 0 && (
+                                                        <span className="ml-2 inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-primary-muted/15 px-2 py-0.5 font-medium text-primary text-xs">
+                                                            <Bars3Icon className="h-3.5 w-3.5" />
+                                                            Drag cards to reorder
+                                                        </span>
+                                                    )}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            {addons.length > 0 &&
+                                                tv(
+                                                    <Button
+                                                        className="text-error hover:bg-error-muted"
+                                                        onClick={() =>
+                                                            setIsClearAddonsModalOpen(true)
+                                                        }
+                                                        size="sm"
+                                                        variant="ghost"
+                                                    >
+                                                        <TrashIcon className="mr-1 h-4 w-4" />
+                                                        Clear All
+                                                    </Button>,
+                                                    () => setIsClearAddonsModalOpen(true)
+                                                )}
+                                            {tv(
+                                                <Button
+                                                    leftIcon={<PlusIcon className="h-4 w-4" />}
+                                                    onClick={() => setIsAddAddonModalOpen(true)}
+                                                    size="sm"
+                                                    variant="primary"
+                                                >
+                                                    Add Addon
+                                                </Button>,
+                                                () => setIsAddAddonModalOpen(true)
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {isLoading ? (
+                                        <div className="py-8 text-center text-muted text-sm">
+                                            Loading...
+                                        </div>
+                                    ) : addons.length > 0 ? (
+                                        (() => {
+                                            const addonIds = addons
+                                                .filter((addon) => addon.id)
+                                                .map((addon) => String(addon.id));
+                                            return (
+                                                <DraggableList
+                                                    items={addonIds}
+                                                    onDragEnd={handleDragEnd}
+                                                    renderItem={({
+                                                        id,
+                                                        dragHandleProps,
+                                                        itemProps,
+                                                        isDragging,
+                                                    }) => {
+                                                        const addon = addons.find(
+                                                            (a) => String(a.id) === id
+                                                        );
+                                                        if (!addon) {
+                                                            return null;
+                                                        }
+                                                        const anyAddon = addon;
+                                                        const logo =
+                                                            anyAddon.customLogo ||
+                                                            anyAddon.manifest?.logo ||
+                                                            addon.logo ||
+                                                            anyAddon.iconUrl;
+                                                        return (
+                                                            <motion.div
+                                                                className={`group flex items-center gap-4 overflow-hidden rounded-xl border bg-surface-hover p-4 transition-all hover:bg-surface ${
+                                                                    isDragging
+                                                                        ? "scale-[1.01] border-primary shadow-lg shadow-primary/25"
+                                                                        : "border-default hover:border-primary hover:shadow-md"
+                                                                }`}
+                                                                ref={itemProps.ref}
+                                                                style={itemProps.style}
+                                                            >
+                                                                <div
+                                                                    {...dragHandleProps}
+                                                                    className="shrink-0 cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
+                                                                >
+                                                                    <Bars3Icon className="h-5 w-5 text-subtle" />
                                                                 </div>
-                                                                {addon.description && (
-                                                                    <p className="mb-2 truncate text-muted text-sm">
-                                                                        {addon.description}
-                                                                    </p>
-                                                                )}
-                                                                {(addon.resources || []).length >
-                                                                    0 && (
-                                                                    <div className="mt-1 flex flex-wrap gap-1.5">
-                                                                        {(addon.resources || [])
-                                                                            .slice(0, 4)
-                                                                            .map((res: string) => (
-                                                                                <ResourceBadge
-                                                                                    key={res}
-                                                                                    resource={res}
+                                                                <TVLink
+                                                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-4"
+                                                                    focusWrapperClassName="flex-1 min-w-0"
+                                                                    href={`/addons/${addon.id}`}
+                                                                    onClick={(e) =>
+                                                                        e.stopPropagation()
+                                                                    }
+                                                                >
+                                                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-hover">
+                                                                        {logo ? (
+                                                                            <img
+                                                                                alt={addon.name}
+                                                                                className="h-8 w-8 object-contain"
+                                                                                height={32}
+                                                                                src={logo}
+                                                                                width={32}
+                                                                            />
+                                                                        ) : (
+                                                                            <PuzzlePieceIcon className="h-6 w-6 text-primary" />
+                                                                        )}
+                                                                    </div>
+                                                                    <div className="min-w-0 flex-1">
+                                                                        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                                            <h4 className="min-w-[10rem] flex-1 break-words font-semibold text-base text-default">
+                                                                                {addon.name ||
+                                                                                    "Unnamed Addon"}
+                                                                            </h4>
+                                                                            {addon.version && (
+                                                                                <VersionBadge
+                                                                                    size="sm"
+                                                                                    version={
+                                                                                        addon.version
+                                                                                    }
                                                                                 />
-                                                                            ))}
+                                                                            )}
+                                                                        </div>
+                                                                        {addon.description && (
+                                                                            <p className="mb-2 truncate text-muted text-sm">
+                                                                                {addon.description}
+                                                                            </p>
+                                                                        )}
                                                                         {(addon.resources || [])
-                                                                            .length > 4 && (
-                                                                            <Badge
-                                                                                size="sm"
-                                                                                variant="muted"
-                                                                            >
-                                                                                +
+                                                                            .length > 0 && (
+                                                                            <div className="mt-1 flex flex-wrap gap-1.5">
                                                                                 {(
                                                                                     addon.resources ||
                                                                                     []
-                                                                                ).length - 4}
-                                                                            </Badge>
+                                                                                )
+                                                                                    .slice(0, 4)
+                                                                                    .map(
+                                                                                        (
+                                                                                            res: string
+                                                                                        ) => (
+                                                                                            <ResourceBadge
+                                                                                                key={
+                                                                                                    res
+                                                                                                }
+                                                                                                resource={
+                                                                                                    res
+                                                                                                }
+                                                                                            />
+                                                                                        )
+                                                                                    )}
+                                                                                {(
+                                                                                    addon.resources ||
+                                                                                    []
+                                                                                ).length > 4 && (
+                                                                                    <Badge
+                                                                                        size="sm"
+                                                                                        variant="muted"
+                                                                                    >
+                                                                                        +
+                                                                                        {(
+                                                                                            addon.resources ||
+                                                                                            []
+                                                                                        ).length -
+                                                                                            4}
+                                                                                    </Badge>
+                                                                                )}
+                                                                            </div>
                                                                         )}
                                                                     </div>
-                                                                )}
-                                                            </div>
-                                                        </Link>
-                                                        <div className="flex shrink-0 items-center gap-2 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
-                                                            <Button
-                                                                aria-label={`Remove ${addon.name} from group`}
-                                                                className="rounded-lg text-error hover:bg-error-muted"
-                                                                onClick={() => {
-                                                                    if (addon.id) {
-                                                                        handleRemoveAddon(addon.id);
-                                                                    }
-                                                                }}
-                                                                onMouseDown={(e) =>
-                                                                    e.stopPropagation()
-                                                                }
-                                                                onTouchStart={(e) =>
-                                                                    e.stopPropagation()
-                                                                }
-                                                                size="sm"
-                                                                variant="ghost"
-                                                            >
-                                                                <XMarkIcon className="h-5 w-5" />
-                                                            </Button>
-                                                        </div>
-                                                    </motion.div>
-                                                );
-                                            }}
-                                        />
-                                    );
-                                })()
-                            ) : (
-                                <div className="py-8 text-center">
-                                    <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
-                                    <p className="mb-4 text-muted">No addons in this group</p>
-                                    <Button
-                                        leftIcon={<PlusIcon className="h-4 w-4" />}
-                                        onClick={() => setIsAddAddonModalOpen(true)}
-                                        size="sm"
-                                        variant="secondary"
-                                    >
-                                        Add First Addon
-                                    </Button>
-                                </div>
-                            )}
-                        </Card>
-                    </PageSection>
+                                                                </TVLink>
+                                                                <div className="hover-reveal flex shrink-0 items-center gap-2 transition-opacity">
+                                                                    {tv(
+                                                                        <Button
+                                                                            className="rounded-lg text-error hover:bg-error-muted"
+                                                                            onClick={() => {
+                                                                                if (addon.id) {
+                                                                                    handleRemoveAddon(
+                                                                                        addon.id
+                                                                                    );
+                                                                                }
+                                                                            }}
+                                                                            onMouseDown={(e) =>
+                                                                                e.stopPropagation()
+                                                                            }
+                                                                            onTouchStart={(e) =>
+                                                                                e.stopPropagation()
+                                                                            }
+                                                                            size="sm"
+                                                                            variant="ghost"
+                                                                        >
+                                                                            <XMarkIcon className="h-5 w-5" />
+                                                                        </Button>,
+                                                                        () => {
+                                                                            if (addon.id) {
+                                                                                handleRemoveAddon(
+                                                                                    addon.id
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    )}
+                                                                </div>
+                                                            </motion.div>
+                                                        );
+                                                    }}
+                                                />
+                                            );
+                                        })()
+                                    ) : (
+                                        <div className="py-8 text-center">
+                                            <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
+                                            <p className="mb-4 text-muted">
+                                                No addons in this group
+                                            </p>
+                                            {tv(
+                                                <Button
+                                                    leftIcon={<PlusIcon className="h-4 w-4" />}
+                                                    onClick={() => setIsAddAddonModalOpen(true)}
+                                                    size="sm"
+                                                    variant="secondary"
+                                                >
+                                                    Add First Addon
+                                                </Button>,
+                                                () => setIsAddAddonModalOpen(true)
+                                            )}
+                                        </div>
+                                    )}
+                                </Card>
+                            </PageSection>
 
-                    {/* Charts Section */}
-                    <PageSection className="mt-8 mb-8" delay={0.3}>
-                        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                            {isLoadingCharts ? (
-                                <div className="col-span-2 py-16 text-center">
-                                    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                        <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-                                    </div>
-                                    <p className="text-muted">Loading chart data...</p>
+                            {/* Charts Section */}
+                            <PageSection className="mt-8 mb-8" delay={0.3}>
+                                <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                                    {isLoadingCharts ? (
+                                        <div className="col-span-2 py-16 text-center">
+                                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                                                <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
+                                            </div>
+                                            <p className="text-muted">Loading chart data...</p>
+                                        </div>
+                                    ) : watchTimeData.length > 0 && groupUsers.length > 0 ? (
+                                        <>
+                                            <GroupWatchTimeChart
+                                                data={watchTimeData}
+                                                users={groupUsers}
+                                            />
+                                            <GroupContentBreakdownChart
+                                                data={contentBreakdownData}
+                                                users={groupUsers}
+                                            />
+                                        </>
+                                    ) : (
+                                        <div className="col-span-2 py-16 text-center">
+                                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                                                <ChartBarIcon className="h-8 w-8 text-muted" />
+                                            </div>
+                                            <h3 className="mb-2 font-medium text-default text-lg">
+                                                No Activity Data
+                                            </h3>
+                                            <p className="text-muted">
+                                                Watch time data will appear once users start
+                                                streaming content.
+                                            </p>
+                                        </div>
+                                    )}
                                 </div>
-                            ) : watchTimeData.length > 0 && groupUsers.length > 0 ? (
-                                <>
-                                    <GroupWatchTimeChart data={watchTimeData} users={groupUsers} />
-                                    <GroupContentBreakdownChart
-                                        data={contentBreakdownData}
-                                        users={groupUsers}
-                                    />
-                                </>
-                            ) : (
-                                <div className="col-span-2 py-16 text-center">
-                                    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                        <ChartBarIcon className="h-8 w-8 text-muted" />
-                                    </div>
-                                    <h3 className="mb-2 font-medium text-default text-lg">
-                                        No Activity Data
-                                    </h3>
-                                    <p className="text-muted">
-                                        Watch time data will appear once users start streaming
-                                        content.
-                                    </p>
-                                </div>
-                            )}
-                        </div>
-                    </PageSection>
+                            </PageSection>
+                        </>
+                    )}
                 </div>
             </div>
 
-            {/* Delete Confirmation Modal */}
+            {armed && (
+                <ArmedFloat
+                    anchor={armed.anchor}
+                    armedLabel={armed.kind === "group" ? "Delete?" : "Remove?"}
+                    onCancel={() => setArmed(null)}
+                    onConfirm={() => {
+                        const a = armed;
+                        setArmed(null);
+                        if (a.kind === "group") {
+                            void handleDelete();
+                        } else {
+                            void handleRemoveUser(a.id, a.name);
+                        }
+                    }}
+                />
+            )}
+
+            {/* Delete Confirmation Modal (TV; the other designs ask with a red Delete? button) */}
             <ConfirmModal
                 confirmText={isDeleting ? "Deleting..." : "Delete Group"}
                 description={`Are you sure you want to delete "${group?.name || "this group"}"? This will remove all member associations but won't delete the users themselves.`}
@@ -1713,7 +2059,7 @@ export default function GroupDetailPage() {
                 title="Clear All Addons"
                 variant="danger"
             />
-        </>
+        </Wrapper>
     );
 }
 
@@ -1737,7 +2083,7 @@ function EditGroupForm({ group, onClose }: { group: Group | null; onClose: () =>
             onClose();
             window.location.reload();
         } catch (err) {
-            toast.error(readErrorMessage(err, "Failed to update group"));
+            toast.error((err instanceof Error && err.message) || "Failed to update group");
         } finally {
             setIsLoading(false);
         }
@@ -1888,8 +2234,10 @@ function AddMemberForm({
                                 userId={user.id}
                             />
                             <div className="min-w-0 flex-1">
-                                <p className="truncate font-medium text-default">{displayName}</p>
-                                <p className="truncate text-muted text-sm">
+                                <p className="break-words font-medium text-default">
+                                    {displayName}
+                                </p>
+                                <p className="break-words text-muted text-sm">
                                     {displayEmail(user.email)}
                                 </p>
                             </div>
@@ -1991,7 +2339,9 @@ function AddAddonForm({ availableAddons, onAdd, onClose }: AddAddonFormProps) {
                             <div className="flex shrink-0 items-center justify-center">
                                 <div
                                     className={`flex h-5 w-5 items-center justify-center rounded border-2 ${
-                                        isSelected ? "border-primary bg-primary" : "border-default"
+                                        isSelected
+                                            ? "border-primary-solid bg-primary-solid"
+                                            : "border-default"
                                     }`}
                                 >
                                     {isSelected && <CheckIcon className="h-3 w-3 text-white" />}
@@ -2012,7 +2362,7 @@ function AddAddonForm({ availableAddons, onAdd, onClose }: AddAddonFormProps) {
                             </div>
                             <div className="min-w-0 flex-1">
                                 <div className="mb-0.5 flex items-center gap-2">
-                                    <p className="truncate font-medium text-default">
+                                    <p className="break-words font-medium text-default">
                                         {addon.name}
                                     </p>
                                     {addon.version && (

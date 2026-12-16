@@ -188,8 +188,10 @@ export function ActivityFilterBar({
     onChange,
     people,
     sources,
-    profiles,
+    profiles: allProfiles,
     profileApps = {},
+    profileSources,
+    profileNames = {},
 }: {
     value: ActivityFilters;
     onChange: (next: ActivityFilters) => void;
@@ -198,9 +200,23 @@ export function ActivityFilterBar({
     profiles: string[];
     /** Which app each profile belongs to, so the list can say so. */
     profileApps?: Record<string, string>;
+    /** The apps each profile's viewing came from: with an app picked, only its profiles are offered. */
+    profileSources?: Record<string, string[]>;
+    /** Display names for profiles whose value is a key (a household's main profile). */
+    profileNames?: Record<string, string>;
 }) {
     const [copying, setCopying] = useState(false);
-    const set = (patch: Partial<ActivityFilters>) => onChange({ ...value, ...patch });
+    const inSource = (p: string, source: string) =>
+        !(source && profileSources) || (profileSources[p] || []).includes(source);
+    const profiles = allProfiles.filter((p) => inSource(p, value.source));
+    const set = (patch: Partial<ActivityFilters>) => {
+        const next = { ...value, ...patch };
+        // Picking an app drops a profile that belongs to another one.
+        if ("source" in patch && next.profile && !inSource(next.profile, next.source)) {
+            next.profile = "";
+        }
+        onChange(next);
+    };
     const today = new Date().toISOString().slice(0, 10);
 
     const copyLink = async () => {
@@ -246,7 +262,7 @@ export function ActivityFilterBar({
                         options={[
                             { label: "Any profile", value: "" },
                             ...profiles.map((p) => ({
-                                label: profileOptionLabel(p, profileApps[p]),
+                                label: profileOptionLabel(profileNames[p] || p, profileApps[p]),
                                 value: p,
                             })),
                         ]}

@@ -8,6 +8,7 @@ const {
     DatabaseTransactions,
 } = require("../utils/handlers");
 const { findAddonById, sanitizeUrl, validateAccountContext } = require("../utils/helpers");
+const { idsInAccount } = require("../utils/helpers/database");
 const { responseUtils, dbUtils } = require("../utils/routeUtils");
 const { readProxyLogs } = require("../utils/proxyLogger");
 const { assertSafeUrl, safeFetch, instancePolicy } = require("../utils/safeUrl");
@@ -134,6 +135,8 @@ async function reloadAddon(
         getDecryptedManifestUrl,
         manifestHash,
         silent = false,
+        timeoutMs = 0,
+        fresh = false,
     },
     autoSelectNewElements = true
 ) {
@@ -192,9 +195,11 @@ async function reloadAddon(
     let removedRes = [];
     let addedCat = [];
     let removedCat = [];
-    // Module-level cache to avoid hammering same manifest URL
+    // Module-level cache to avoid hammering same manifest URL. A reload someone
+    // pressed (fresh) always asks the addon: within a minute of an earlier read
+    // the cache would answer "nothing changed" for an addon that just changed.
     const cacheKey = transportUrl;
-    const cached = getCachedManifest(cacheKey);
+    const cached = fresh ? null : getCachedManifest(cacheKey);
     if (cached) {
         manifestData = cached;
     } else {
@@ -204,7 +209,12 @@ async function reloadAddon(
         // carries on to the next addon when a reload throws.
         const policy = instancePolicy();
         try {
-            const manifestResponse = await safeFetch(transportUrl, {}, policy);
+            // Reload All passes a limit so one silent addon cannot hold the pass up.
+            const manifestResponse = await safeFetch(
+                transportUrl,
+                timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {},
+                policy
+            );
             if (!manifestResponse.ok) {
                 throw new Error(`HTTP ${manifestResponse.status}: ${manifestResponse.statusText}`);
             }
@@ -412,8 +422,10 @@ async function reloadAddon(
         // Find catalogs that exist in fresh manifest but were NOT in original manifest
         // This excludes catalogs that were previously unselected by the user
         const trulyNewCatalogs = resetCatalogs.filter(
-            (fresh) =>
-                !originalCatalogs.some((orig) => orig.type === fresh.type && orig.id === fresh.id)
+            (updated) =>
+                !originalCatalogs.some(
+                    (orig) => orig.type === updated.type && orig.id === updated.id
+                )
         );
         // New catalogs auto-selected
 
@@ -1370,7 +1382,16 @@ module.exports = ({
                 return responseUtils.badRequest(res, "Invalid URL provided");
             }
 
-            const _lowerUrl = sanitizedUrl.toLowerCase();
+            // Groups to assign must be this account's own
+            if (
+                groupIds != null &&
+                !(
+                    Array.isArray(groupIds) &&
+                    (await idsInAccount(prisma, "group", groupIds, getAccountId(req)))
+                )
+            ) {
+                return responseUtils.badRequest(res, "One or more groups were not found");
+            }
 
             // A SlickTrax url belongs to ONE user - the token in the path is that
             // user's feed. Added here it would become a shared addon, and
@@ -1832,6 +1853,7 @@ module.exports = ({
             if (typeof syncGroupUsers !== "function") {
                 return;
             }
+            req.syncSource = "addon_update";
             for (const groupId of groupIds) {
                 try {
                     await syncGroupUsers(prisma, getAccountId, scopedWhere, decrypt, groupId, req);
@@ -1860,6 +1882,7 @@ module.exports = ({
                     encrypt,
                     filterManifestByCatalogs,
                     filterManifestByResources,
+                    fresh: true,
                     getDecryptedManifestUrl,
                     manifestHash,
                 },
@@ -2726,6 +2749,17 @@ module.exports = ({
                 return res.status(404).json({ error: "Addon not found" });
             }
 
+            // Groups to assign must be this account's own
+            if (
+                groupIds != null &&
+                !(
+                    Array.isArray(groupIds) &&
+                    (await idsInAccount(prisma, "group", groupIds, getAccountId(req)))
+                )
+            ) {
+                return res.status(400).json({ error: "One or more groups were not found" });
+            }
+
             // If URL is provided, validate scheme and fetch manifest to refresh fields
             let manifestData = null;
             let nextUrl;
@@ -3109,57 +3143,64 @@ module.exports = ({
         }
     });
 
-    // Reload all addons
+    // Reload all addons: three at a time (never two at one host), switched-off
+    // addons skipped, affected groups synced once at the end. Answers with one
+    // result per addon so the page can say what changed (utils/reloadAll.js).
     router.post("/reload-all", async (req, res) => {
         try {
-            const allAddons = await prisma.addon.findMany({
-                select: { id: true, isActive: true, manifestUrl: true },
+            const { runReloadAll, TIMEOUT_MS } = require("../utils/reloadAll");
+            const rows = await prisma.addon.findMany({
+                select: { id: true, isActive: true, manifestUrl: true, name: true },
                 where: scopedWhere(req, {}),
             });
-            const addons = allAddons.filter((a) => a.isActive && !!a.manifestUrl);
+            const addons = rows.map((a) => ({
+                ...a,
+                url: a.manifestUrl ? getDecryptedManifestUrl(a, req) : null,
+            }));
 
-            if (addons.length === 0) {
-                return res.json({
-                    failedCount: 0,
-                    message: "No active addons found to reload",
-                    reloadedCount: 0,
-                    total: 0,
-                });
-            }
-
-            let reloadedCount = 0;
-            let failedCount = 0;
-            const changedIds = [];
-
-            for (const addon of addons) {
-                try {
-                    const result = await reloadAddon(prisma, getAccountId, addon.id, req, {
+            const { results, skipped, changedIds } = await runReloadAll(
+                addons,
+                (a) =>
+                    reloadAddon(prisma, getAccountId, a.id, req, {
                         decrypt,
                         encrypt,
                         filterManifestByCatalogs,
                         filterManifestByResources,
+                        fresh: true,
                         getDecryptedManifestUrl,
                         manifestHash,
                         silent: true,
-                    });
-                    if (result?.changed) {
-                        changedIds.push(addon.id);
-                    }
-                    reloadedCount++;
-                } catch (error) {
-                    console.error(`Failed to reload addon ${addon.id}:`, error);
-                    failedCount++;
+                        timeoutMs: TIMEOUT_MS,
+                    }),
+                { timeoutMs: TIMEOUT_MS }
+            );
+
+            for (const r of results) {
+                if (!r.ok) {
+                    console.error(`Failed to reload addon ${r.id}: ${r.reason}`);
                 }
             }
 
+            // One sync per affected group, after the reply (best-effort, as for a single reload).
             if (changedIds.length > 0) {
                 syncGroupsCarrying(changedIds, req);
             }
+            const failed = results.filter((r) => !r.ok).length;
             res.json({
-                failed: failedCount,
-                message: `Reloaded ${reloadedCount} addons successfully, ${failedCount} failed`,
-                reloaded: reloadedCount,
-                total: addons.length,
+                changed: results.filter((r) => r.ok && r.changed).length,
+                failed,
+                reloaded: results.length - failed,
+                results: results.map(({ name, ok, changed, gained, lost, reason }) => ({
+                    changed,
+                    gained,
+                    lost,
+                    name,
+                    ok,
+                    ...(reason ? { reason } : {}),
+                })),
+                skipped,
+                synced: changedIds.length > 0,
+                total: results.length,
             });
         } catch (error) {
             console.error("Error reloading all addons:", error);
@@ -3513,9 +3554,28 @@ module.exports = ({
         try {
             const { limit = "100", offset = "0", addonId } = req.query;
 
-            // Read all proxy logs from file (optionally filtered by addonId)
+            // The log file is shared by every account, so only this account's
+            // entries may leave it.
+            const accountId = getAccountId(req);
+            if (!accountId) {
+                return responseUtils.success(res, {
+                    limit: Number.parseInt(limit, 10),
+                    logs: [],
+                    offset: Number.parseInt(offset, 10),
+                    total: 0,
+                });
+            }
+            const ownAddons = await prisma.addon.findMany({
+                select: { id: true },
+                where: { accountId },
+            });
+
+            // Read this account's proxy logs from file (optionally filtered by addonId)
             const { logs, total } = await readProxyLogs({
+                accountAddonIds: ownAddons.map((a) => a.id),
+                accountId,
                 addonId: addonId || null,
+                includeUnattributed: INSTANCE_TYPE !== "public",
                 limit: Number.parseInt(limit, 10),
                 offset: Number.parseInt(offset, 10),
             });

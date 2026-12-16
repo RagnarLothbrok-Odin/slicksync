@@ -15,8 +15,15 @@ import { createPortal } from "react-dom";
 import { Button } from "@/components/ui";
 import { toast } from "@/components/ui/Toast";
 import { ActionPill } from "@/components/user/ActionPill";
-import { type PopupPlacement, placePopup, popupStyle, useFitPopup } from "@/lib/anchoredPopup";
+import {
+    type PopupPlacement,
+    placePopup,
+    popupStyle,
+    useFitPopup,
+    useFollowAnchor,
+} from "@/lib/anchoredPopup";
 import { api, type HouseholdProfile } from "@/lib/api";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 
 interface Who {
     hint?: string;
@@ -39,6 +46,8 @@ export function SignInTvButton({ userId, name }: { userId: string; name: string 
         setAnchor(null);
         setCode("");
     };
+    // Pages and cards → Back closes the open window.
+    useBackCloses(open, close);
 
     const place = () => {
         const r = button.current?.getBoundingClientRect();
@@ -64,12 +73,27 @@ export function SignInTvButton({ userId, name }: { userId: string; name: string 
                 .catch(() => setProfiles([]));
         }
     };
-    useFitPopup(panel, open, () => {
-        const at = place();
-        if (at) {
-            setAnchor(at);
+    useFitPopup(
+        panel,
+        open,
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
+        },
+        close
+    );
+    useFollowAnchor(
+        open,
+        () => [button.current?.getBoundingClientRect() ?? null],
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
         }
-    });
+    );
 
     useEffect(() => {
         if (!open) {
@@ -154,6 +178,7 @@ export function SignInTvButton({ userId, name }: { userId: string; name: string 
                         <div
                             aria-label="Sign in a TV"
                             className="fixed z-[9999] space-y-3 rounded-2xl border border-default p-4 shadow-2xl"
+                            data-mh-root=""
                             ref={panel}
                             role="dialog"
                             style={{ ...popupStyle(anchor), background: "var(--color-surface)" }}
@@ -177,6 +202,7 @@ export function SignInTvButton({ userId, name }: { userId: string; name: string 
                                                         ? "border-primary bg-primary/10 text-default"
                                                         : "border-default text-subtle hover:bg-surface-hover hover:text-default"
                                                 }`}
+                                                data-mh-chip=""
                                                 disabled={!c.ready}
                                                 key={c.id || "self"}
                                                 onClick={() => setWho(c.id)}

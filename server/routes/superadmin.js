@@ -10,18 +10,27 @@ const { safeEqual } = require("../utils/safeEqual");
 // with the request (see auth.js's pathIsAllowlisted comment on this prefix).
 //
 // Hard privacy boundary: this panel may show that an account exists, when it
-// registered, when it last logged in, and coarse counts (users/groups/
-// addons) - enough to judge "is this account real/active" for moderation.
-// It must NEVER expose passwordHash, sync (contains webhookUrl/API keys),
-// apiKeyHash, or anything from inside a tenant's own data (their addons'
-// manifest URLs, Vault secrets, watch history, library contents). If a field
+// registered, the last DAY it was used (never a time), and coarse counts of
+// its setup (users/groups/addons/catalogs/Vault entries) - enough to judge
+// "is this account real/active" for moderation. Watch history is neither
+// shown nor counted. It must NEVER expose passwordHash, sync (contains
+// webhookUrl/API keys), apiKeyHash, or anything from inside a tenant's own
+// data (their addons' manifest URLs, Vault secrets, watch history, library
+// contents). Alerts carry counts and a short account id only. If a field
 // isn't explicitly selected below, it was left out on purpose.
-module.exports = ({ prisma, JWT_SECRET, isProdEnv, cookieName, parseCookies }) => {
+const signals = require("../utils/superadminAlerts");
+const { dayKey } = require("../utils/lastUsed");
+
+module.exports = ({ prisma, JWT_SECRET, isProdEnv, cookieName, parseCookies, alertDeps = {} }) => {
     const router = express.Router();
     const COOKIE = cookieName ? cookieName("sfm_superadmin") : "sfm_superadmin";
 
-    function issueSuperAdminToken() {
-        return jwt.sign({ typ: "superadmin" }, JWT_SECRET, { expiresIn: "12h" });
+    // sid: this sign-in's row in the panel sign-in log, so the log can mark
+    // "this browser".
+    function issueSuperAdminToken(sid) {
+        return jwt.sign(sid ? { sid, typ: "superadmin" } : { typ: "superadmin" }, JWT_SECRET, {
+            expiresIn: "12h",
+        });
     }
 
     function requireSuperAdmin(req, res, next) {
@@ -35,6 +44,7 @@ module.exports = ({ prisma, JWT_SECRET, isProdEnv, cookieName, parseCookies }) =
             if (decoded?.typ !== "superadmin") {
                 return res.status(401).json({ message: "Invalid session" });
             }
+            req.superadminSid = typeof decoded.sid === "string" ? decoded.sid : null;
             return next();
         } catch {
             return res.status(401).json({ message: "Invalid or expired session" });
@@ -64,10 +74,23 @@ module.exports = ({ prisma, JWT_SECRET, isProdEnv, cookieName, parseCookies }) =
             }
             const { password } = req.body || {};
             // Constant-time, like the other places a shared secret is checked.
-            if (!(password && safeEqual(String(password), configured))) {
+            const ok = !!password && safeEqual(String(password), configured);
+            // The panel's own sign-in log (shortened address, browser family only).
+            // Logging must never stop anyone signing in.
+            let row = null;
+            try {
+                row = await signals.recordPanelSignin(
+                    prisma,
+                    { ip: req.ip, ok, userAgent: req.get("user-agent") },
+                    alertDeps
+                );
+            } catch (e) {
+                console.warn("[Superadmin] Could not log a panel sign-in:", e?.message);
+            }
+            if (!ok) {
                 return res.status(401).json({ message: "Incorrect password" });
             }
-            res.cookie(COOKIE, issueSuperAdminToken(), cookieOpts);
+            res.cookie(COOKIE, issueSuperAdminToken(row?.id), cookieOpts);
             return res.json({ message: "Signed in" });
         } catch (error) {
             console.error("Error signing in to superadmin panel:", error);
@@ -85,11 +108,11 @@ module.exports = ({ prisma, JWT_SECRET, isProdEnv, cookieName, parseCookies }) =
     // GET /accounts - every tenant account, coarse counts only. email is
     // deliberately NOT selected - the UI never rendered it, so fetching it at
     // all was unnecessary exposure of PII that isn't needed for moderation.
-    // resourceRowCount is a row-count-across-key-tables proxy for "how much
-    // data does this account hold" - not a byte-accurate disk size (public
-    // mode is one shared Postgres database, not a file per account, so there
-    // is no real per-account file size to report), but enough to tell a
-    // heavily-used account apart from an empty or abandoned one.
+    // lastActiveDay is a day, never a time (see utils/lastUsed.js); `today` is
+    // the server's own day so the page can say "today" / "yesterday".
+    // resourceRowCount adds up the account's setup (users, groups, addons,
+    // catalogs, Vault entries) - what the quota measures. Watch history is not
+    // counted: a household that watches a lot isn't using too much.
     router.get("/accounts", requireSuperAdmin, async (_req, res) => {
         try {
             const accounts = await prisma.appAccount.findMany({
@@ -99,44 +122,26 @@ module.exports = ({ prisma, JWT_SECRET, isProdEnv, cookieName, parseCookies }) =
                     disabled: true,
                     displayName: true,
                     id: true,
-                    lastLoginAt: true,
+                    lastActiveDay: true,
                     uuid: true,
                 },
             });
-            const counted = await Promise.all(
-                accounts.map(async (a) => {
-                    const where = { accountId: a.id };
-                    const [
-                        userCount,
-                        groupCount,
-                        addonCount,
-                        customListCount,
-                        watchSessionCount,
-                        vaultEntryCount,
-                    ] = await Promise.all([
-                        prisma.user.count({ where }),
-                        prisma.group.count({ where }),
-                        prisma.addon.count({ where }),
-                        prisma.customList.count({ where }),
-                        prisma.watchSession.count({ where }),
-                        prisma.vaultEntry.count({ where }),
-                    ]);
-                    return {
-                        ...a,
-                        addonCount,
-                        groupCount,
-                        resourceRowCount:
-                            userCount +
-                            groupCount +
-                            addonCount +
-                            customListCount +
-                            watchSessionCount +
-                            vaultEntryCount,
-                        userCount,
-                    };
-                })
-            );
-            res.json({ accounts: counted, total: counted.length });
+            // One grouped count per table (five queries in all), not five per
+            // account - the page stays quick however many accounts there are.
+            const counts = await signals.countSetup(prisma);
+            const counted = accounts.map((a) => {
+                const n = (t) => counts[t].get(a.id) || 0;
+                return {
+                    ...a,
+                    addonCount: n("addon"),
+                    catalogCount: n("customList"),
+                    groupCount: n("group"),
+                    resourceRowCount: signals.setupTotal(counts, a.id),
+                    userCount: n("user"),
+                    vaultCount: n("vaultEntry"),
+                };
+            });
+            res.json({ accounts: counted, today: dayKey(), total: counted.length });
         } catch (e) {
             console.error("[Superadmin] Failed to list accounts:", e?.message);
             res.status(500).json({ message: "Failed to list accounts" });
@@ -158,6 +163,126 @@ module.exports = ({ prisma, JWT_SECRET, isProdEnv, cookieName, parseCookies }) =
         } catch (e) {
             console.error("[Superadmin] Failed to load audit log:", e?.message);
             res.status(500).json({ message: "Failed to load audit log" });
+        }
+    });
+
+    // ---- Alerts ---------------------------------------------------------------
+    // Switches, where they go, and the latest 20. A fast-growing-account alert
+    // shows its day only.
+    router.get("/alerts", requireSuperAdmin, async (_req, res) => {
+        try {
+            const { isPushEnabled, getPublicKey } = require("../utils/pushNotifications");
+            const [settings, rows] = await Promise.all([
+                signals.getAlertSettings(prisma),
+                prisma.superadminAlert.findMany({ orderBy: { createdAt: "desc" }, take: 20 }),
+            ]);
+            res.json({
+                discordConfigured: !!(process.env.SUPERADMIN_NOTIFY_WEBHOOK_URL || "").trim(),
+                push: { available: isPushEnabled(), publicKey: getPublicKey() },
+                recent: rows.map((r) => ({
+                    address: r.address,
+                    at: r.type === "fastGrowth" ? null : r.createdAt,
+                    count: r.count,
+                    day: r.day,
+                    id: r.id,
+                    shortId: r.shortId,
+                    type: r.type,
+                })),
+                settings,
+                today: dayKey(),
+            });
+        } catch (e) {
+            console.error("[Superadmin] Failed to load alerts:", e?.message);
+            res.status(500).json({ message: "Failed to load alerts" });
+        }
+    });
+
+    router.put("/alerts", requireSuperAdmin, async (req, res) => {
+        try {
+            const settings = await signals.saveAlertSettings(prisma, req.body || {});
+            res.json({ settings });
+        } catch (e) {
+            console.error("[Superadmin] Failed to save alert settings:", e?.message);
+            res.status(500).json({ message: "Failed to save alert settings" });
+        }
+    });
+
+    // Push to this browser. POST, not DELETE, for the ones that carry a body.
+    router.post("/alerts/push", requireSuperAdmin, async (req, res) => {
+        try {
+            const { isAllowedPushEndpoint } = require("../utils/pushNotifications");
+            const sub = req.body?.subscription || {};
+            const endpoint = String(sub.endpoint || "");
+            const p256dh = String(sub.keys?.p256dh || "");
+            const auth = String(sub.keys?.auth || "");
+            if (
+                !(isAllowedPushEndpoint(endpoint) && p256dh && auth) ||
+                endpoint.length > 2000 ||
+                p256dh.length > 200 ||
+                auth.length > 100
+            ) {
+                return res.status(400).json({ message: "Not a browser push subscription" });
+            }
+            await prisma.superadminPushSubscription.upsert({
+                create: { auth, endpoint, p256dh },
+                update: { auth, p256dh },
+                where: { endpoint },
+            });
+            res.json({ subscribed: true });
+        } catch (e) {
+            console.error("[Superadmin] Failed to save push subscription:", e?.message);
+            res.status(500).json({ message: "Failed to turn on push" });
+        }
+    });
+
+    router.post("/alerts/push/status", requireSuperAdmin, async (req, res) => {
+        try {
+            const endpoint = String(req.body?.endpoint || "");
+            const row = endpoint
+                ? await prisma.superadminPushSubscription.findUnique({ where: { endpoint } })
+                : null;
+            res.json({ subscribed: !!row });
+        } catch {
+            res.json({ subscribed: false });
+        }
+    });
+
+    router.post("/alerts/push/remove", requireSuperAdmin, async (req, res) => {
+        try {
+            const endpoint = String(req.body?.endpoint || "");
+            if (endpoint) {
+                await prisma.superadminPushSubscription.deleteMany({ where: { endpoint } });
+            }
+            res.json({ subscribed: false });
+        } catch (e) {
+            console.error("[Superadmin] Failed to remove push subscription:", e?.message);
+            res.status(500).json({ message: "Failed to turn off push" });
+        }
+    });
+
+    // GET /signins - sign-ins to this page, newest first. Addresses were cut
+    // short before they were saved.
+    router.get("/signins", requireSuperAdmin, async (req, res) => {
+        try {
+            const rows = await prisma.superadminSignin.findMany({
+                orderBy: { lastAt: "desc" },
+                take: 100,
+            });
+            res.json({
+                entries: rows.map((r) => ({
+                    address: r.address,
+                    browser: r.browser,
+                    count: r.count,
+                    current: !!req.superadminSid && r.id === req.superadminSid,
+                    firstAt: r.firstAt,
+                    id: r.id,
+                    lastAt: r.lastAt,
+                    ok: r.ok,
+                })),
+            });
+        } catch (e) {
+            console.error("[Superadmin] Failed to load panel sign-ins:", e?.message);
+            res.status(500).json({ message: "Failed to load panel sign-ins" });
         }
     });
 

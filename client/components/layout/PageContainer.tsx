@@ -1,7 +1,8 @@
 "use client";
 
 import { motion } from "framer-motion";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
+import { useListEffect } from "@/lib/effects";
 
 interface PageContainerProps {
     children: ReactNode;
@@ -24,7 +25,9 @@ export function PageContainer({ children, className, noSidebarOffset }: PageCont
             transition={{ duration: 0.3 }}
         >
             {/* Content */}
-            <div className="relative">{children}</div>
+            <div className="relative" data-page-content="">
+                {children}
+            </div>
         </motion.main>
     );
 }
@@ -56,7 +59,14 @@ interface StaggerContainerProps {
 }
 
 export function StaggerContainer({ children, className }: StaggerContainerProps) {
-    return <div className={className}>{children}</div>;
+    // Effects → Removing and putting back: the rows left behind glide over, and one that returns gets a ring.
+    const box = useRef<HTMLDivElement>(null);
+    useListEffect(box, true);
+    return (
+        <div className={className} ref={box}>
+            {children}
+        </div>
+    );
 }
 
 // Stagger item - the wrapper around individual rows/cards in most lists.

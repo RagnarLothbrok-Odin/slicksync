@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleStackIcon, MagnifyingGlassIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { MagnifyingGlassIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
     Badge,
@@ -14,19 +14,23 @@ import {
     ToggleSwitch,
 } from "@/components/ui";
 import { toast } from "@/components/ui/Toast";
+import { PubCard, PubFrame, PubHeading, PubLogo } from "@/components/v2/PublicV2";
+import { V2Button, V2Status, type V2Tone } from "@/components/v2/V2Bits";
+import { V2DetailHead, type V2MenuItem, V2MoreMenu, V2Numbers } from "@/components/v2/V2Detail";
 import { readErrorMessage } from "@/lib/errors";
+import { AlertsSection, formatDay, PanelSigninsSection } from "./PanelSections";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 
-// An account counts as "abandoned" once it's been sitting empty (no users,
-// groups, or addons set up) and untouched (never logged in past the initial
-// registration) for a while - long enough that it's very unlikely someone's
+// An account counts as "abandoned" once it's been sitting empty (nothing set
+// up) and unused (nobody came back after the day it signed up) for a while - long enough that it's very unlikely someone's
 // still mid-setup. Not "email" - that field isn't fetched at all anymore
 // (see the server route's own comment on why).
 const ABANDONED_AGE_MS = 24 * 60 * 60 * 1000;
 
 interface SuperAdminAccount {
     addonCount: number;
+    catalogCount: number;
     createdAt: string;
     disabled: boolean;
     // Self-service nickname the account holder set themselves in their own
@@ -35,15 +39,15 @@ interface SuperAdminAccount {
     displayName: string | null;
     groupCount: number;
     id: string;
-    lastLoginAt: string | null;
-    // Row count across key account-scoped tables (users/groups/addons/
-    // catalogs/watch sessions/vault entries) - a proxy for "how much data
-    // does this account hold" for spotting heavy vs. empty accounts. Not a
-    // byte-accurate size - public mode is one shared Postgres database, not
-    // a file per account, so there's no real per-account disk size to report.
+    // The last day (YYYY-MM-DD, the server's day) it was used after the day it
+    // signed up - a day only, never a time. null = never used.
+    lastActiveDay: string | null;
+    // The account's setup added up (users, groups, addons, catalogs, Vault
+    // entries) - what the quota measures. Watch history isn't counted.
     resourceRowCount: number;
     userCount: number;
     uuid: string | null;
+    vaultCount: number;
 }
 
 interface AuditLogEntry {
@@ -55,7 +59,7 @@ interface AuditLogEntry {
     targetAccountUuid: string | null;
 }
 
-type SortKey = "createdAt" | "lastLoginAt" | "resourceRowCount";
+type SortKey = "createdAt" | "lastActiveDay" | "resourceRowCount";
 
 interface MaintenanceState {
     settings?: {
@@ -66,13 +70,38 @@ interface MaintenanceState {
 }
 
 function isAbandoned(a: SuperAdminAccount): boolean {
-    if (a.lastLoginAt) {
+    if (a.lastActiveDay) {
         return false;
     }
-    if (a.userCount > 0 || a.groupCount > 0 || a.addonCount > 0) {
+    if (a.resourceRowCount > 0) {
         return false;
     }
     return Date.now() - new Date(a.createdAt).getTime() > ABANDONED_AGE_MS;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+// "today", "yesterday", "3 days ago" or the date, from two YYYY-MM-DD days.
+function lastUsedWords(day: string, today: string | null): string {
+    const utc = (d: string) => {
+        const [y, m, dd] = d.split("-").map(Number);
+        return Date.UTC(y, m - 1, dd);
+    };
+    const now = new Date();
+    const ref =
+        today ||
+        `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const diff = Math.round((utc(ref) - utc(day)) / 86_400_000);
+    if (diff <= 0) {
+        return "today";
+    }
+    if (diff === 1) {
+        return "yesterday";
+    }
+    if (diff < 7) {
+        return `${diff} days ago`;
+    }
+    return formatDay(day);
 }
 
 const NEW_ACCOUNT_AGE_MS = 48 * 60 * 60 * 1000;
@@ -86,9 +115,9 @@ function isRecentlyRegistered(a: SuperAdminAccount): boolean {
 // store a setting on (it's a single shared password, not a tenant), and no
 // push-notification identity to deliver an alert to either - so this lives
 // as a live-computed, in-panel indicator (mirroring the existing
-// "abandoned" pattern exactly: a summary count + quick-select) rather than
-// a push/bell notification, which this instance's notification pipeline has
-// no way to address to "the superadmin" specifically.
+// "abandoned" pattern exactly: a summary count + quick-select). Alerts that
+// do reach the operator (push to this browser, Discord) are in the Alerts
+// section (PanelSections.tsx).
 const QUOTA_THRESHOLD_STORAGE_KEY = "slicksync:superadmin:quotaThreshold";
 const DEFAULT_QUOTA_THRESHOLD = 500;
 function isOverQuota(a: SuperAdminAccount, threshold: number): boolean {
@@ -182,12 +211,14 @@ function GrowthSparkline({ series }: { series: { date: string; count: number }[]
 // account login) - see server/routes/superadmin.js for the full reasoning.
 // This page never requests or displays anything from inside a tenant's own
 // data (their addons, Vault, watch history) - only whether the account
-// exists, when it registered/last logged in, and coarse counts.
+// exists, when it registered, the last day it was used, and coarse counts.
 export default function SuperAdminPage() {
     const [signedIn, setSignedIn] = useState<boolean | null>(null);
     const [password, setPassword] = useState("");
     const [signingIn, setSigningIn] = useState(false);
     const [accounts, setAccounts] = useState<SuperAdminAccount[]>([]);
+    // The server's own day, so "today" / "yesterday" match how it records them.
+    const [serverToday, setServerToday] = useState<string | null>(null);
     const [loadingAccounts, setLoadingAccounts] = useState(false);
     const [busyId, setBusyId] = useState<string | null>(null);
     const [confirmDelete, setConfirmDelete] = useState<SuperAdminAccount | null>(null);
@@ -227,21 +258,20 @@ export default function SuperAdminPage() {
         const sorted = [...base];
         if (sortBy === "resourceRowCount") {
             sorted.sort((a, b) => b.resourceRowCount - a.resourceRowCount);
-        } else if (sortBy === "lastLoginAt") {
-            // Never-logged-in accounts sort last, not first (as they would with a
-            // naive null-as-epoch-0 comparison) - "most recently active" is the
-            // useful ordering here, and "never" isn't recent.
+        } else if (sortBy === "lastActiveDay") {
+            // Never-used accounts sort last, not first - "most recently active" is
+            // the useful ordering here, and "never" isn't recent.
             sorted.sort((a, b) => {
-                if (!(a.lastLoginAt || b.lastLoginAt)) {
+                if (!(a.lastActiveDay || b.lastActiveDay)) {
                     return 0;
                 }
-                if (!a.lastLoginAt) {
+                if (!a.lastActiveDay) {
                     return 1;
                 }
-                if (!b.lastLoginAt) {
+                if (!b.lastActiveDay) {
                     return -1;
                 }
-                return new Date(b.lastLoginAt).getTime() - new Date(a.lastLoginAt).getTime();
+                return b.lastActiveDay.localeCompare(a.lastActiveDay);
             });
         } else {
             sorted.sort(
@@ -261,7 +291,7 @@ export default function SuperAdminPage() {
             abandoned: accounts.filter(isAbandoned).length,
             active: accounts.filter((a) => !a.disabled).length,
             disabled: accounts.filter((a) => a.disabled).length,
-            neverLoggedIn: accounts.filter((a) => !a.lastLoginAt).length,
+            neverUsed: accounts.filter((a) => !a.lastActiveDay).length,
             overQuota: accounts.filter((a) => isOverQuota(a, quotaThreshold)).length,
         }),
         [accounts, quotaThreshold]
@@ -276,6 +306,7 @@ export default function SuperAdminPage() {
             }
             const data = await res.json();
             setAccounts(data.accounts || []);
+            setServerToday(typeof data.today === "string" ? data.today : null);
         } catch {
             toast.error("Failed to load accounts");
         } finally {
@@ -338,7 +369,7 @@ export default function SuperAdminPage() {
             if (!res.ok) {
                 throw new Error(data?.message || "VACUUM failed");
             }
-            toast.success("VACUUM completed - disk space reclaimed");
+            toast.success("Database compacted", { line: "Disk space reclaimed." });
             await loadMaintenance();
         } catch (e) {
             toast.error(readErrorMessage(e, "VACUUM failed"));
@@ -535,13 +566,17 @@ export default function SuperAdminPage() {
             setAccounts((prev) =>
                 prev.filter((a) => !selectedIds.has(a.id) || data.failed?.includes(a.id))
             );
-            if (data.deleted > 0) {
-                toast.success(`${data.deleted} account${data.deleted === 1 ? "" : "s"} deleted`);
-            }
-            if (data.failed?.length > 0) {
+            const failedCount = data.failed?.length || 0;
+            if (failedCount > 0 && data.deleted > 0) {
+                toast.warning(`Deleted ${data.deleted} of ${data.deleted + failedCount} accounts`, {
+                    line: `${failedCount} couldn’t be deleted.`,
+                });
+            } else if (failedCount > 0) {
                 toast.error(
-                    `${data.failed.length} account${data.failed.length === 1 ? "" : "s"} failed to delete`
+                    `${failedCount} account${failedCount === 1 ? "" : "s"} couldn’t be deleted`
                 );
+            } else if (data.deleted > 0) {
+                toast.success(`${data.deleted} account${data.deleted === 1 ? "" : "s"} deleted`);
             }
             setSelectedIds(new Set());
             setConfirmBulkDelete(false);
@@ -628,15 +663,10 @@ export default function SuperAdminPage() {
 
     if (!signedIn) {
         return (
-            <div className="flex min-h-screen items-center justify-center p-4">
-                <Card className="w-full max-w-sm" padding="lg">
-                    <div className="mb-6 flex flex-col items-center">
-                        <SlickSyncLogo className="mb-3 h-10 w-10" />
-                        <h1 className="font-semibold text-default text-lg">Superadmin</h1>
-                        <p className="mt-1 text-center text-muted text-xs">
-                            Operator access only — not a tenant account login.
-                        </p>
-                    </div>
+            <PubFrame>
+                <PubLogo sub="Operator access only — not a tenant account login." />
+                <PubCard>
+                    <PubHeading title="Superadmin" />
                     <div className="space-y-3">
                         <Input
                             autoFocus
@@ -659,152 +689,104 @@ export default function SuperAdminPage() {
                             Sign in
                         </Button>
                     </div>
-                </Card>
-            </div>
+                </PubCard>
+            </PubFrame>
         );
     }
 
+    // The one status an account shows, in words.
+    const accountStatus = (a: SuperAdminAccount): { tone: V2Tone; words: string } => {
+        if (a.disabled) {
+            return { tone: "off", words: "Switched off" };
+        }
+        if (isOverQuota(a, quotaThreshold)) {
+            return { tone: "bad", words: "Over quota" };
+        }
+        if (isAbandoned(a)) {
+            return { tone: "warn", words: "Empty, never used" };
+        }
+        if (isRecentlyRegistered(a)) {
+            return { tone: "live", words: "New" };
+        }
+        if (!a.lastActiveDay) {
+            return { tone: "warn", words: "Never used" };
+        }
+        return { tone: "live", words: "Active" };
+    };
+
+    const headMore: V2MenuItem[] = [
+        { disabled: loadingAccounts, label: "Refresh", onClick: loadAccounts },
+        ...(summary.abandoned > 0
+            ? [{ label: `Select ${summary.abandoned} abandoned`, onClick: selectAbandoned }]
+            : []),
+        ...(summary.overQuota > 0
+            ? [{ label: `Select ${summary.overQuota} over quota`, onClick: selectOverQuota }]
+            : []),
+    ];
+
+    const headFacts = [
+        `${accounts.length} registered account${accounts.length === 1 ? "" : "s"}`,
+        recentCount > 0 ? `${recentCount} new in 48 h` : null,
+        summary.overQuota > 0
+            ? `${summary.overQuota} over the ${quotaThreshold}-record quota`
+            : null,
+    ]
+        .filter(Boolean)
+        .join(" · ");
+
     return (
-        <div className="min-h-screen p-6 md:p-10">
-            <div className="mx-auto max-w-5xl">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                        <h1 className="font-semibold text-default text-xl">Superadmin</h1>
-                        <p className="text-muted text-sm">
-                            {accounts.length} registered account{accounts.length === 1 ? "" : "s"}
-                        </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <Button
-                            isLoading={loadingAccounts}
-                            onClick={loadAccounts}
-                            size="sm"
-                            variant="ghost"
-                        >
-                            Refresh
-                        </Button>
-                        <Button onClick={handleLogout} size="sm" variant="ghost">
-                            Sign out
-                        </Button>
-                    </div>
-                </div>
-
-                {/* Health summary - counts only, same privacy boundary as everything
-            else on this page (nothing from inside a tenant's own data). */}
-                {accounts.length > 0 && (
-                    <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-                        <Card padding="md">
-                            <p className="mb-2 text-muted text-xs">Growth (30d)</p>
-                            <GrowthSparkline series={growthSeries} />
-                        </Card>
-                        <Card padding="md">
-                            <p className="mb-1 text-muted text-xs">Active</p>
-                            <p className="font-semibold text-2xl text-default">{summary.active}</p>
-                        </Card>
-                        <Card padding="md">
-                            <p className="mb-1 text-muted text-xs">Disabled</p>
-                            <p className="font-semibold text-2xl text-default">
-                                {summary.disabled}
-                            </p>
-                        </Card>
-                        <Card padding="md">
-                            <p className="mb-1 text-muted text-xs">New (48h)</p>
-                            <p
-                                className={`font-semibold text-2xl ${recentCount > 0 ? "text-primary" : "text-default"}`}
-                            >
-                                {recentCount}
-                            </p>
-                        </Card>
-                    </div>
-                )}
-
-                {!loadingMaintenance && maintenance?.supported && maintenance.settings && (
-                    <Card className="mb-4" padding="md">
-                        <div className="mb-3 flex items-center gap-3">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/10 text-sky-400">
-                                <CircleStackIcon className="h-5 w-5" />
-                            </div>
-                            <div>
-                                <h3 className="font-semibold text-default text-sm">
-                                    Database maintenance
-                                </h3>
-                                <p className="text-muted text-xs">
-                                    Instance-level - one shared SQLite file, not per-account. Off by
-                                    default.
-                                </p>
-                            </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-3 border-default border-t py-2.5">
-                            <div>
-                                <p className="text-default text-sm">Scheduled VACUUM</p>
-                                <p className="text-muted text-xs">
-                                    Reclaims disk space SQLite never auto-shrinks after deletes.
-                                    Weekly, no data touched.
-                                    {maintenance.settings.lastVacuumAt &&
-                                        ` Last ran ${new Date(maintenance.settings.lastVacuumAt).toLocaleString()}.`}
-                                </p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-2">
-                                <Button
-                                    isLoading={vacuumBusy}
-                                    onClick={handleRunVacuum}
-                                    size="sm"
-                                    variant="ghost"
+        <PubFrame wide>
+            <div>
+                <V2DetailHead
+                    actions={
+                        <>
+                            {accounts.length > 0 && (
+                                <V2Button
+                                    onClick={() => {
+                                        setBroadcastTarget(
+                                            selectedIds.size > 0 ? "selected" : "all"
+                                        );
+                                        setShowBroadcast(true);
+                                    }}
+                                    primary
                                 >
-                                    Run now
-                                </Button>
-                                <ToggleSwitch
-                                    checked={maintenance.settings.vacuumEnabled}
-                                    disabled={savingMaintenanceSetting}
-                                    onChange={() =>
-                                        updateMaintenanceSetting({
-                                            vacuumEnabled: !maintenance.settings?.vacuumEnabled,
-                                        })
-                                    }
-                                />
-                            </div>
-                        </div>
-                    </Card>
+                                    Broadcast
+                                </V2Button>
+                            )}
+                            <V2Button onClick={handleLogout}>Sign out</V2Button>
+                        </>
+                    }
+                    facts={headFacts}
+                    lead={
+                        <span
+                            className="flex h-12 w-12 items-center justify-center rounded-2xl"
+                            style={{ background: "var(--color-primary)" }}
+                        >
+                            <SlickSyncLogo className="h-8 w-8" />
+                        </span>
+                    }
+                    more={headMore}
+                    title="Superadmin"
+                />
+
+                {/* Counts only, same privacy boundary as everything else on this
+            page (nothing from inside a tenant's own data). */}
+                {accounts.length > 0 && (
+                    <V2Numbers
+                        items={[
+                            {
+                                label: "Growth (30 days)",
+                                value: <GrowthSparkline series={growthSeries} />,
+                            },
+                            { label: "Active", value: summary.active },
+                            { label: "New (48 h)", value: recentCount },
+                            { label: "Switched off", value: summary.disabled },
+                            { label: "Never used", value: summary.neverUsed },
+                        ]}
+                    />
                 )}
 
-                {accounts.length > 0 &&
-                    (summary.neverLoggedIn > 0 ||
-                        summary.abandoned > 0 ||
-                        summary.overQuota > 0) && (
-                        <div className="mb-4 flex flex-wrap items-center gap-4 text-muted text-xs">
-                            <span>
-                                <span className="font-semibold text-default">
-                                    {summary.neverLoggedIn}
-                                </span>{" "}
-                                never logged in
-                            </span>
-                            {summary.abandoned > 0 && (
-                                <>
-                                    <span>·</span>
-                                    <span>
-                                        <span className="font-semibold text-warning">
-                                            {summary.abandoned}
-                                        </span>{" "}
-                                        abandoned
-                                    </span>
-                                </>
-                            )}
-                            {summary.overQuota > 0 && (
-                                <>
-                                    <span>·</span>
-                                    <span>
-                                        <span className="font-semibold text-error">
-                                            {summary.overQuota}
-                                        </span>{" "}
-                                        over the {quotaThreshold}-record quota
-                                    </span>
-                                </>
-                            )}
-                        </div>
-                    )}
-
-                <div className="mb-3 flex flex-wrap items-center gap-3">
+                <div className="mt-4 mb-3 flex flex-wrap items-center gap-3">
                     {accounts.length > 0 && (
                         <SelectAllCheckbox
                             onDeselectAll={() => setSelectedIds(new Set())}
@@ -818,9 +800,10 @@ export default function SuperAdminPage() {
                     <div className="relative min-w-[220px] max-w-sm flex-1">
                         <MagnifyingGlassIcon className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-subtle" />
                         <input
-                            className="w-full rounded-lg border border-transparent bg-surface-hover py-2 pr-3 pl-9 text-default text-sm focus:border-primary focus:outline-none"
+                            aria-label="Find an account"
+                            className="w-full rounded-xl border border-transparent bg-surface-hover py-2 pr-3 pl-9 text-default text-sm focus:border-primary focus:outline-none"
                             onChange={(e) => setSearch(e.target.value)}
-                            placeholder="Search by UUID or label..."
+                            placeholder="Find an account"
                             type="text"
                             value={search}
                         />
@@ -830,31 +813,9 @@ export default function SuperAdminPage() {
                             {filteredAccounts.length} of {accounts.length}
                         </span>
                     )}
-                    {summary.abandoned > 0 && (
-                        <Button onClick={selectAbandoned} size="sm" variant="ghost">
-                            Select {summary.abandoned} abandoned
-                        </Button>
-                    )}
-                    {summary.overQuota > 0 && (
-                        <Button onClick={selectOverQuota} size="sm" variant="ghost">
-                            Select {summary.overQuota} over quota
-                        </Button>
-                    )}
-                    {accounts.length > 0 && (
-                        <Button
-                            onClick={() => {
-                                setBroadcastTarget(selectedIds.size > 0 ? "selected" : "all");
-                                setShowBroadcast(true);
-                            }}
-                            size="sm"
-                            variant="secondary"
-                        >
-                            Broadcast
-                        </Button>
-                    )}
                     <div
                         className="flex items-center gap-1.5 text-muted text-xs"
-                        title="An account at or above this many total records (users/groups/addons/catalogs/watch sessions/vault entries) is flagged as over quota - saved on this device only"
+                        title="An account at or above this many records (users, groups, addons, catalogs, Vault entries - watch history isn't counted) is flagged as over quota - saved on this device only"
                     >
                         <span>Quota</span>
                         <input
@@ -871,139 +832,180 @@ export default function SuperAdminPage() {
                         />
                     </div>
                     <select
-                        className="rounded-lg border border-transparent bg-surface-hover px-3 py-2 text-default text-sm focus:border-primary focus:outline-none"
+                        aria-label="Sort accounts"
+                        className="rounded-xl border border-transparent bg-surface-hover px-3 py-2 text-default text-sm focus:border-primary focus:outline-none"
                         onChange={(e) => setSortBy(e.target.value as SortKey)}
                         value={sortBy}
                     >
                         <option value="createdAt">Newest first</option>
-                        <option value="lastLoginAt">Most recently active</option>
+                        <option value="lastActiveDay">Most recently active</option>
                         <option value="resourceRowCount">Heaviest usage first</option>
                     </select>
                 </div>
 
-                <Card padding="none">
-                    <div className="divide-y divide-default">
-                        {accounts.length === 0 && !loadingAccounts ? (
-                            <p className="p-6 text-center text-muted text-sm">
-                                No accounts registered yet.
-                            </p>
-                        ) : filteredAccounts.length === 0 ? (
-                            <p className="p-6 text-center text-muted text-sm">
-                                No accounts match &quot;{search}&quot;.
-                            </p>
-                        ) : (
-                            filteredAccounts.map((a) => (
+                <div className="v2-list">
+                    {accounts.length === 0 && !loadingAccounts ? (
+                        <p className="p-6 text-center text-muted text-sm">
+                            No accounts registered yet.
+                        </p>
+                    ) : filteredAccounts.length === 0 ? (
+                        <p className="p-6 text-center text-muted text-sm">
+                            No accounts match &quot;{search}&quot;.
+                        </p>
+                    ) : (
+                        filteredAccounts.map((a) => {
+                            const st = accountStatus(a);
+                            return (
                                 <div
-                                    className={`flex items-center justify-between gap-4 p-4 transition-colors ${selectedIds.has(a.id) ? "bg-primary-muted" : "hover:bg-surface-hover"}`}
+                                    className="v2-row"
                                     key={a.id}
+                                    style={
+                                        selectedIds.has(a.id)
+                                            ? { background: "var(--color-primary-muted)" }
+                                            : undefined
+                                    }
                                 >
-                                    <div className="flex min-w-0 flex-1 items-center gap-3">
-                                        <SelectionCheckbox
-                                            checked={selectedIds.has(a.id)}
-                                            onChange={() => toggleSelect(a.id)}
-                                            visible={selectedIds.has(a.id)}
-                                        />
-                                        <div
-                                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg font-semibold text-xs ${a.disabled ? "bg-warning/10 text-warning" : "bg-primary/10 text-primary"}`}
-                                        >
-                                            {a.displayName
-                                                ? a.displayName.slice(0, 2).toUpperCase()
-                                                : (a.uuid || a.id).slice(0, 2).toUpperCase()}
-                                        </div>
-                                        <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                {a.displayName ? (
-                                                    <>
-                                                        <span
-                                                            className="truncate font-semibold text-default text-sm"
-                                                            title="Set by the account holder in their own Settings"
-                                                        >
-                                                            {a.displayName}
-                                                        </span>
-                                                        <span className="truncate font-mono text-subtle text-xs">
-                                                            {a.uuid || a.id}
-                                                        </span>
-                                                    </>
-                                                ) : (
-                                                    <span className="truncate font-mono text-default text-sm">
+                                    <SelectionCheckbox
+                                        checked={selectedIds.has(a.id)}
+                                        onChange={() => toggleSelect(a.id)}
+                                        visible={selectedIds.has(a.id)}
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {a.displayName ? (
+                                                <>
+                                                    <span
+                                                        className="truncate font-semibold text-default text-sm"
+                                                        title="Set by the account holder in their own Settings"
+                                                    >
+                                                        {a.displayName}
+                                                    </span>
+                                                    <span className="truncate font-mono text-subtle text-xs">
                                                         {a.uuid || a.id}
                                                     </span>
-                                                )}
-                                                {isRecentlyRegistered(a) && (
-                                                    <Badge size="sm" variant="primary">
-                                                        New
-                                                    </Badge>
-                                                )}
-                                                {a.disabled && (
-                                                    <Badge size="sm" variant="warning">
-                                                        Disabled
-                                                    </Badge>
-                                                )}
-                                                {isAbandoned(a) && (
-                                                    <Badge
-                                                        size="sm"
-                                                        title="Registered a while ago, empty, never logged in"
-                                                        variant="muted"
-                                                    >
-                                                        Abandoned
-                                                    </Badge>
-                                                )}
-                                                {isOverQuota(a, quotaThreshold) && (
-                                                    <Badge
-                                                        size="sm"
-                                                        title={`At or above the ${quotaThreshold}-record quota`}
-                                                        variant="error"
-                                                    >
-                                                        Over quota
-                                                    </Badge>
-                                                )}
-                                            </div>
-                                            <p className="mt-0.5 text-muted text-xs">
-                                                {a.userCount} user{a.userCount === 1 ? "" : "s"} ·{" "}
-                                                {a.groupCount} group{a.groupCount === 1 ? "" : "s"}{" "}
-                                                · {a.addonCount} addon
-                                                {a.addonCount === 1 ? "" : "s"}
-                                                <span
-                                                    className="text-subtle"
-                                                    title="Row count across users/groups/addons/catalogs/watch sessions/vault entries - a usage proxy, not a byte-accurate size"
-                                                >
-                                                    {" "}
-                                                    · {a.resourceRowCount} record
-                                                    {a.resourceRowCount === 1 ? "" : "s"} total
+                                                </>
+                                            ) : (
+                                                <span className="truncate font-mono font-semibold text-default text-sm">
+                                                    {a.uuid || a.id}
                                                 </span>
-                                            </p>
-                                            <p className="mt-0.5 text-subtle text-xs">
-                                                Registered{" "}
-                                                {new Date(a.createdAt).toLocaleDateString()} · Last
-                                                login{" "}
-                                                {a.lastLoginAt
-                                                    ? new Date(a.lastLoginAt).toLocaleString()
-                                                    : "never"}
-                                            </p>
+                                            )}
+                                        </div>
+                                        <p className="mt-0.5 text-muted text-xs">
+                                            {plural(a.userCount, "user", "users")} ·{" "}
+                                            {plural(a.groupCount, "group", "groups")} ·{" "}
+                                            {plural(a.addonCount, "addon", "addons")} ·{" "}
+                                            {plural(a.catalogCount, "catalog", "catalogs")} ·{" "}
+                                            {plural(a.vaultCount, "Vault entry", "Vault entries")}
+                                            <span
+                                                className="text-subtle"
+                                                title="Users, groups, addons, catalogs and Vault entries added up - what the quota measures. Watch history isn't counted."
+                                            >
+                                                {" "}
+                                                · {plural(a.resourceRowCount, "record", "records")}
+                                            </span>
+                                        </p>
+                                        <p className="mt-0.5 text-subtle text-xs">
+                                            Registered {new Date(a.createdAt).toLocaleDateString()}{" "}
+                                            ·{" "}
+                                            {a.lastActiveDay
+                                                ? `Last used ${lastUsedWords(a.lastActiveDay, serverToday)}`
+                                                : "Never used"}
+                                        </p>
+                                        {/* Phones: the status goes under the text, so the text has the row's width. */}
+                                        <div className="mt-1 sm:hidden">
+                                            <V2Status tone={st.tone}>{st.words}</V2Status>
                                         </div>
                                     </div>
-                                    <div className="flex flex-shrink-0 items-center gap-2">
-                                        <Button
-                                            isLoading={busyId === a.id}
-                                            onClick={() => handleToggleDisabled(a)}
-                                            size="sm"
-                                            variant="secondary"
-                                        >
-                                            {a.disabled ? "Enable" : "Disable"}
-                                        </Button>
-                                        <Button
-                                            onClick={() => setConfirmDelete(a)}
-                                            size="sm"
-                                            variant="danger"
-                                        >
-                                            Delete
-                                        </Button>
-                                    </div>
+                                    <span className="hidden sm:inline-flex">
+                                        <V2Status tone={st.tone}>{st.words}</V2Status>
+                                    </span>
+                                    <V2MoreMenu
+                                        items={[
+                                            {
+                                                label: "Notify",
+                                                onClick: () => {
+                                                    setSelectedIds(new Set([a.id]));
+                                                    setBroadcastTarget("selected");
+                                                    setShowBroadcast(true);
+                                                },
+                                            },
+                                            {
+                                                disabled: busyId === a.id,
+                                                label: a.disabled ? "Switch on" : "Switch off",
+                                                onClick: () => handleToggleDisabled(a),
+                                            },
+                                            {
+                                                danger: true,
+                                                label: "Delete",
+                                                onClick: () => setConfirmDelete(a),
+                                            },
+                                        ]}
+                                        label="Account actions"
+                                    />
                                 </div>
-                            ))
-                        )}
+                            );
+                        })
+                    )}
+                </div>
+
+                {!loadingMaintenance && maintenance?.supported && maintenance.settings && (
+                    <div className="mt-6">
+                        <h2
+                            className="mb-0.5 font-semibold text-[15px]"
+                            style={{ color: "var(--color-text)" }}
+                        >
+                            Database
+                        </h2>
+                        <p className="mb-2.5 text-muted text-xs">
+                            One shared file for every account.
+                        </p>
+                        <div className="v2-list">
+                            <div className="v2-row">
+                                <div className="min-w-0 flex-1">
+                                    <p className="font-semibold text-default text-sm">
+                                        Weekly clean-up
+                                    </p>
+                                    <p className="text-muted text-xs">
+                                        Shrinks the database once a week; no data is touched. Off by
+                                        default.
+                                        {maintenance.settings.lastVacuumAt &&
+                                            ` Last ran ${new Date(maintenance.settings.lastVacuumAt).toLocaleString()}.`}
+                                    </p>
+                                </div>
+                                <ToggleSwitch
+                                    checked={maintenance.settings.vacuumEnabled}
+                                    disabled={savingMaintenanceSetting}
+                                    onChange={() =>
+                                        updateMaintenanceSetting({
+                                            vacuumEnabled: !maintenance?.settings?.vacuumEnabled,
+                                        })
+                                    }
+                                />
+                            </div>
+                            <div className="v2-row">
+                                <div className="min-w-0 flex-1">
+                                    <p className="font-semibold text-default text-sm">
+                                        Clean up now
+                                    </p>
+                                    <p className="text-muted text-xs">
+                                        Takes a minute; nothing is lost.
+                                    </p>
+                                </div>
+                                <Button
+                                    isLoading={vacuumBusy}
+                                    onClick={handleRunVacuum}
+                                    size="sm"
+                                    variant="ghost"
+                                >
+                                    Run now
+                                </Button>
+                            </div>
+                        </div>
                     </div>
-                </Card>
+                )}
+
+                <AlertsSection />
+                <PanelSigninsSection />
 
                 {/* Operator action trail - who got disabled/enabled/deleted and
             when. Collapsed by default and lazy-loaded, same reasoning as
@@ -1167,14 +1169,14 @@ export default function SuperAdminPage() {
                         {selectedIds.size > 0 && (
                             <div className="mb-3 flex items-center gap-2 rounded-lg bg-surface-hover p-1">
                                 <button
-                                    className={`flex-1 rounded-md py-1.5 font-medium text-xs transition-colors ${broadcastTarget === "all" ? "bg-primary text-white" : "text-muted"}`}
+                                    className={`flex-1 rounded-md py-1.5 font-medium text-xs transition-colors ${broadcastTarget === "all" ? "bg-primary-solid text-white" : "text-muted"}`}
                                     onClick={() => setBroadcastTarget("all")}
                                     type="button"
                                 >
                                     All accounts ({accounts.filter((a) => !a.disabled).length})
                                 </button>
                                 <button
-                                    className={`flex-1 rounded-md py-1.5 font-medium text-xs transition-colors ${broadcastTarget === "selected" ? "bg-primary text-white" : "text-muted"}`}
+                                    className={`flex-1 rounded-md py-1.5 font-medium text-xs transition-colors ${broadcastTarget === "selected" ? "bg-primary-solid text-white" : "text-muted"}`}
                                     onClick={() => setBroadcastTarget("selected")}
                                     type="button"
                                 >
@@ -1229,6 +1231,6 @@ export default function SuperAdminPage() {
                 title="Delete accounts"
                 variant="danger"
             />
-        </div>
+        </PubFrame>
     );
 }

@@ -26,8 +26,37 @@ export const layoutModeMeta: Record<LayoutModeId, { name: string; description: s
     },
 };
 
+// Where the account button (picture + account menu) lives, for Top Navi only:
+// Original always keeps it at the foot of the sidebar. 'b' (floating pill,
+// bottom left) is the default; 'a' puts it at the right end of the top bar.
+export const accountButtonIds = ["a", "b"] as const;
+export type AccountButtonId = (typeof accountButtonIds)[number];
+export type AccountPlacement = "bar" | "float";
+
+export const accountButtonMeta: Record<
+    AccountButtonId,
+    { name: string; description: string; placement: AccountPlacement }
+> = {
+    a: {
+        description: "Your picture at the right end of the bar. Menu drops down.",
+        name: "In the top bar",
+        placement: "bar",
+    },
+    b: {
+        description: "A small pill that floats over the page. Menu opens upward.",
+        name: "Floating, bottom left",
+        placement: "float",
+    },
+};
+
+const ACCOUNT_BUTTON_KEY = "slicksync-account-button-nebula";
+
 interface LayoutModeContextValue {
+    /** Top Navi's account button choice. A TV always gets 'a' - a remote cannot
+     *  reach a floating pill. */
+    accountButton: AccountButtonId;
     layoutMode: LayoutModeId;
+    setAccountButton: (id: AccountButtonId) => void;
     setLayoutMode: (id: LayoutModeId) => void;
 }
 
@@ -36,7 +65,9 @@ interface LayoutModeContextValue {
 // reverting to Original as the default have since been fixed. Original
 // remains fully available as an opt-in from Settings.
 const defaultContextValue: LayoutModeContextValue = {
+    accountButton: "b",
     layoutMode: "nebula",
+    setAccountButton: () => undefined,
     setLayoutMode: () => undefined,
 };
 
@@ -44,6 +75,7 @@ const LayoutModeContext = createContext<LayoutModeContextValue>(defaultContextVa
 
 export function LayoutModeProvider({ children }: { children: ReactNode }) {
     const [layoutMode, setLayoutModeState] = useState<LayoutModeId>("nebula");
+    const [accountChoice, setAccountChoice] = useState<AccountButtonId>("b");
     const [mounted, setMounted] = useState(false);
     // TV mode has no D-pad wiring built for Original's sidebar/card chrome at
     // all - every TVPageProvider/TVFocusable/TVLink pass this session
@@ -63,6 +95,12 @@ export function LayoutModeProvider({ children }: { children: ReactNode }) {
         const saved = localStorage.getItem("slicksync-layout-mode") as LayoutModeId | null;
         const initial = saved && layoutModeIds.includes(saved) ? saved : "nebula";
         setLayoutModeState(initial);
+        // Same moment, same reason: a saved "bar" choice must not flash as the pill.
+        try {
+            setAccountChoice(localStorage.getItem(ACCOUNT_BUTTON_KEY) === "a" ? "a" : "b");
+        } catch {
+            /* storage blocked: the default */
+        }
         setMounted(true);
     }, []);
 
@@ -79,9 +117,26 @@ export function LayoutModeProvider({ children }: { children: ReactNode }) {
         }
     };
 
+    const setAccountButton = (id: AccountButtonId) => {
+        if (!accountButtonIds.includes(id)) {
+            return;
+        }
+        setAccountChoice(id);
+        try {
+            localStorage.setItem(ACCOUNT_BUTTON_KEY, id);
+        } catch {
+            /* storage blocked: lasts this visit */
+        }
+    };
+
     return (
         <LayoutModeContext.Provider
-            value={{ layoutMode: isTV ? "nebula" : layoutMode, setLayoutMode }}
+            value={{
+                accountButton: isTV ? "a" : accountChoice,
+                layoutMode: isTV ? "nebula" : layoutMode,
+                setAccountButton,
+                setLayoutMode,
+            }}
         >
             {children}
         </LayoutModeContext.Provider>
@@ -90,6 +145,16 @@ export function LayoutModeProvider({ children }: { children: ReactNode }) {
 
 export function useLayoutMode() {
     return useContext(LayoutModeContext);
+}
+
+/** Set by the top bar, which hosts the account button, so the button and its
+ *  menu know which way to open. Null elsewhere (the sidebar foot). */
+export const AccountPlacementContext = createContext<AccountPlacement | null>(null);
+
+/** Where the account button sits in the top bar layout. */
+export function useAccountPlacement(): AccountPlacement {
+    const { accountButton } = useContext(LayoutModeContext);
+    return accountButtonMeta[accountButton].placement;
 }
 
 // Pages that actually have a Nebula-styled render path. Everything else

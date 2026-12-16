@@ -7,11 +7,13 @@ interface SelectionCheckboxProps {
     checked: boolean;
     className?: string;
     onChange?: () => void;
+    pickId?: string;
     visible?: boolean;
 }
 
 export function SelectionCheckbox({
     checked,
+    pickId,
     onChange,
     className = "",
     visible = true,
@@ -24,6 +26,7 @@ export function SelectionCheckbox({
                 !(visible || checked) && "opacity-0 focus-within:opacity-100",
                 className
             )}
+            data-pick-id={pickId}
         >
             <input
                 aria-label={checked ? "Deselect item" : "Select item"}

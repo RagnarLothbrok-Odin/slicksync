@@ -10,10 +10,18 @@ import { readErrorMessage } from "@/lib/errors";
 import { DevicePhoneMobileIcon } from "@heroicons/react/24/outline";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { LoadErrorInline } from "@/components/ui/LoadState";
 import { toast } from "@/components/ui/Toast";
 import { ActionPill } from "@/components/user/ActionPill";
-import { type PopupPlacement, placePopup, popupStyle, useFitPopup } from "@/lib/anchoredPopup";
+import {
+    type PopupPlacement,
+    placePopup,
+    popupStyle,
+    useFitPopup,
+    useFollowAnchor,
+} from "@/lib/anchoredPopup";
 import { api, type JellyfinDevice } from "@/lib/api";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 
 function ago(iso: string | null) {
     if (!iso) {
@@ -48,6 +56,8 @@ export function JellyfinDevicesButton({ userId, name }: { userId: string; name: 
 
     const open = !!anchor;
     const close = () => setAnchor(null);
+    // Pages and cards → Back closes the open window.
+    useBackCloses(open, close);
 
     const place = () => {
         const r = button.current?.getBoundingClientRect();
@@ -76,12 +86,27 @@ export function JellyfinDevicesButton({ userId, name }: { userId: string; name: 
         setAnchor(at);
         load();
     };
-    useFitPopup(panel, open, () => {
-        const at = place();
-        if (at) {
-            setAnchor(at);
+    useFitPopup(
+        panel,
+        open,
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
+        },
+        close
+    );
+    useFollowAnchor(
+        open,
+        () => [button.current?.getBoundingClientRect() ?? null],
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
         }
-    });
+    );
 
     useEffect(() => {
         if (!open) {
@@ -155,7 +180,7 @@ export function JellyfinDevicesButton({ userId, name }: { userId: string; name: 
                                 </p>
                             </div>
                             {error ? (
-                                <p className="text-error text-xs">{error}</p>
+                                <LoadErrorInline error={error} onRetry={load} />
                             ) : state ? (
                                 state.needsAdmin ? (
                                     <p className="text-default text-xs">
@@ -205,10 +230,7 @@ export function JellyfinDevicesButton({ userId, name }: { userId: string; name: 
                             ) : (
                                 <div className="space-y-2">
                                     {[0, 1].map((i) => (
-                                        <div
-                                            className="h-11 animate-pulse rounded-xl bg-surface-hover"
-                                            key={i}
-                                        />
+                                        <div className="skeleton-fill h-11 rounded-xl" key={i} />
                                     ))}
                                 </div>
                             )}

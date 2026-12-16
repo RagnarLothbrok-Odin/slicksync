@@ -146,7 +146,7 @@ export function YearInReviewCard() {
                         <button
                             className={`rounded-lg px-2.5 py-1 font-medium text-xs transition-colors ${
                                 y === year
-                                    ? "bg-primary text-white"
+                                    ? "bg-primary-solid text-white"
                                     : "bg-surface-hover text-muted hover:text-default"
                             }`}
                             key={y}
@@ -160,7 +160,7 @@ export function YearInReviewCard() {
             </div>
 
             {loading ? (
-                <div className="h-40 animate-pulse rounded-lg bg-surface-hover" />
+                <div className="skeleton-fill h-40 rounded-lg" />
             ) : data?.hasData ? (
                 <div className="space-y-5">
                     {/* Headline: total watch time + split */}

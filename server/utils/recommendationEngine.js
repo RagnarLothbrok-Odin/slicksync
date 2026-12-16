@@ -85,10 +85,22 @@ async function computeUserVectors(prisma, accountId) {
             select: { poster: true, showId: true, showName: true, userId: true },
             where: { accountId },
         }),
-        prisma.watchActivity.findMany({
-            select: { itemId: true, itemType: true, userId: true, watchTimeSeconds: true },
-            where: { accountId },
-        }),
+        // Summed by the database: one row per person and title rather than one
+        // per day it was watched (two years of a big household is 200,000 rows).
+        prisma.watchActivity
+            .groupBy({
+                _sum: { watchTimeSeconds: true },
+                by: ["userId", "itemId", "itemType"],
+                where: { accountId },
+            })
+            .then((rows) =>
+                rows.map((r) => ({
+                    itemId: r.itemId,
+                    itemType: r.itemType,
+                    userId: r.userId,
+                    watchTimeSeconds: r._sum?.watchTimeSeconds || 0,
+                }))
+            ),
     ]);
 
     const vectors = new Map();
@@ -133,9 +145,40 @@ async function computeUserVectors(prisma, accountId) {
  * rewatch-heavy person can't alone inflate a title the other side barely
  * watched.
  */
+// The answer for a given set of vectors, kept as long as those vectors are
+// (buildUserVectors keeps them a minute): the pages that ask for it - taste
+// overlap, taste profiles, recommendations - would otherwise redo every pair
+// on each visit. Callers only read the result.
+const overlapMemo = new WeakMap(); // vectors -> Map(itemMeta -> Map(topN -> pairs))
 function computePairwiseOverlap(vectors, itemMeta, { topN = 5 } = {}) {
+    let byMeta = overlapMemo.get(vectors);
+    if (!byMeta) {
+        byMeta = new WeakMap();
+        overlapMemo.set(vectors, byMeta);
+    }
+    let byTop = byMeta.get(itemMeta);
+    if (!byTop) {
+        byTop = new Map();
+        byMeta.set(itemMeta, byTop);
+    }
+    if (!byTop.has(topN)) {
+        byTop.set(topN, pairwiseOverlap(vectors, itemMeta, topN));
+    }
+    return byTop.get(topN);
+}
+
+function pairwiseOverlap(vectors, itemMeta, topN) {
     const userIds = [...vectors.keys()];
     const pairs = [];
+    // Each person's magnitude once, not once per pair they are in.
+    const magnitude = new Map();
+    for (const [id, v] of vectors) {
+        let m = 0;
+        for (const sec of v.values()) {
+            m += sec * sec;
+        }
+        magnitude.set(id, m);
+    }
 
     for (let i = 0; i < userIds.length; i++) {
         for (let j = i + 1; j < userIds.length; j++) {
@@ -145,22 +188,17 @@ function computePairwiseOverlap(vectors, itemMeta, { topN = 5 } = {}) {
             const vb = vectors.get(b);
 
             let dot = 0;
-            let magA = 0;
-            let magB = 0;
+            const magA = magnitude.get(a);
+            const magB = magnitude.get(b);
             const shared = [];
 
             for (const [key, secA] of va) {
-                magA += secA * secA;
                 if (vb.has(key)) {
                     const secB = vb.get(key);
                     dot += secA * secB;
                     shared.push({ key, weight: Math.min(secA, secB) });
                 }
             }
-            for (const secB of vb.values()) {
-                magB += secB * secB;
-            }
-
             if (shared.length === 0) {
                 continue;
             }

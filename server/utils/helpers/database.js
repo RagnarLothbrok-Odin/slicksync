@@ -141,6 +141,23 @@ async function getGroupUsers(prisma, groupId, accountId, include = {}) {
 }
 
 /**
+ * True when every id is a row of this model in this account (an empty list is
+ * fine). Used before writing a link to ids a client sent, so one account can
+ * never be pointed at another's addons or groups.
+ */
+async function idsInAccount(prisma, model, ids, accountId) {
+    const wanted = [...new Set((ids || []).map((id) => String(id)))];
+    if (wanted.length === 0) {
+        return true;
+    }
+    if (!accountId) {
+        return false;
+    }
+    const found = await prisma[model].count({ where: { accountId, id: { in: wanted } } });
+    return found === wanted.length;
+}
+
+/**
  * Get account ID for private mode
  */
 function getAccountId(req) {
@@ -150,6 +167,23 @@ function getAccountId(req) {
         return req.appAccountId || null;
     }
     return DEFAULT_ACCOUNT_ID;
+}
+
+/**
+ * The accounts a background job runs for. Private mode starts its jobs with
+ * the household's account; a public instance starts them with none, which
+ * means every account that hasn't been switched off - each run on its own,
+ * never one query across them all.
+ */
+async function scheduledAccountIds(prisma, accountId) {
+    if (accountId) {
+        return [accountId];
+    }
+    const rows = await prisma.appAccount.findMany({
+        select: { id: true },
+        where: { disabled: false },
+    });
+    return rows.map((r) => r.id);
 }
 
 /**
@@ -626,11 +660,13 @@ module.exports = {
     getGroupAddons,
     getGroupUsers,
     getUserGroups,
+    idsInAccount,
     isGroupActive,
     isUserActive,
     moveIntoGroup,
     removeUserFromAllGroups,
     removeUserFromGroup,
+    scheduledAccountIds,
     scopedWhere,
     setGroupMembers,
     withMembershipLock,

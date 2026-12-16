@@ -39,15 +39,20 @@ function runLongTransaction(prisma, fn) {
  * Counts + warnings for the merge confirmation modal, before anything is
  * actually touched.
  */
-async function getMergePreview(prisma, survivorId, donorId) {
+async function getMergePreview(prisma, survivorId, donorId, accountId) {
+    // Both people must belong to the caller's account: a bare id lookup would
+    // let one household read or absorb another's people.
+    if (!accountId) {
+        throw new Error("Account not found");
+    }
     const [survivor, donor] = await Promise.all([
-        prisma.user.findUnique({
+        prisma.user.findFirst({
             select: { accountId: true, id: true, providerType: true, username: true },
-            where: { id: survivorId },
+            where: { accountId, id: survivorId },
         }),
-        prisma.user.findUnique({
+        prisma.user.findFirst({
             select: { accountId: true, id: true, providerType: true, username: true },
-            where: { id: donorId },
+            where: { accountId, id: donorId },
         }),
     ]);
     if (!survivor) {
@@ -65,9 +70,9 @@ async function getMergePreview(prisma, survivorId, donorId) {
     // person. Absorbed into another provider's user it would lose which
     // profile it is, and every sync would then write that user's addons into
     // the main profile's list. Profiles are combined from Nuvio profiles on the Users page.
-    const donorProfile = await prisma.user.findUnique({
+    const donorProfile = await prisma.user.findFirst({
         select: { nuvioProfileId: true },
-        where: { id: donorId },
+        where: { accountId, id: donorId },
     });
     if (donor.providerType === "nuvio" && Number(donorProfile?.nuvioProfileId || 1) > 1) {
         throw new Error(
@@ -119,10 +124,23 @@ async function getMergePreview(prisma, survivorId, donorId) {
 async function getUndoInfo(
     prisma,
     survivorId,
+    accountId,
     { dataDir = path.join(process.cwd(), "data") } = {}
 ) {
+    if (
+        !(
+            accountId &&
+            (await prisma.user.findFirst({
+                select: { id: true },
+                where: { accountId, id: survivorId },
+            }))
+        )
+    ) {
+        return null;
+    }
+    // A sign-in made for a Jellyfin server on the Addons page isn't a merge.
     const credential = await prisma.userProviderCredential.findFirst({
-        where: { userId: survivorId },
+        where: { origin: null, userId: survivorId },
     });
     if (!credential) {
         return null;
@@ -192,6 +210,8 @@ function pickSurvivorRow(existing, incoming, recencyField, { preferActive = fals
 // is recorded into `archive.overwrittenSurvivorRows` before it's deleted -
 // together these are exactly what undoMerge() needs to put both accounts
 // back the way they were.
+// WatchSnapshot's counters are BigInt on Postgres, which JSON can't write.
+const bigintAsText = (_key, value) => (typeof value === "bigint" ? value.toString() : value);
 async function migrateTable(
     tx,
     modelName,
@@ -233,11 +253,12 @@ async function mergeUsers(
     prisma,
     survivorId,
     donorId,
+    accountId,
     { dataDir = path.join(process.cwd(), "data") } = {}
 ) {
-    const preview = await getMergePreview(prisma, survivorId, donorId);
+    const preview = await getMergePreview(prisma, survivorId, donorId, accountId);
 
-    const donorFull = await prisma.user.findUnique({ where: { id: donorId } });
+    const donorFull = await prisma.user.findFirst({ where: { accountId, id: donorId } });
     if (!donorFull) {
         throw new Error("Donor user not found");
     }
@@ -247,7 +268,7 @@ async function mergeUsers(
             userId_providerType: { providerType: donorFull.providerType, userId: survivorId },
         },
     });
-    if (existingSecondary) {
+    if (existingSecondary && !existingSecondary.origin) {
         throw new Error(`Survivor already has a ${donorFull.providerType} account absorbed`);
     }
 
@@ -265,6 +286,12 @@ async function mergeUsers(
     const archive = { donorGroupIds: [], donorRows: {}, overwrittenSurvivorRows: {} };
 
     await runMembershipTransaction(prisma, donorFull.accountId, async (tx) => {
+        // A sign-in SlickSync made for a household Jellyfin server gives way to
+        // the person's own login being merged in; the server's next sync sees
+        // they have one and doesn't make it again.
+        if (existingSecondary?.origin) {
+            await tx.userProviderCredential.delete({ where: { id: existingSecondary.id } });
+        }
         // 1. Absorb the donor's credentials as a secondary provider on the survivor.
         await tx.userProviderCredential.create({
             data: {
@@ -384,7 +411,7 @@ async function mergeUsers(
                 survivorId,
                 ...archive,
             },
-            null,
+            bigintAsText,
             2
         )
     );
@@ -401,9 +428,25 @@ async function mergeUsers(
  * Best-effort, not a perfect time-reversal - see the module comment at the
  * top of this file for what that means in practice.
  */
-async function undoMerge(prisma, survivorId, { dataDir = path.join(process.cwd(), "data") } = {}) {
+async function undoMerge(
+    prisma,
+    survivorId,
+    accountId,
+    { dataDir = path.join(process.cwd(), "data") } = {}
+) {
+    if (
+        !(
+            accountId &&
+            (await prisma.user.findFirst({
+                select: { id: true },
+                where: { accountId, id: survivorId },
+            }))
+        )
+    ) {
+        throw new Error("No merged account found on this user to undo");
+    }
     const credential = await prisma.userProviderCredential.findFirst({
-        where: { userId: survivorId },
+        where: { origin: null, userId: survivorId },
     });
     if (!credential) {
         throw new Error("No merged account found on this user to undo");
@@ -424,6 +467,10 @@ async function undoMerge(prisma, survivorId, { dataDir = path.join(process.cwd()
         overwrittenSurvivorRows = {},
         donorGroupIds = [],
     } = archive;
+    // The archive recreates a whole user row: it must be for this account.
+    if (donor.accountId !== accountId) {
+        throw new Error("Merge archive belongs to another account - refusing to undo");
+    }
     if (donorId !== credential.donorId) {
         throw new Error(
             "Archive file does not match this account's recorded merge - refusing to undo"
@@ -540,6 +587,7 @@ async function undoMerge(prisma, survivorId, { dataDir = path.join(process.cwd()
 }
 
 module.exports = {
+    bigintAsText,
     getMergePreview,
     getUndoInfo,
     mergeUsers,

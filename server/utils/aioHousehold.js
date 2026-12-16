@@ -2,8 +2,9 @@
 // from the household card - for people added with their configuration
 // password (the only way AIOStreams' user API lets anyone write).
 //
-// A household user is a persona in the configuration
-// (config.jellyfin.personas: { id, name, history: own | shared, lock? }).
+// A household user is a persona in the configuration ({ id, name, history:
+// own | shared, lock? }) - in config.jellyfin.personas, or in config.profiles
+// on newer AIOStreams; aioProfiles.js reads and writes both.
 // Writing one follows the same sequence as every other write to a
 // configuration (aiostreamsConfig.js): read, report outside changes, write,
 // re-baseline. AIOStreams replaces the whole configuration on save, so
@@ -39,6 +40,7 @@ const {
     noteOutsideChanges,
     instanceBase,
 } = require("./aiostreamsConfig");
+const { othersOf, ownerOf, addOther, maxFromStatus } = require("./aioProfiles");
 
 const PIN = /^\d{4,12}$/;
 const ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -100,6 +102,46 @@ async function save(prisma, owner, access, config) {
     }
 }
 
+// Whether an AIOStreams is protected - it only saves configuration changes
+// made while signed in on its own page, so SlickSync can't make them - and
+// where that page is. Its public status says so; checked now and then.
+const protectedSeen = new Map();
+const PROTECTED_TTL_MS = 10 * 60 * 1000;
+
+async function protectedPage(owner) {
+    if (owner?.jellyfinServerKind !== "aiostreams") {
+        return null;
+    }
+    const base = instanceBase(owner.jellyfinServerUrl);
+    if (!base) {
+        return null;
+    }
+    const hit = protectedSeen.get(base);
+    if (hit && Date.now() - hit.at < PROTECTED_TTL_MS) {
+        return hit.page;
+    }
+    let page = null;
+    try {
+        const res = await safeFetch(
+            `${base}/api/v1/status`,
+            { signal: AbortSignal.timeout(15_000) },
+            instancePolicy()
+        );
+        const body = await res.json();
+        if (body?.data?.settings?.protected === true) {
+            page = `${base}/stremio/configure`;
+        }
+    } catch {
+        /* unknown: offered as usual, and a refusal says why */
+    }
+    // This install's own AIOStreams, which it already signs in to: it can save there.
+    if (page && (await require("./aiostreamsConfig").ownInstanceSession(base))) {
+        page = null;
+    }
+    protectedSeen.set(base, { at: Date.now(), page });
+    return page;
+}
+
 async function maxPersonas(owner) {
     try {
         const res = await safeFetch(
@@ -108,7 +150,7 @@ async function maxPersonas(owner) {
             instancePolicy()
         );
         const body = await res.json();
-        return Number(body?.data?.settings?.jellyfin?.maxPersonas) || 0;
+        return maxFromStatus(body?.data?.settings);
     } catch {
         return 0;
     }
@@ -186,7 +228,7 @@ async function personalSettings(decrypt, owner, profiles) {
     try {
         const config = await readConfig(accessFor(owner, decrypt));
         const uuid = config.uuid || owner.aioConfigId;
-        const personas = Array.isArray(config?.jellyfin?.personas) ? config.jellyfin.personas : [];
+        const personas = othersOf(config);
         const out = {};
         for (const profile of profiles) {
             const persona = personas.find(
@@ -218,18 +260,17 @@ async function addPersona(prisma, decrypt, encrypt, owner, { name, pin, history,
 
     const config = await readConfig(access);
     const uuid = config.uuid || owner.aioConfigId;
-    config.jellyfin = config.jellyfin && typeof config.jellyfin === "object" ? config.jellyfin : {};
-    const personas = Array.isArray(config.jellyfin.personas) ? config.jellyfin.personas : [];
-    const taken = [config.jellyfin.primary?.name, ...personas.map((p) => p.name)]
+    const personas = othersOf(config);
+    const taken = [ownerOf(config)?.name, ...personas.map((p) => p.name)]
         .filter(Boolean)
         .map((n) => String(n).toLowerCase());
     if (taken.includes(clean.toLowerCase())) {
-        throw fail(`There is already a household user called ${clean}`);
+        throw fail(`There is already a profile called ${clean}`);
     }
     const max = await maxPersonas(owner);
     if (max > 0 && personas.length >= max) {
         throw fail(
-            `This AIOStreams allows ${max} household users, and there are ${personas.length} already.`,
+            `This AIOStreams allows ${max} profiles, and there are ${personas.length} already.`,
             409
         );
     }
@@ -251,7 +292,7 @@ async function addPersona(prisma, decrypt, encrypt, owner, { name, pin, history,
         ...(lock ? { lock } : {}),
         ...(separate === true ? { address: newAddress(personas), hidden: true } : {}),
     };
-    config.jellyfin.personas = [...personas, persona];
+    addOther(config, persona);
     await save(prisma, owner, access, config);
 
     const tracked = await signInOnce(
@@ -280,11 +321,11 @@ async function setPersonaSeparation(prisma, decrypt, owner, profile, mode) {
     const access = accessFor(owner, decrypt);
     const config = await readConfig(access);
     const uuid = config.uuid || owner.aioConfigId;
-    const personas = Array.isArray(config?.jellyfin?.personas) ? config.jellyfin.personas : [];
+    const personas = othersOf(config);
     const persona = personas.find((p) => personaUserId(uuid, p.id) === profile.jellyfinUserId);
     if (!persona) {
         throw fail(
-            `${profile.name} isn't a household user in this AIOStreams configuration any more.`,
+            `${profile.name} isn't a profile in this AIOStreams configuration any more.`,
             409
         );
     }
@@ -320,11 +361,11 @@ async function setPersonaPin(prisma, decrypt, encrypt, owner, profile, pin) {
 
     const config = await readConfig(access);
     const uuid = config.uuid || owner.aioConfigId;
-    const personas = Array.isArray(config?.jellyfin?.personas) ? config.jellyfin.personas : [];
+    const personas = othersOf(config);
     const persona = personas.find((p) => personaUserId(uuid, p.id) === profile.jellyfinUserId);
     if (!persona) {
         throw fail(
-            `${profile.name} isn't a household user in this AIOStreams configuration any more.`,
+            `${profile.name} isn't a profile in this AIOStreams configuration any more.`,
             409
         );
     }
@@ -359,6 +400,7 @@ module.exports = {
     canManage,
     personalSettings,
     personaUserId,
+    protectedPage,
     setPersonaPin,
     setPersonaSeparation,
 };

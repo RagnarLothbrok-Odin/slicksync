@@ -39,6 +39,7 @@ import {
     UserAvatar,
     VersionBadge,
 } from "@/components/ui";
+import { ArrangeBar, ArrangeButton, ArrangePanel, HiddenTray } from "@/components/ui/Arrange";
 import { ContinueWatchingCard } from "@/components/ui/ContinueWatchingCard";
 import { ContinueWatchingSection } from "@/components/ui/ContinueWatchingSection";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -52,6 +53,7 @@ import {
     type ContinueWatchingItem,
     type MetricsData,
 } from "@/lib/api";
+import { usePageArrangement } from "@/lib/arrange";
 import { readErrorMessage } from "@/lib/errors";
 import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
@@ -441,8 +443,12 @@ export default function DashboardPage() {
     const handleSyncAll = async () => {
         setIsSyncing(true);
         try {
-            await api.syncAllUsers();
-            toast.success("Global sync triggered for all users");
+            const result = await api.syncAllUsers();
+            if (result.failed) {
+                toast.error(`Synced ${result.success} users. ${result.failed} failed.`);
+            } else {
+                toast.success(`Synced ${result.success} user${result.success === 1 ? "" : "s"}`);
+            }
             await refreshData();
         } catch (err) {
             toast.error(readErrorMessage(err, "Failed to trigger global sync"));
@@ -589,6 +595,16 @@ export default function DashboardPage() {
         });
     }, [recentAddonsData]);
 
+    const arrange = usePageArrangement(
+        "dashboard",
+        ["stats", "nowPlaying", "continue", "upcoming", "recent"],
+        {
+            empty: [
+                ...(metricsData?.nowPlaying?.length ? [] : ["nowPlaying"]),
+                ...(continueWatching.length ? [] : ["continue"]),
+            ],
+        }
+    );
     // Nebula layout - same data/handlers as above (refreshData, continueWatching,
     // recentActivityItems, etc.), just a different arrangement: top nav instead
     // of the sidebar (swapped in by AdminClientLayout based on layoutMode),
@@ -598,213 +614,10 @@ export default function DashboardPage() {
     // carefully-debugged pointer-capture/context-menu/app-link logic isn't
     // duplicated.
     if (layoutMode === "nebula") {
-        const Wrapper = isTV ? TVPageProvider : Fragment;
-        return (
-            <Wrapper>
-                <div className="px-4 pt-6 pb-8 md:px-6">
-                    {/* Same 72rem cap as NebulaTopbar, set inline for the same reason
-              (globals.css's unlayered `* { max-width: 100vw }` silently
-              no-ops the max-w-6xl class) - keeps the whole page reading as
-              one centered column instead of stretching into dead space. */}
-                    <div className="mx-auto" style={{ maxWidth: "var(--interface-content-width)" }}>
-                        <NebulaPageHeading
-                            actions={(() => {
-                                const syncBtn = (
-                                    <Button
-                                        isLoading={isSyncing}
-                                        leftIcon={
-                                            <ArrowPathIcon
-                                                className={`h-4 w-4 ${isSyncing ? "animate-spin" : ""}`}
-                                            />
-                                        }
-                                        onClick={handleSyncAll}
-                                        size="sm"
-                                        variant="primary"
-                                    >
-                                        Sync All
-                                    </Button>
-                                );
-                                return isTV ? (
-                                    <TVFocusable onEnterPress={handleSyncAll}>
-                                        {syncBtn}
-                                    </TVFocusable>
-                                ) : (
-                                    syncBtn
-                                );
-                            })()}
-                            subtitle="Your household, connected. Here’s what’s playing."
-                            title="Dashboard"
-                        />
-
-                        {error && (
-                            <div className="mb-6 flex items-center gap-3 rounded-xl border border-error bg-error-muted p-4 text-error text-sm">
-                                <ExclamationCircleIcon className="h-5 w-5 shrink-0" />
-                                <div>
-                                    <p className="font-semibold">Failed to load dashboard data</p>
-                                    <p className="opacity-90">{error.message}</p>
-                                </div>
-                                {(() => {
-                                    const retryBtn = (
-                                        <Button
-                                            className={isTV ? undefined : "ml-auto"}
-                                            onClick={() => refreshData()}
-                                            size="sm"
-                                            variant="ghost"
-                                        >
-                                            Retry
-                                        </Button>
-                                    );
-                                    return isTV ? (
-                                        <TVFocusable
-                                            className="ml-auto"
-                                            onEnterPress={() => refreshData()}
-                                        >
-                                            {retryBtn}
-                                        </TVFocusable>
-                                    ) : (
-                                        retryBtn
-                                    );
-                                })()}
-                            </div>
-                        )}
-
-                        {/* Optional setup steps - one closed line (same component as the
-                Original layout's). Not on TV, where it can't be opened. */}
-                        {!isTV && <SetupChecklist />}
-
-                        {/* Ring stat + mini stats */}
-                        <div className="interface-dashboard-stats mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 md:gap-4">
-                            <div
-                                className={`${NEBULA_GLASS_CLASS} col-span-2 flex items-center gap-5 p-5 sm:col-span-1`}
-                                style={nebulaGlassStyle}
-                            >
-                                <NebulaGlassStripe />
-                                <svg
-                                    aria-hidden="true"
-                                    className="shrink-0 -rotate-90"
-                                    focusable="false"
-                                    height="56"
-                                    viewBox="0 0 64 64"
-                                    width="56"
-                                >
-                                    <circle
-                                        cx="32"
-                                        cy="32"
-                                        fill="none"
-                                        r="28"
-                                        stroke="var(--color-surface-border)"
-                                        strokeWidth="6"
-                                    />
-                                    <circle
-                                        cx="32"
-                                        cy="32"
-                                        fill="none"
-                                        r="28"
-                                        stroke="url(#nebulaRingGradient)"
-                                        strokeDasharray={ringCircumference}
-                                        strokeDashoffset={ringCircumference * (1 - ringRatio)}
-                                        strokeLinecap="round"
-                                        strokeWidth="6"
-                                    />
-                                    <defs>
-                                        <linearGradient
-                                            id="nebulaRingGradient"
-                                            x1="0"
-                                            x2="1"
-                                            y1="0"
-                                            y2="1"
-                                        >
-                                            <stop offset="0%" stopColor="var(--color-primary)" />
-                                            <stop
-                                                offset="100%"
-                                                stopColor="var(--color-secondary)"
-                                            />
-                                        </linearGradient>
-                                    </defs>
-                                </svg>
-                                <div>
-                                    <p className="mb-1 text-muted text-sm">Active Now</p>
-                                    <p className="interface-stat-value font-semibold text-3xl text-default">
-                                        {isLoading ? "..." : activeUsers}
-                                        <span className="font-normal text-base text-muted">
-                                            {" "}
-                                            / {isLoading ? "..." : stats.totalUsers} users
-                                        </span>
-                                    </p>
-                                </div>
-                            </div>
-                            <TVLink
-                                className={`${NEBULA_GLASS_CLASS} flex items-center justify-between p-5`}
-                                focusWrapperClassName="block"
-                                href="/groups"
-                                style={nebulaGlassStyle}
-                            >
-                                <NebulaGlassStripe />
-                                <div>
-                                    <p className="mb-1 text-muted text-sm">Groups</p>
-                                    <p className="interface-stat-value font-semibold text-3xl text-default">
-                                        {isLoading ? "..." : stats.totalGroups}
-                                    </p>
-                                </div>
-                                <div
-                                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
-                                    style={{
-                                        background: "var(--color-primary-muted)",
-                                        color: "var(--color-primary)",
-                                    }}
-                                >
-                                    <UserGroupIcon className="h-6 w-6" />
-                                </div>
-                            </TVLink>
-                            <TVLink
-                                className={`${NEBULA_GLASS_CLASS} flex items-center justify-between p-5`}
-                                focusWrapperClassName="block"
-                                href="/addons"
-                                style={nebulaGlassStyle}
-                            >
-                                <NebulaGlassStripe />
-                                <div>
-                                    <p className="mb-1 text-muted text-sm">Addons</p>
-                                    <p className="interface-stat-value font-semibold text-3xl text-default">
-                                        {isLoading ? "..." : stats.totalAddons}
-                                    </p>
-                                </div>
-                                <div
-                                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
-                                    style={{
-                                        background: "var(--color-secondary-muted)",
-                                        color: "var(--color-secondary)",
-                                    }}
-                                >
-                                    <PuzzlePieceIcon className="h-6 w-6" />
-                                </div>
-                            </TVLink>
-                        </div>
-
-                        {/* Now Playing - identical to Current mode's placement, just above Continue Watching */}
-                        {metricsData?.nowPlaying && metricsData.nowPlaying.length > 0 && (
-                            <div
-                                className={`${NEBULA_GLASS_CLASS} mb-5 p-5`}
-                                style={nebulaGlassStyle}
-                            >
-                                <NebulaGlassStripe />
-                                <div className="mb-4 flex items-center justify-between">
-                                    <h3 className="font-display font-semibold text-base text-default">
-                                        Playback Activity
-                                    </h3>
-                                    <div className="flex items-center gap-1.5 text-muted text-xs">
-                                        <div className="h-2 w-2 animate-pulse rounded-full bg-primary" />
-                                        <span>Auto-updating</span>
-                                    </div>
-                                </div>
-                                <NowPlayingSection
-                                    fetchedAt={metricsAt}
-                                    items={metricsData.nowPlaying}
-                                    now={nowTick}
-                                />
-                            </div>
-                        )}
-
+        const panels: Record<string, { label: string; body: React.ReactNode }> = {
+            continue: {
+                body: (
+                    <>
                         {/* Continue Watching - identical cards/drag logic to Current mode */}
                         {continueWatching.length > 0 && (
                             <ContinueWatchingSection>
@@ -846,9 +659,43 @@ export default function DashboardPage() {
                                 </div>
                             </ContinueWatchingSection>
                         )}
-
-                        <UpcomingEpisodesPanel />
-
+                    </>
+                ),
+                label: "Continue Watching",
+            },
+            nowPlaying: {
+                body: (
+                    <>
+                        {/* Now Playing - identical to Current mode's placement, just above Continue Watching */}
+                        {metricsData?.nowPlaying && metricsData.nowPlaying.length > 0 && (
+                            <div
+                                className={`${NEBULA_GLASS_CLASS} mb-5 p-5`}
+                                style={nebulaGlassStyle}
+                            >
+                                <NebulaGlassStripe />
+                                <div className="mb-4 flex items-center justify-between">
+                                    <h3 className="font-display font-semibold text-base text-default">
+                                        Playback Activity
+                                    </h3>
+                                    <div className="flex items-center gap-1.5 text-muted text-xs">
+                                        <div className="h-2 w-2 animate-pulse rounded-full bg-primary" />
+                                        <span>Auto-updating</span>
+                                    </div>
+                                </div>
+                                <NowPlayingSection
+                                    fetchedAt={metricsAt}
+                                    items={metricsData.nowPlaying}
+                                    now={nowTick}
+                                />
+                            </div>
+                        )}
+                    </>
+                ),
+                label: "Now Playing",
+            },
+            recent: {
+                body: (
+                    <>
                         {/* Recent Activity (left, spans both rows) + Top Viewers / Recent
                 Addons stacked on the right - desktop only (lg:). Recent
                 Addons used to be its own full-width panel below this grid,
@@ -1109,6 +956,238 @@ export default function DashboardPage() {
                                 </div>
                             </div>
                         </div>
+                    </>
+                ),
+                label: "Recent activity, viewers and addons",
+            },
+            stats: {
+                body: (
+                    <>
+                        {/* Ring stat + mini stats */}
+                        <div className="interface-dashboard-stats mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 md:gap-4">
+                            <div
+                                className={`${NEBULA_GLASS_CLASS} col-span-2 flex items-center gap-5 p-5 sm:col-span-1`}
+                                style={nebulaGlassStyle}
+                            >
+                                <NebulaGlassStripe />
+                                <svg
+                                    aria-hidden="true"
+                                    className="shrink-0 -rotate-90"
+                                    focusable="false"
+                                    height="56"
+                                    viewBox="0 0 64 64"
+                                    width="56"
+                                >
+                                    <circle
+                                        cx="32"
+                                        cy="32"
+                                        fill="none"
+                                        r="28"
+                                        stroke="var(--color-surface-border)"
+                                        strokeWidth="6"
+                                    />
+                                    <circle
+                                        cx="32"
+                                        cy="32"
+                                        fill="none"
+                                        r="28"
+                                        stroke="url(#nebulaRingGradient)"
+                                        strokeDasharray={ringCircumference}
+                                        strokeDashoffset={ringCircumference * (1 - ringRatio)}
+                                        strokeLinecap="round"
+                                        strokeWidth="6"
+                                    />
+                                    <defs>
+                                        <linearGradient
+                                            id="nebulaRingGradient"
+                                            x1="0"
+                                            x2="1"
+                                            y1="0"
+                                            y2="1"
+                                        >
+                                            <stop offset="0%" stopColor="var(--color-primary)" />
+                                            <stop
+                                                offset="100%"
+                                                stopColor="var(--color-secondary)"
+                                            />
+                                        </linearGradient>
+                                    </defs>
+                                </svg>
+                                <div>
+                                    <p className="mb-1 text-muted text-sm">Active Now</p>
+                                    <p className="interface-stat-value font-semibold text-3xl text-default">
+                                        {isLoading ? "..." : activeUsers}
+                                        <span className="font-normal text-base text-muted">
+                                            {" "}
+                                            / {isLoading ? "..." : stats.totalUsers} users
+                                        </span>
+                                    </p>
+                                </div>
+                            </div>
+                            <TVLink
+                                className={`${NEBULA_GLASS_CLASS} flex items-center justify-between p-5`}
+                                focusWrapperClassName="block"
+                                href="/groups"
+                                style={nebulaGlassStyle}
+                            >
+                                <NebulaGlassStripe />
+                                <div>
+                                    <p className="mb-1 text-muted text-sm">Groups</p>
+                                    <p className="interface-stat-value font-semibold text-3xl text-default">
+                                        {isLoading ? "..." : stats.totalGroups}
+                                    </p>
+                                </div>
+                                <div
+                                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                                    style={{
+                                        background: "var(--color-primary-muted)",
+                                        color: "var(--color-primary)",
+                                    }}
+                                >
+                                    <UserGroupIcon className="h-6 w-6" />
+                                </div>
+                            </TVLink>
+                            <TVLink
+                                className={`${NEBULA_GLASS_CLASS} flex items-center justify-between p-5`}
+                                focusWrapperClassName="block"
+                                href="/addons"
+                                style={nebulaGlassStyle}
+                            >
+                                <NebulaGlassStripe />
+                                <div>
+                                    <p className="mb-1 text-muted text-sm">Addons</p>
+                                    <p className="interface-stat-value font-semibold text-3xl text-default">
+                                        {isLoading ? "..." : stats.totalAddons}
+                                    </p>
+                                </div>
+                                <div
+                                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                                    style={{
+                                        background: "var(--color-secondary-muted)",
+                                        color: "var(--color-secondary)",
+                                    }}
+                                >
+                                    <PuzzlePieceIcon className="h-6 w-6" />
+                                </div>
+                            </TVLink>
+                        </div>
+                    </>
+                ),
+                label: "Numbers",
+            },
+            upcoming: {
+                body: (
+                    <>
+                        <UpcomingEpisodesPanel />
+                    </>
+                ),
+                label: "Upcoming",
+            },
+        };
+        const Wrapper = isTV ? TVPageProvider : Fragment;
+        return (
+            <Wrapper>
+                <div className="px-4 pt-6 pb-8 md:px-6">
+                    {/* Same 72rem cap as NebulaTopbar, set inline for the same reason
+              (globals.css's unlayered `* { max-width: 100vw }` silently
+              no-ops the max-w-6xl class) - keeps the whole page reading as
+              one centered column instead of stretching into dead space. */}
+                    <div className="mx-auto" style={{ maxWidth: "var(--interface-content-width)" }}>
+                        <NebulaPageHeading
+                            actions={(() => {
+                                const syncBtn = (
+                                    <Button
+                                        isLoading={isSyncing}
+                                        leftIcon={
+                                            <ArrowPathIcon
+                                                className={`h-4 w-4 ${isSyncing ? "animate-spin" : ""}`}
+                                            />
+                                        }
+                                        onClick={handleSyncAll}
+                                        size="sm"
+                                        variant="primary"
+                                    >
+                                        Sync All
+                                    </Button>
+                                );
+                                return isTV ? (
+                                    <TVFocusable onEnterPress={handleSyncAll}>
+                                        {syncBtn}
+                                    </TVFocusable>
+                                ) : (
+                                    <>
+                                        <ArrangeButton arrange={arrange} />
+                                        {syncBtn}
+                                    </>
+                                );
+                            })()}
+                            subtitle="Your household, connected. Here’s what’s playing."
+                            title="Dashboard"
+                        />
+
+                        {error && (
+                            <div className="mb-6 flex items-center gap-3 rounded-xl border border-error bg-error-muted p-4 text-error text-sm">
+                                <ExclamationCircleIcon className="h-5 w-5 shrink-0" />
+                                <div>
+                                    <p className="font-semibold">Failed to load dashboard data</p>
+                                    <p className="opacity-90">{error.message}</p>
+                                </div>
+                                {(() => {
+                                    const retryBtn = (
+                                        <Button
+                                            className={isTV ? undefined : "ml-auto"}
+                                            onClick={() => refreshData()}
+                                            size="sm"
+                                            variant="ghost"
+                                        >
+                                            Retry
+                                        </Button>
+                                    );
+                                    return isTV ? (
+                                        <TVFocusable
+                                            className="ml-auto"
+                                            onEnterPress={() => refreshData()}
+                                        >
+                                            {retryBtn}
+                                        </TVFocusable>
+                                    ) : (
+                                        retryBtn
+                                    );
+                                })()}
+                            </div>
+                        )}
+
+                        {/* Optional setup steps - one closed line (same component as the
+                Original layout's). Not on TV, where it can't be opened. */}
+                        {!isTV && <SetupChecklist />}
+
+                        <ArrangeBar arrange={arrange} />
+                        {arrange.shown.map((id) => {
+                            const panel = panels[id];
+                            return (
+                                panel && (
+                                    <ArrangePanel
+                                        arrange={arrange}
+                                        emptyNote={
+                                            arrange.isEmpty(id)
+                                                ? `${panel.label} is empty`
+                                                : undefined
+                                        }
+                                        id={id}
+                                        key={id}
+                                        label={panel.label}
+                                        ownHeading={false}
+                                    >
+                                        {panel.body}
+                                    </ArrangePanel>
+                                )
+                            );
+                        })}
+                        <HiddenTray
+                            arrange={arrange}
+                            labelOf={(id) => panels[id]?.label ?? id}
+                            note="Select a hidden section to restore it."
+                        />
                     </div>
                 </div>
 

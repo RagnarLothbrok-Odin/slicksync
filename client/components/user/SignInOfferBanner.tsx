@@ -72,7 +72,7 @@ export function SignInOfferBanner({ userId }: { userId: string }) {
                 <Link
                     className="whitespace-nowrap rounded-lg px-3 py-1.5 font-semibold text-sm text-white"
                     href={href}
-                    style={{ background: "var(--color-primary)" }}
+                    style={{ background: "var(--color-primary-solid)" }}
                 >
                     Show me what copies
                 </Link>

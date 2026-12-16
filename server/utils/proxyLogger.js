@@ -13,11 +13,44 @@ if (!fs.existsSync(LOG_DIR)) {
 // Max log file size (10MB)
 const MAX_LOG_SIZE = 10 * 1024 * 1024;
 
+// Rotated proxy.log.<ts> files kept; older ones are deleted
+const KEEP_ROTATED = 3;
+
+/**
+ * Reduce an upstream address to what is safe to keep in a shared log: origin plus path,
+ * never the query string or credentials. AIOStreams-style addresses carry the encrypted
+ * config (and vault-resolved keys) as a path segment, so long key-looking segments are
+ * replaced. Anything that does not parse is dropped rather than logged raw.
+ */
+function redactUpstreamUrl(value) {
+    if (!value || typeof value !== "string") {
+        return null;
+    }
+    let u;
+    try {
+        u = new URL(value);
+    } catch {
+        return null;
+    }
+    const segments = u.pathname.split("/").map((seg) => {
+        if (
+            seg.length >= 20 &&
+            /^[A-Za-z0-9._~%=+-]+$/.test(seg) &&
+            (seg.length >= 32 || /\d/.test(seg))
+        ) {
+            return ":redacted";
+        }
+        return seg;
+    });
+    return `${u.origin}${segments.join("/")}`;
+}
+
 /**
  * Log a proxy request to file
  */
 function logProxyRequest({
     addon,
+    accountId,
     path: requestPath,
     url,
     upstreamUrl,
@@ -31,6 +64,7 @@ function logProxyRequest({
 }) {
     const timestamp = new Date().toISOString();
     const logEntry = {
+        accountId: accountId || addon?.accountId || null,
         addonId: addon?.id,
         addonName: addon?.name,
         cacheHit: cacheHit || false,
@@ -42,7 +76,7 @@ function logProxyRequest({
         responseTimeMs: responseTimeMs || null,
         statusCode: statusCode || null,
         timestamp,
-        upstreamUrl: upstreamUrl || null,
+        upstreamUrl: redactUpstreamUrl(upstreamUrl),
         url: url || null,
         userAgent: userAgent ? userAgent.slice(0, 200) : null, // Truncate long UA strings
     };
@@ -70,9 +104,29 @@ async function rotateLogIfNeeded() {
             const rotatedFile = `${PROXY_LOG_FILE}.${Date.now()}`;
             await fs.promises.rename(PROXY_LOG_FILE, rotatedFile);
             console.log(`Rotated proxy log to ${rotatedFile}`);
+            await pruneRotatedLogs();
         }
     } catch {
         // File doesn't exist yet, ignore
+    }
+}
+
+/**
+ * Delete all but the newest KEEP_ROTATED rotated logs
+ */
+async function pruneRotatedLogs() {
+    try {
+        const prefix = `${path.basename(PROXY_LOG_FILE)}.`;
+        const rotated = (await fs.promises.readdir(path.dirname(PROXY_LOG_FILE)))
+            .filter((name) => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length)))
+            .sort((a, b) => Number(b.slice(prefix.length)) - Number(a.slice(prefix.length)));
+        for (const name of rotated.slice(KEEP_ROTATED)) {
+            await fs.promises
+                .unlink(path.join(path.dirname(PROXY_LOG_FILE), name))
+                .catch(() => undefined);
+        }
+    } catch {
+        // Best effort
     }
 }
 
@@ -81,49 +135,95 @@ async function rotateLogIfNeeded() {
  * @param {Object} options - Filter options
  * @param {string} options.addonId - Filter by addon ID
  * @param {string} options.proxyUuid - Filter by proxy UUID
+ * @param {string} options.accountId - Only entries belonging to this account (see accountAddonIds)
+ * @param {Iterable<string>} options.accountAddonIds - The account's addon ids: entries written before accountId was
+ *   recorded are attributed by their addonId
+ * @param {boolean} options.includeUnattributed - Also keep entries tied to no addon or account (single-account installs only)
  * @param {number} options.limit - Max number of entries to return (default 100)
  * @param {number} options.offset - Number of entries to skip (default 0)
  * @returns {Promise<{logs: Array, total: number}>}
  */
 async function readProxyLogs(options = {}) {
-    const { addonId, proxyUuid, limit = 100, offset = 0 } = options;
+    const {
+        addonId,
+        proxyUuid,
+        accountId,
+        accountAddonIds,
+        includeUnattributed = false,
+        limit = 100,
+        offset = 0,
+    } = options;
+    const ownAddonIds = new Set(accountAddonIds || []);
+    const matches = (log) => {
+        if (accountId) {
+            if (log.accountId) {
+                if (log.accountId !== accountId) {
+                    return false;
+                }
+            } else if (log.addonId) {
+                if (!ownAddonIds.has(log.addonId)) {
+                    return false;
+                }
+            } else if (!includeUnattributed) {
+                return false;
+            }
+        }
+        if (addonId && log.addonId !== addonId) {
+            return false;
+        }
+        if (proxyUuid && log.proxyUuid !== proxyUuid) {
+            return false;
+        }
+        return true;
+    };
 
     try {
-        // Check if file exists
         if (!fs.existsSync(PROXY_LOG_FILE)) {
             return { logs: [], total: 0 };
         }
 
-        // Read file
-        const content = await fs.promises.readFile(PROXY_LOG_FILE, "utf8");
-        const lines = content.trim().split("\n").filter(Boolean);
-
-        // Parse all logs (newest last in file, so reverse to get newest first)
-        let logs = lines
-            .map((line) => {
-                try {
-                    return JSON.parse(line);
-                } catch {
-                    return null;
-                }
-            })
-            .filter(Boolean)
-            .reverse();
-
-        // Apply filters
-        if (addonId) {
-            logs = logs.filter((log) => log.addonId === addonId);
+        // Read line by line, keeping only what the page needs. The newest entry
+        // is the last line, so the page (newest first, from `offset`) is the
+        // last offset+limit matching lines: hold just those in a ring and count
+        // the rest. The whole 10 MB file used to be read into one string and
+        // every line parsed into memory to show a hundred rows.
+        const window = Math.max(0, Number(offset) || 0) + Math.max(0, Number(limit) || 0);
+        const ring = new Array(window);
+        let total = 0;
+        const rl = require("node:readline").createInterface({
+            crlfDelay: Number.POSITIVE_INFINITY,
+            input: fs.createReadStream(PROXY_LOG_FILE, { encoding: "utf8" }),
+        });
+        for await (const line of rl) {
+            if (!line) {
+                continue;
+            }
+            let log;
+            try {
+                log = JSON.parse(line);
+            } catch {
+                continue;
+            }
+            if (!(log && matches(log))) {
+                continue;
+            }
+            if (window) {
+                ring[total % window] = log;
+            }
+            total++;
         }
-        if (proxyUuid) {
-            logs = logs.filter((log) => log.proxyUuid === proxyUuid);
+
+        const logs = [];
+        const kept = Math.min(total, window);
+        for (let i = 1; i <= kept; i++) {
+            logs.push(ring[(total - i) % window]);
         }
-
-        const total = logs.length;
-
-        // Apply pagination
-        logs = logs.slice(offset, offset + limit);
-
-        return { logs, total };
+        const page = logs
+            .slice(offset, offset + limit)
+            .map((log) =>
+                log.upstreamUrl ? { ...log, upstreamUrl: redactUpstreamUrl(log.upstreamUrl) } : log
+            );
+        return { logs: page, total };
     } catch (e) {
         console.error("Error reading proxy logs:", e);
         return { logs: [], total: 0 };
@@ -169,5 +269,7 @@ module.exports = {
     getLogStats,
     logProxyRequest,
     PROXY_LOG_FILE,
+    pruneRotatedLogs,
     readProxyLogs,
+    redactUpstreamUrl,
 };

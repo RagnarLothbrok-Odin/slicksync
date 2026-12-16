@@ -34,6 +34,7 @@ import { AvatarPickerModal } from "@/components/modals/AvatarPickerModal";
 import { openOnboardingWizard } from "@/components/onboarding/OnboardingWizard";
 import { AboutPanel } from "@/components/settings/AboutPanel";
 import { LumiereDbField } from "@/components/settings/LumiereDbField";
+import { NotificationSound } from "@/components/settings/NotificationSound";
 import { ProfilePictureSettings } from "@/components/settings/ProfilePictureSettings";
 import { SettingRow, ToggleSwitch } from "@/components/settings/SettingRow";
 import { SettingsNavigation } from "@/components/settings/SettingsNavigation";
@@ -61,6 +62,7 @@ import {
 } from "@/lib/api";
 import { isBeginnerMode, setBeginnerMode as setBeginnerModePref } from "@/lib/beginnerMode";
 import { copyToClipboard } from "@/lib/clipboard";
+import { DIGEST_HOURS, digestHourOf } from "@/lib/digestHours";
 import { readErrorMessage, readErrorName } from "@/lib/errors";
 import { invalidatePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
 import { useLayoutMode } from "@/lib/layout-mode";
@@ -613,11 +615,13 @@ export default function SettingsPage() {
         mode: "normal",
         notifyDigestEnabled: false,
         notifyDigestFrequency: "daily" as "daily" | "weekly",
+        notifyDigestHour: 9,
         notifyOnActivity: false,
         notifyOnAddonHealth: false,
         notifyOnBackup: false,
         notifyOnConnectionHealth: true,
         notifyOnInvite: false,
+        notifyOnMembership: true,
         notifyOnMosaic: false,
         notifyOnNewDevice: false,
         notifyOnProxyHealth: false,
@@ -1003,11 +1007,13 @@ export default function SettingsPage() {
                     notifyDigestEnabled: settings.notifyDigestEnabled || false,
                     notifyDigestFrequency:
                         settings.notifyDigestFrequency === "weekly" ? "weekly" : "daily",
+                    notifyDigestHour: digestHourOf(settings.notifyDigestHour),
                     notifyOnActivity: settings.notifyOnActivity || false,
                     notifyOnAddonHealth: settings.notifyOnAddonHealth || false,
                     notifyOnBackup: settings.notifyOnBackup || false,
                     notifyOnConnectionHealth: settings.notifyOnConnectionHealth !== false,
                     notifyOnInvite: settings.notifyOnInvite || false,
+                    notifyOnMembership: settings.notifyOnMembership !== false,
                     notifyOnMosaic: settings.notifyOnMosaic || false,
                     notifyOnNewDevice: settings.notifyOnNewDevice || false,
                     notifyOnProxyHealth: settings.notifyOnProxyHealth || false,
@@ -1378,11 +1384,13 @@ export default function SettingsPage() {
             mode: "normal",
             notifyDigestEnabled: false,
             notifyDigestFrequency: "daily",
+            notifyDigestHour: 9,
             notifyOnActivity: false,
             notifyOnAddonHealth: false,
             notifyOnBackup: false,
             notifyOnConnectionHealth: true,
             notifyOnInvite: false,
+            notifyOnMembership: true,
             notifyOnMosaic: false,
             notifyOnNewDevice: false,
             notifyOnProxyHealth: false,
@@ -1399,11 +1407,13 @@ export default function SettingsPage() {
                 mode: "normal",
                 notifyDigestEnabled: false,
                 notifyDigestFrequency: "daily",
+                notifyDigestHour: 9,
                 notifyOnActivity: false,
                 notifyOnAddonHealth: false,
                 notifyOnBackup: false,
                 notifyOnConnectionHealth: true,
                 notifyOnInvite: false,
+                notifyOnMembership: true,
                 notifyOnMosaic: false,
                 notifyOnNewDevice: false,
                 notifyOnProxyHealth: false,
@@ -1874,6 +1884,7 @@ export default function SettingsPage() {
                                                         this device.
                                                     </p>
                                                     <PushNotificationToggle />
+                                                    <NotificationSound />
                                                 </fieldset>
 
                                                 <div className="border-default border-t pt-4">
@@ -2157,6 +2168,52 @@ export default function SettingsPage() {
                                                         </div>
                                                     </SettingRow>
 
+                                                    <SettingRow
+                                                        description="Notify me before a membership expires."
+                                                        label="Membership reminders"
+                                                    >
+                                                        <ToggleSwitch
+                                                            enabled={
+                                                                syncSettings.notifyOnMembership !==
+                                                                false
+                                                            }
+                                                            label="Membership reminders"
+                                                            onChange={(value) =>
+                                                                handleSaveSetting(
+                                                                    "notifyOnMembership",
+                                                                    value
+                                                                )
+                                                            }
+                                                        />
+                                                    </SettingRow>
+                                                    <SettingRow
+                                                        description="Send the scheduled summary at this hour in the account time zone."
+                                                        label="Digest hour"
+                                                    >
+                                                        <select
+                                                            aria-label="Digest hour"
+                                                            className="input-base px-2 py-1.5 text-sm"
+                                                            disabled={
+                                                                !syncSettings.notifyDigestEnabled
+                                                            }
+                                                            onChange={(event) =>
+                                                                handleSaveSetting(
+                                                                    "notifyDigestHour",
+                                                                    Number(event.target.value)
+                                                                )
+                                                            }
+                                                            value={syncSettings.notifyDigestHour}
+                                                        >
+                                                            {DIGEST_HOURS.map((h) => (
+                                                                <option
+                                                                    key={h.value}
+                                                                    value={h.value}
+                                                                >
+                                                                    {h.label}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    </SettingRow>
                                                     <SettingRow
                                                         description="Batch every notification above into one push + bell summary on a schedule instead of pinging instantly (also posts to Discord if a webhook is set above)"
                                                         label="Digest mode"

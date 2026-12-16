@@ -6,13 +6,8 @@
 // and that an addon address is held to the install's rule.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
 const dns = require("node:dns").promises;
 const jwt = require("jsonwebtoken");
-
-process.env.SHARES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "slicksync-shares-"));
 
 // A Stremio key is "key-for-<email>" here; the real call goes to Stremio.
 const stremio = require("../server/utils/stremio");
@@ -187,7 +182,6 @@ test.before(async () => {
 });
 test.after(() => {
     server.close();
-    fs.rmSync(process.env.SHARES_DIR, { force: true, recursive: true });
 });
 
 const session = (id, provider) => jwt.sign({ provider, sub: id }, SECRET, { expiresIn: "1h" });
@@ -216,13 +210,11 @@ const BY_ID_ROUTES = [
     ["GET", "/user-api-key-status"],
     ["GET", "/activity"],
     ["GET", "/export"],
-    ["GET", "/shares"],
-    ["GET", "/group-members"],
 ];
 const asking = (method, userId) =>
     method === "GET" ? { query: { userId } } : { body: { userId } };
 
-test("a Stremio key opens none of the eight pages of a different person", async () => {
+test("a Stremio key opens none of the six pages of a different person", async () => {
     const before = JSON.stringify(data.user.rows.find((u) => u.id === "sB"));
     // sA's own key, asking about sB - who is in the same household and whose id is
     // visible in the group list.
@@ -254,12 +246,6 @@ test("the same key still opens its own person", async () => {
     assert.equal(
         (await call("GET", "/user-api-key-status", { key, query: { userId: "sA" } })).status,
         200
-    );
-    assert.deepEqual(
-        (await call("GET", "/group-members", { key, query: { userId: "sA" } })).body.members
-            .map((m) => m.id)
-            .sort(),
-        ["jA", "jB", "nA", "sB"]
     );
     assert.equal((await call("GET", "/export", { key, query: { userId: "sA" } })).status, 200);
 });
@@ -759,5 +745,207 @@ test("rapid Nuvio session restoration never consumes a provider refresh token", 
         );
     } finally {
         global.fetch = previousFetch;
+    }
+});
+
+// A page reload restores the session through /validate-nuvio. It used to spend
+// Nuvio's single-use refresh token each time, so two reloads close together
+// signed the person out.
+test("restoring a Nuvio session never spends the refresh token", async () => {
+    const before = data.user.rows.find((u) => u.id === "nA").nuvioRefreshToken;
+    const previousFetch = global.fetch;
+    let providerCalls = 0;
+    global.fetch = async () => {
+        providerCalls++;
+        throw new Error("provider unavailable");
+    };
+    try {
+        const key = session("nA", "nuvio");
+        const results = await Promise.all(
+            [1, 2, 3, 4].map(() => call("POST", "/validate-nuvio", { body: { userId: "nA" }, key }))
+        );
+        for (const r of results) {
+            assert.equal(r.status, 200);
+            assert.equal(jwt.verify(r.body.sessionToken, SECRET).sub, "nA");
+        }
+        assert.equal(providerCalls, 0);
+        assert.equal(data.user.rows.find((u) => u.id === "nA").nuvioRefreshToken, before);
+        assert.equal(
+            (
+                await call("POST", "/validate-nuvio", {
+                    body: { userId: "nA" },
+                    key: "not-a-session",
+                })
+            ).status,
+            401
+        );
+    } finally {
+        global.fetch = previousFetch;
+    }
+});
+
+// Someone alone in their group is still in a group: the membership check used
+// to count only the other members and answered 403 for them.
+test("a person alone in their group still gets their page", async () => {
+    data.user.rows.push(person("jSolo", "acc1", { providerType: "jellyfin" }));
+    data.group.rows.push({
+        accountId: "acc1",
+        id: "gSolo",
+        isActive: true,
+        name: "Solo house",
+        userIds: JSON.stringify(["jSolo"]),
+    });
+    try {
+        const r = await call("GET", "/user-info", {
+            key: session("jSolo", "jellyfin"),
+            query: { userId: "jSolo" },
+        });
+        assert.equal(r.status, 200);
+        // Their Settings page shows the group they are in.
+        assert.equal(r.body.groupName, "Solo house");
+        // An inactive group does not count.
+        data.group.rows.find((g) => g.id === "gSolo").isActive = false;
+        const solo = await call("GET", "/user-info", {
+            key: session("jSolo", "jellyfin"),
+            query: { userId: "jSolo" },
+        });
+        assert.equal(solo.status, 200);
+        assert.deepEqual(solo.body.groups, []);
+        assert.equal(solo.body.groupName, null);
+    } finally {
+        data.user.rows.splice(
+            data.user.rows.findIndex((u) => u.id === "jSolo"),
+            1
+        );
+        data.group.rows.splice(
+            data.group.rows.findIndex((g) => g.id === "gSolo"),
+            1
+        );
+    }
+});
+
+test("a database outage keeps the sign-in: the check answers 503, not 401", async () => {
+    const realFind = data.user.findUnique;
+    data.user.findUnique = async () => {
+        throw Object.assign(new Error("Can't reach database server at db:5432"), { code: "P1001" });
+    };
+    try {
+        for (const [route, id, provider] of [
+            ["/validate-nuvio", "nA", "nuvio"],
+            ["/validate-jellyfin", "jA", "jellyfin"],
+        ]) {
+            const r = await call("POST", route, {
+                body: { userId: id },
+                key: session(id, provider),
+            });
+            assert.equal(r.status, 503, route);
+            assert.equal(r.body.error, "SERVICE_UNAVAILABLE");
+            assert.ok(
+                !JSON.stringify(r.body).includes("db:5432"),
+                "no database address in the answer"
+            );
+        }
+    } finally {
+        data.user.findUnique = realFind;
+    }
+    // A sign-in that is really wrong is still refused.
+    assert.equal(
+        (await call("POST", "/validate-nuvio", { body: { userId: "nA" }, key: "not-a-session" }))
+            .status,
+        401
+    );
+});
+
+test("outage or refusal: what counts as could-not-check", () => {
+    const { isOutage } = require("../server/utils/outage");
+    assert.ok(isOutage(Object.assign(new Error("x"), { code: "P1001" })));
+    assert.ok(isOutage(Object.assign(new Error("x"), { name: "PrismaClientInitializationError" })));
+    assert.ok(
+        isOutage(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } }))
+    );
+    assert.ok(isOutage(new Error("HTTP 503")));
+    assert.ok(isOutage(Object.assign(new Error("x"), { status: 502 })));
+    assert.ok(!isOutage(new Error("Invalid or expired Stremio auth key")));
+    assert.ok(!isOutage(new Error("USER_NOT_FOUND")));
+    assert.ok(!isOutage(Object.assign(new Error("x"), { code: "P2025" })));
+    assert.ok(!isOutage(Object.assign(new Error("x"), { status: 401 })));
+});
+
+test("a Stremio sign-in hands back a session token, and the browser needs nothing else", async () => {
+    const signedIn = await call("POST", "/authenticate", {
+        body: { authKey: stremioKey("b@example.com") },
+    });
+    assert.equal(signedIn.status, 200);
+    const token = signedIn.body.sessionToken;
+    assert.ok(token && !token.includes("key-for-"), "a SlickSync token, not the Stremio key");
+    assert.equal(
+        (await call("GET", "/user-info", { key: token, query: { userId: "sB" } })).status,
+        200
+    );
+    const again = await call("POST", "/validate", { body: { authKey: token, userId: "sB" } });
+    assert.equal(again.status, 200);
+    assert.ok(again.body.sessionToken, "validating hands back a fresh token");
+});
+
+test("a browser still holding the Stremio key swaps it for a token on validate", async () => {
+    const res = await call("POST", "/validate", {
+        body: { authKey: stremioKey("a@example.com"), userId: "sA" },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(jwt.verify(res.body.sessionToken, SECRET).sub, "sA");
+});
+
+test("a Stremio session token speaks only for its own person", async () => {
+    assert.equal(
+        (
+            await call("GET", "/user-info", {
+                key: session("sA", "stremio"),
+                query: { userId: "sB" },
+            })
+        ).status,
+        401
+    );
+    assert.equal(
+        (
+            await call("POST", "/validate", {
+                body: { authKey: session("sA", "stremio"), userId: "sB" },
+            })
+        ).status,
+        401
+    );
+    assert.equal(
+        (await call("GET", "/user-info", { key: session("nA", "nuvio"), query: { userId: "sA" } }))
+            .status,
+        401,
+        "a Nuvio token is no Stremio session"
+    );
+    assert.equal(
+        (
+            await call("GET", "/user-info", {
+                key: jwt.sign({ provider: "stremio", sub: "sA" }, "some-other-secret"),
+                query: { userId: "sA" },
+            })
+        ).status,
+        401,
+        "a forged token"
+    );
+});
+
+test("a Stremio session token stops working when the person is switched off", async () => {
+    const token = session("sB", "stremio");
+    const row = data.user.rows.find((u) => u.id === "sB");
+    row.isActive = false;
+    try {
+        assert.ok(
+            [401, 403].includes(
+                (await call("GET", "/user-info", { key: token, query: { userId: "sB" } })).status
+            )
+        );
+        assert.equal(
+            (await call("POST", "/validate", { body: { authKey: token, userId: "sB" } })).status,
+            403
+        );
+    } finally {
+        row.isActive = true;
     }
 });

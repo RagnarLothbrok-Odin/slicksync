@@ -7,7 +7,8 @@ import { PersonalPreferencesProvider } from "@/components/user/PersonalPreferenc
 import { PersonTopbar } from "@/components/user/PersonTopbar";
 import { UserAuthGate } from "@/components/user/UserAuthGate";
 import { UserPageContainer } from "@/components/user/UserPageContainer";
-import { UserAuthProvider } from "@/lib/hooks/useUserAuth";
+import { PersonArrangeProvider } from "@/lib/arrange";
+import { UserAuthProvider, useUserAuth } from "@/lib/hooks/useUserAuth";
 import { UserMobileMenuContext } from "@/lib/hooks/useUserMobileMenu";
 
 /**
@@ -67,26 +68,38 @@ export default function UserLayout({ children }: { children: React.ReactNode }) 
     return (
         <UserAuthProvider>
             <UserAuthGate>
-                <PersonalPreferencesProvider>
-                    <UserMobileMenuContext.Provider
-                        value={{
-                            isOpen: isMobileMenuOpen,
-                            onClose: handleClose,
-                            onOpen: handleOpen,
-                        }}
-                    >
-                        <div className="relative min-h-screen">
-                            {/* The collapsed nav opens inside the bar, so nothing locks the page
+                <PersonArrange>
+                    <PersonalPreferencesProvider>
+                        <UserMobileMenuContext.Provider
+                            value={{
+                                isOpen: isMobileMenuOpen,
+                                onClose: handleClose,
+                                onOpen: handleOpen,
+                            }}
+                        >
+                            <div className="relative min-h-screen">
+                                {/* The collapsed nav opens inside the bar, so nothing locks the page
                 behind it the way the old side drawer did. */}
-                            <PersonTopbar />
-                            <UserPageContainer>
-                                <PersonalPageHint />
-                                {children}
-                            </UserPageContainer>
-                        </div>
-                    </UserMobileMenuContext.Provider>
-                </PersonalPreferencesProvider>
+                                <PersonTopbar />
+                                <UserPageContainer>
+                                    <PersonalPageHint />
+                                    {children}
+                                </UserPageContainer>
+                            </div>
+                        </UserMobileMenuContext.Provider>
+                    </PersonalPreferencesProvider>
+                </PersonArrange>
             </UserAuthGate>
         </UserAuthProvider>
+    );
+}
+
+// Their own arrangement of their pages, saved to them (lib/arrange.tsx).
+function PersonArrange({ children }: { children: React.ReactNode }) {
+    const { userId, authKey } = useUserAuth();
+    return (
+        <PersonArrangeProvider authKey={authKey} userId={userId}>
+            {children}
+        </PersonArrangeProvider>
     );
 }

@@ -28,14 +28,14 @@
 // this rename and isn't worth a migration for a column that's always been
 // "whatever this session's stable identity string is", not literally a URL).
 
-const { searchCinemetaPosterByTitle } = require("./libraryHelpers");
+const { searchCinemetaPosterByTitle, resolveSinglePoster } = require("./libraryHelpers");
 const { sendSessionStartNotification } = require("./sessionTracker");
 const { notifyPushForType } = require("./pushNotifications");
 
 // A connection counts as playing from its second request - see proxyPlaying.js.
-const { isPlayingConnection } = require("./proxyPlaying");
+const { isPlayingConnection, isReleasedStream } = require("./proxyPlaying");
 
-const { proxyDisplayTitle } = require("./proxyTitle");
+const { proxyDisplayTitle, isOpaqueStreamName, proxyEpisode } = require("./proxyTitle");
 const CHECK_INTERVAL_MS = 30 * 1000; // 30s - streams start/stop faster than the 1min library-sync interval
 
 // Overlap guard. pollOnce is async and this runs on a fixed 30s timer, so
@@ -109,6 +109,10 @@ let consecutiveFailures = 0;
 let failingSince = null;
 let closedRowsThisOutage = false;
 let monitoredAccountId = null;
+// Where the monitored AIOStreams is, for the one lookup made outside a poll
+// (fetchStreamHistory).
+let monitoredBaseUrl = null;
+let historyCache = { at: 0, value: null };
 
 function getProxyMonitorStatus() {
     return {
@@ -166,6 +170,8 @@ function heartbeat(event, data = {}) {
 
 function clearProxyStreamMonitor() {
     monitoredAccountId = null;
+    monitoredBaseUrl = null;
+    historyCache = { at: 0, value: null };
     lastOkAt = 0;
     consecutiveFailures = 0;
     failingSince = null;
@@ -183,7 +189,7 @@ const FIRST_RELEASE_TAG =
     /(?<![a-z0-9])(?:2160p|1080[pi]|720p|576p|480p|4K|HDR|WEB-?DL|WEBRip|Blu-?Ray|BRRip|BDRip|DVDRip|HDTV|HEVC|x26[45]|H[.\s]?26[45]|DDP?5[.\s]?1|AAC|AC3|REMUX)(?![a-z0-9])/i;
 // Nothing but edition wording after a second year-like number.
 const EDITION_WORDS_ONLY =
-    /^(?:[.\s]*(?:the|remaster(?:ed)?|restor(?:ed|ation)|extended|unrated|uncut|theatrical|imax|redux|criterion|ultimate|(?:directors?|final|extended|theatrical)[.\s]cut|(?:special|anniversary|collectors?|ultimate|extended)[.\s]edition))+[.\s]*$/i;
+    /^(?:[._\s]*(?:the|remaster(?:ed)?|restor(?:ed|ation)|extended|unrated|uncut|theatrical|imax|redux|criterion|ultimate|(?:directors?|final|extended|theatrical)[._\s]cut|(?:special|anniversary|collectors?|ultimate|extended)[._\s]edition))+[._\s]*$/i;
 
 function parseDisplayName(filename) {
     if (!filename) {
@@ -225,7 +231,9 @@ function parseDisplayName(filename) {
     const beforeTags = tagAt === -1 ? withoutExt : withoutExt.slice(0, tagAt);
     const latestYear = new Date().getFullYear() + 1;
     const years = [];
-    for (const m of beforeTags.matchAll(/[.\s]\(?(\d{4})\)?(?=[.\s]|$)/g)) {
+    // Dots, spaces and underscores all separate words ("Resident_Evil_2026_
+    // 2160p" read as a film called "Resident Evil 2026" and matched nothing).
+    for (const m of beforeTags.matchAll(/[._\s]\(?(\d{4})\)?(?=[._\s]|$)/g)) {
         const y = Number(m[1]);
         if (y >= 1880 && y <= latestYear) {
             years.push({ at: m.index, end: m.index + m[0].length, year: m[1] });
@@ -257,7 +265,7 @@ function parseDisplayName(filename) {
     }
 
     if (pick >= 0) {
-        let title = beforeTags.slice(0, years[pick].at).replace(/\./g, " ").trim();
+        let title = beforeTags.slice(0, years[pick].at).replace(/[._]/g, " ").trim();
         // Strip numeric-junk parenthetical groups (e.g. a literal "(1.23.45)"
         // timestamp/version marker from the release name) that survive the
         // dot-to-space cleanup untouched, since only dots get replaced there -
@@ -490,9 +498,12 @@ async function fetchLiveStreams(baseUrl, username, password) {
     const streams = json?.data?.streams ?? json?.streams ?? [];
     // Normalize the legacy shape's fields onto the new one so pollOnce only
     // ever has to handle one row shape, regardless of which branch produced it.
-    return streams.map((s) => ({
+    const mapped = streams.map((s) => ({
+        // Whether a player still holds it (proxyPlaying.js isReleasedStream).
+        activeReads: s.activeReads,
         clientIp: s.clientIp || null,
         filename: s.filename || null,
+        idleMs: s.idleMs,
         lastSeenAt: s.lastSeenAt,
         requests: s.requests,
         startedAt: s.startedAt,
@@ -500,6 +511,82 @@ async function fetchLiveStreams(baseUrl, username, password) {
         transport: s.transport || "proxy",
         username: s.username || "",
     }));
+    // A usenet stream whose file name is scrambled gets the name AIOStreams'
+    // library has for that download (usenetStreamNames.js).
+    await require("./usenetStreamNames").nameScrambledUsenetStreams(mapped, (hash) =>
+        fetchUsenetLibraryName(baseUrl, hash)
+    );
+    return mapped;
+}
+
+// How long one answer from the history is reused.
+const HISTORY_CACHE_MS = 60 * 1000;
+
+/**
+ * Every stream AIOStreams has on record, each with when it opened and when it
+ * was last read: { entries: [{ aiostreamsUser, targetKey, startedAt,
+ * lastSeenAt }], total }. Null when it cannot be had - no poller for this
+ * account, not signed in, backing off, or an AIOStreams without the route.
+ * Uses the poller's sign-in and never makes one of its own. See streamStart.js.
+ */
+async function fetchStreamHistory(accountId, now = Date.now()) {
+    if (!(monitoredBaseUrl && cachedCookie) || (accountId && accountId !== monitoredAccountId)) {
+        return null;
+    }
+    if (now < rateLimitedUntil) {
+        return null;
+    }
+    if (now - historyCache.at < HISTORY_CACHE_MS) {
+        return historyCache.value;
+    }
+    let value = null;
+    try {
+        const res = await fetch(`${monitoredBaseUrl}/api/v1/dashboard/streams/history?limit=200`, {
+            headers: { Accept: "application/json", Cookie: cachedCookie },
+            signal: AbortSignal.timeout(8000),
+        });
+        const json = res.ok ? await res.json().catch(() => null) : null;
+        const entries = json?.data?.entries;
+        if (Array.isArray(entries)) {
+            value = {
+                entries: entries
+                    .filter((e) => e?.targetKey && Number.isFinite(Number(e.startedAt)))
+                    .map((e) => ({
+                        aiostreamsUser: e.username || UNATTRIBUTED_SYNTHETIC_USER,
+                        lastSeenAt: Number(e.lastSeenAt ?? e.endedAt ?? e.startedAt),
+                        startedAt: Number(e.startedAt),
+                        targetKey: e.targetKey,
+                    })),
+                total: Number(json.data.total) || entries.length,
+            };
+        }
+        heartbeat("streamHistory", {
+            entries: value ? value.entries.length : null,
+            status: res.status,
+        });
+    } catch (e) {
+        heartbeat("streamHistory:failed", { message: e?.message });
+    }
+    historyCache = { at: now, value };
+    return value;
+}
+
+// The library's name for one usenet download, or null.
+async function fetchUsenetLibraryName(baseUrl, hash) {
+    const res = await fetch(
+        `${baseUrl}/api/v1/dashboard/usenet/library/${encodeURIComponent(hash)}/files`,
+        {
+            headers: { Accept: "application/json", Cookie: cachedCookie },
+            signal: AbortSignal.timeout(8000),
+        }
+    );
+    if (!res.ok) {
+        return null;
+    }
+    const json = await res.json().catch(() => null);
+    const name = json?.data?.name;
+    heartbeat("usenetName", { found: !!name });
+    return typeof name === "string" ? name : null;
 }
 
 // Pre-2026-08 AIOStreams shape: { users: [{ username, active: [{ ip, url,
@@ -597,7 +684,7 @@ function parseForPosterLookup(displayName) {
 // confident match also yields a real IMDb id (metadataItemId), which
 // improves cross-pipeline history dedup with native tracking. No match =
 // no poster, never a wrong one.
-async function attemptPosterLookup(prisma, rowId, displayName) {
+async function attemptPosterLookup(prisma, rowId, displayName, accountId = null) {
     try {
         const parsed = parseForPosterLookup(displayName);
         if (!parsed?.searchTitle) {
@@ -622,8 +709,20 @@ async function attemptPosterLookup(prisma, rowId, displayName) {
         // Without one, "Dexter - New Blood" fell back to "Dexter" and took the
         // original show's poster, name and id.
         const candidates = [parsed.searchTitle];
+        // "Ging chaat goo si aka Police Story": a release named by its original
+        // title and then its English one. Each name is tried, the English (after
+        // "aka") first - only with a year, as below.
+        const akas = parsed.year
+            ? parsed.searchTitle
+                  .split(/\s+a\.?k\.?a\.?\s+/i)
+                  .map((t) => t.trim())
+                  .filter((t) => t.length >= 3)
+            : [];
+        if (akas.length > 1) {
+            candidates.push(...akas.slice(1).reverse(), akas[0]);
+        }
         const cut = parsed.searchTitle.split(/\s+[-–—:]\s+/)[0].trim();
-        if (parsed.year && cut && cut !== parsed.searchTitle && cut.length >= 3) {
+        if (parsed.year && cut && !candidates.includes(cut) && cut.length >= 3) {
             candidates.push(cut);
         }
         const otherType = parsed.type === "series" ? "movie" : "series";
@@ -634,6 +733,40 @@ async function attemptPosterLookup(prisma, rowId, displayName) {
                 (await searchCinemetaPosterByTitle(candidate, parsed.year, otherType));
             if (result) {
                 break;
+            }
+        }
+        // A name in another language ("Dexter  Vzkříšení S02E06") is unknown to
+        // Cinemeta; TMDb knows the translated names (utils/localizedTitle.js).
+        // Same correct-or-nothing bar, and only with the account's own key.
+        if (!result && accountId && !isOpaqueStreamName(String(displayName).trim())) {
+            const tmdbKey = await require("./listImport")
+                .resolveTmdbKeyForAccount(prisma, accountId)
+                .catch(() => null);
+            if (tmdbKey) {
+                const { findByLocalizedName } = require("./localizedTitle");
+                for (const candidate of akas.length > 1
+                    ? [parsed.searchTitle, ...akas]
+                    : [parsed.searchTitle]) {
+                    const found =
+                        (await findByLocalizedName(candidate, parsed.year, parsed.type, tmdbKey)) ||
+                        (await findByLocalizedName(candidate, parsed.year, otherType, tmdbKey));
+                    if (!found) {
+                        continue;
+                    }
+                    const poster = await resolveSinglePoster(found.imdbId, found.type, null).catch(
+                        () => null
+                    );
+                    const name = await require("./titleNames")
+                        .lookupName(found.imdbId, found.type)
+                        .catch(() => null);
+                    result = {
+                        id: found.imdbId,
+                        name: name || found.name,
+                        poster: poster || null,
+                        type: found.type,
+                    };
+                    break;
+                }
             }
         }
         const updatedRow = await prisma.proxyStreamSession.update({
@@ -669,7 +802,7 @@ async function retryMissingPosters(prisma, accountId) {
     // without a permanently unknowable title being asked about every cycle.
     const stuck = await prisma.proxyStreamSession.findMany({
         orderBy: { createdAt: "asc" },
-        select: { displayName: true, id: true },
+        select: { displayName: true, filename: true, id: true, metadataItemId: true },
         take: 5,
         where: {
             accountId,
@@ -688,7 +821,19 @@ async function retryMissingPosters(prisma, accountId) {
         },
     });
     for (const row of stuck) {
-        await attemptPosterLookup(prisma, row.id, row.displayName);
+        // An unmatched row is read again from its file name, so a name this
+        // build reads better ("Resident_Evil_2026_..." once underscores split
+        // words) gets looked up as that, not as the name it was first given.
+        let name = row.displayName;
+        const reread = !row.metadataItemId && row.filename ? parseDisplayName(row.filename) : null;
+        if (reread && reread !== name) {
+            await prisma.proxyStreamSession.update({
+                data: { displayName: reread },
+                where: { id: row.id },
+            });
+            name = reread;
+        }
+        await attemptPosterLookup(prisma, row.id, name, accountId);
     }
 }
 
@@ -785,6 +930,28 @@ async function maybeNotifyStart(
             return;
         }
 
+        // From an address that isn't the household's: said as that, never as the
+        // login's own person (unknownDevices.js).
+        const at = await prisma.proxyStreamSession.findUnique({
+            select: { clientIp: true },
+            where: { id: rowId },
+        });
+        if (at?.clientIp) {
+            const device = (
+                await require("./unknownDevices").unknownAddresses(prisma, accountId, [at.clientIp])
+            ).get(at.clientIp);
+            if (device) {
+                return notifyUnknownDeviceStart(
+                    prisma,
+                    accountId,
+                    webhookUrl,
+                    rowId,
+                    displayName,
+                    at.clientIp
+                );
+            }
+        }
+
         const user = resolveUserForActiveConnection(users, aiostreamsUser);
         if (!user) {
             return;
@@ -797,6 +964,7 @@ async function maybeNotifyStart(
 
         const fresh = await prisma.proxyStreamSession.findUnique({
             select: {
+                displayName: true,
                 metadataItemId: true,
                 metadataItemType: true,
                 metadataName: true,
@@ -805,15 +973,33 @@ async function maybeNotifyStart(
             },
             where: { id: rowId },
         });
+        // The matched title's own name where there is one - see proxyTitle.js.
+        let shownName = proxyDisplayTitle({ ...(fresh || {}), displayName }) || displayName;
+        // A stream named only by an opaque id gets the name Now Playing shows for
+        // it: the same file played before under a real name, or else the title
+        // they were partway through, as a guess. Never "a title SlickSync
+        // couldn't name yet" while the card beside it says what it is.
+        const better = isOpaqueStreamName(String(shownName || "").trim())
+            ? await nameForUnnamedStart(prisma, accountId, user.id, rowId)
+            : null;
+        const itemId = better ? better.itemId : fresh?.metadataItemId || null;
+        const itemType = better ? better.itemType : fresh?.metadataItemType;
+        const poster = better ? better.poster : fresh?.posterUrl || null;
+        if (better) {
+            shownName = better.name;
+        }
         // AIOStreams' own apps may already have announced this same viewing.
-        if (
-            fresh?.metadataItemId &&
-            !require("./startNotifyDedupe").claimStart(accountId, user.id, fresh.metadataItemId)
-        ) {
+        if (itemId && !require("./startNotifyDedupe").claimStart(accountId, user.id, itemId)) {
             return;
         }
-        // The matched title's own name where there is one - see proxyTitle.js.
-        const shownName = proxyDisplayTitle({ ...(fresh || {}), displayName }) || displayName;
+        const guessed = !!better?.guessed;
+        // A matched show says which episode, as every other start does.
+        const ep = better
+            ? null
+            : await episodeOfStream({
+                  ...(fresh || {}),
+                  displayName: fresh?.displayName || displayName,
+              });
         // A user's own personal webhook (set in their self-service Settings)
         // takes over from the shared account webhook for their own activity —
         // lets each household member route their own pings to their own
@@ -823,14 +1009,14 @@ async function maybeNotifyStart(
             await sendSessionStartNotification(
                 targetWebhookUrl,
                 {
-                    episode: null,
-                    itemId: fresh?.metadataItemId || null,
-                    itemName: shownName,
-                    itemType: fresh?.metadataItemType === "series" ? "series" : "movie",
-                    poster: fresh?.posterUrl || null,
-                    season: null,
+                    episode: ep?.episode ?? null,
+                    itemId: guessed ? null : itemId,
+                    itemName: guessed ? `${shownName} (probably)` : shownName,
+                    itemType: itemType === "series" ? "series" : "movie",
+                    poster,
+                    season: ep?.season ?? null,
                     startTime: fresh?.startTime || new Date(),
-                    videoId: null,
+                    videoId: ep?.videoId || null,
                 },
                 user
             );
@@ -843,9 +1029,9 @@ async function maybeNotifyStart(
         try {
             const { emitAutomationEvent } = require("./automation/engine");
             await emitAutomationEvent(prisma, accountId, "watch.started", {
-                contentType: fresh?.metadataItemType === "series" ? "series" : "movie",
-                itemId: fresh?.metadataItemId || "",
-                itemName: shownName,
+                contentType: itemType === "series" ? "series" : "movie",
+                itemId: guessed ? "" : itemId || "",
+                itemName: guessed ? `${shownName} (probably)` : shownName,
                 userId: user.id,
                 username: user.username || "",
             });
@@ -855,9 +1041,12 @@ async function maybeNotifyStart(
 
         // Mirror to phone push (self-gates on the same notifyOnActivity toggle).
         const whoName = user.username || user.email || "Someone";
+        heartbeat("pollOnce:start_notified", { guessed, name: shownName, rowId });
         await notifyPushForType(prisma, accountId, "notifyOnActivity", {
-            body: displayName,
-            icon: fresh?.posterUrl || "/android-chrome-192x192.png",
+            body: guessed
+                ? `Probably ${shownName} - resumed from Continue Watching`
+                : `${readableStreamTitle(shownName)}${episodeTag(ep)}`,
+            icon: poster || "/android-chrome-192x192.png",
             title: `${whoName} started watching`,
             url: "/activity",
         });
@@ -865,6 +1054,156 @@ async function maybeNotifyStart(
         heartbeat("pollOnce:start_notify_error", { message: error.message, rowId });
     }
 }
+
+// "Unknown device started watching": the same push, bell and Discord as a
+// person's start, without the person-only parts (their own webhook, their
+// opt-out, automation rules, a guess from their Continue Watching).
+async function notifyUnknownDeviceStart(
+    prisma,
+    accountId,
+    webhookUrl,
+    rowId,
+    displayName,
+    clientIp
+) {
+    const row = await prisma.proxyStreamSession.findUnique({
+        select: {
+            displayName: true,
+            filename: true,
+            id: true,
+            metadataItemId: true,
+            metadataItemType: true,
+            metadataName: true,
+            posterUrl: true,
+            startTime: true,
+            url: true,
+        },
+        where: { id: rowId },
+    });
+    if (!row) {
+        return;
+    }
+    const { nameFromSameFile } = require("./proxyNowPlaying");
+    await nameFromSameFile(prisma, accountId, [row]).catch(() => undefined);
+    const shownName = readableStreamTitle(proxyDisplayTitle(row) || displayName);
+    const itemId = row.metadataItemId || null;
+    if (
+        itemId &&
+        !require("./startNotifyDedupe").claimStart(accountId, `unknown-device:${clientIp}`, itemId)
+    ) {
+        return;
+    }
+    const who = {
+        colorIndex: 0,
+        email: null,
+        id: `unknown-device:${clientIp}`,
+        username: "Unknown device",
+    };
+    const ep = await episodeOfStream(row);
+    if (webhookUrl) {
+        await sendSessionStartNotification(
+            webhookUrl,
+            {
+                episode: ep?.episode ?? null,
+                itemId,
+                itemName: shownName,
+                itemType: row.metadataItemType === "series" ? "series" : "movie",
+                poster: row.posterUrl || null,
+                season: ep?.season ?? null,
+                startTime: row.startTime || new Date(),
+                videoId: ep?.videoId || null,
+            },
+            who
+        );
+    }
+    await notifyPushForType(prisma, accountId, "notifyOnActivity", {
+        body: `${shownName}${episodeTag(ep)} · on your AIOStreams login`,
+        icon: row.posterUrl || "/android-chrome-192x192.png",
+        title: "Unknown device started watching",
+        url: "/",
+    });
+}
+
+// What Now Playing calls a stream named only by an opaque id (see
+// proxyNowPlaying.js): the same file played earlier under a real name
+// (certain), or the title they were partway through (a guess). Null when
+// neither is known.
+async function nameForUnnamedStart(prisma, accountId, userId, rowId) {
+    try {
+        const { nameFromSameFile, guessResumedTitle } = require("./proxyNowPlaying");
+        const row = await prisma.proxyStreamSession.findUnique({
+            select: {
+                displayName: true,
+                filename: true,
+                id: true,
+                metadataItemId: true,
+                metadataItemType: true,
+                metadataName: true,
+                posterUrl: true,
+                startTime: true,
+                url: true,
+            },
+            where: { id: rowId },
+        });
+        if (!row) {
+            return null;
+        }
+        await nameFromSameFile(prisma, accountId, [row]);
+        const named = proxyDisplayTitle(row);
+        if (named && !isOpaqueStreamName(String(named).trim())) {
+            return {
+                guessed: false,
+                itemId: row.metadataItemId || null,
+                itemType: row.metadataItemType,
+                name: named,
+                poster: row.posterUrl || null,
+            };
+        }
+        const g = await guessResumedTitle(prisma, accountId, userId, row.startTime || new Date());
+        if (!g?.item?.name) {
+            return null;
+        }
+        return {
+            guessed: true,
+            itemId: g.item.id || null,
+            itemType: g.item.type,
+            name: g.item.name,
+            poster: g.item.poster || null,
+        };
+    } catch {
+        return null;
+    }
+}
+
+// A stream's own name can be an opaque file or cache id when its title isn't
+// matched yet - say so in words instead of printing the id.
+function readableStreamTitle(name) {
+    const n = String(name || "").trim();
+    if (isOpaqueStreamName(n)) {
+        return "a title SlickSync couldn’t name yet";
+    }
+    return n;
+}
+
+// The episode a matched show's stream plays (from the SxxExx in its name)
+// and that episode's name. The matched show's name replaces the whole stream
+// name, so without this a start said "Dexter: Resurrection" where every other
+// pipeline says "Dexter: Resurrection S2E6 - Panic Attack". Null for films,
+// unmatched streams and names without a marker. The name lookup is the
+// cached one the Discord message makes as well; failing, it is left out.
+async function episodeOfStream(row, fetchMetadata = require("./notify").fetchMetadata) {
+    const ep = proxyEpisode(row);
+    if (!ep) {
+        return null;
+    }
+    const meta = await fetchMetadata(row.metadataItemId, "series", ep.videoId, null).catch(
+        () => null
+    );
+    return { ...ep, episodeName: meta?.episode?.title || null };
+}
+
+const episodeTag = (ep) =>
+    ep ? require("./startNotifyDedupe").episodeSuffix({ itemType: "series", ...ep }) : "";
 
 // Deliberately no "finished watching" notification here. It existed once,
 // but confirmed real case: for a title the proxy's own strict-match poster
@@ -1018,6 +1357,13 @@ async function pollOnce(prisma, accountId, config) {
             }
             // Unattributed (empty username) falls back to the same synthetic
             // identity regardless of transport - see the constant's own comment.
+            // The player let go of it a while ago and AIOStreams has just not
+            // dropped it yet: not playing. Left out, it closes below like a stream
+            // that is no longer listed - so the title they exited doesn't sit
+            // beside the one they started next.
+            if (isReleasedStream(stream)) {
+                continue;
+            }
             const aiostreamsUser = stream.username || UNATTRIBUTED_SYNTHETIC_USER;
             const clientIp = stream.clientIp || UNATTRIBUTED_SYNTHETIC_IP;
             const url = stream.targetKey;
@@ -1040,9 +1386,11 @@ async function pollOnce(prisma, accountId, config) {
             // own is not yet a "started watching".
             const existingRow = await prisma.proxyStreamSession.findUnique({
                 select: {
+                    displayName: true,
                     id: true,
                     isActive: true,
                     lastSeenAt: true,
+                    metadataItemId: true,
                     requestCount: true,
                     startTime: true,
                 },
@@ -1055,6 +1403,14 @@ async function pollOnce(prisma, accountId, config) {
                     },
                 },
             });
+            // A name an older build read differently and could not match (it
+            // missed the year in "Resident_Evil_2026_2160p"): read it again and
+            // look the title up again, while it is still playing.
+            const renamed =
+                !!existingRow &&
+                !existingRow.metadataItemId &&
+                !!displayName &&
+                existingRow.displayName !== displayName;
 
             // Debrid resolvers frequently return a deterministic, content-
             // addressed identity for the same title+store rather than a
@@ -1091,6 +1447,7 @@ async function pollOnce(prisma, accountId, config) {
                     lastSeenAt: new Date(stream.lastSeenAt ?? Date.now()),
                     requestCount: stream.requests ?? 1,
                     ...(isReactivation ? { startTime: startedAt } : {}),
+                    ...(renamed ? { displayName, metadataMatchedAt: null } : {}),
                 },
                 where: {
                     accountId_aiostreamsUser_clientIp_url: {
@@ -1105,7 +1462,7 @@ async function pollOnce(prisma, accountId, config) {
             // Strict poster lookup once per stream (cached via metadataMatchedAt),
             // not on every 30s poll while it stays active.
             if (!row.metadataMatchedAt) {
-                await attemptPosterLookup(prisma, row.id, displayName);
+                await attemptPosterLookup(prisma, row.id, displayName, accountId);
             }
 
             // "Started watching" the poll a connection first shows it is playing -
@@ -1261,6 +1618,7 @@ function scheduleProxyStreamMonitor(prisma, accountId, config) {
         return;
     }
     monitoredAccountId = accountId;
+    monitoredBaseUrl = config.baseUrl;
 
     const guardedPoll = async () => {
         // Still working on the previous tick - skip entirely rather than
@@ -1297,7 +1655,9 @@ module.exports = {
     // For tests: the fetch against AIOStreams, one poll, and the module state.
     _test: {
         attemptPosterLookup,
+        episodeOfStream,
         fetchLiveStreams,
+        maybeNotifyStart,
         pollOnce,
         reset() {
             cachedCookie = null;
@@ -1310,7 +1670,15 @@ module.exports = {
             closedRowsThisOutage = false;
             rateLimitedUntil = 0;
             monitoredAccountId = null;
+            monitoredBaseUrl = null;
+            historyCache = { at: 0, value: null };
             lastPollStatus = { at: null, error: null, ok: null };
+        },
+        retryMissingPosters,
+        setHistorySource(baseUrl, cookie) {
+            monitoredBaseUrl = baseUrl;
+            cachedCookie = cookie;
+            historyCache = { at: 0, value: null };
         },
         setLastOk(ms) {
             lastOkAt = ms;
@@ -1324,6 +1692,7 @@ module.exports = {
     },
     CHECK_INTERVAL_MS,
     clearProxyStreamMonitor,
+    fetchStreamHistory,
     getProxyMonitorStatus,
     isProxyMonitorConfirming,
     parseDisplayName,

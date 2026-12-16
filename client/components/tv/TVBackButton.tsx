@@ -2,6 +2,9 @@
 
 import { useEffect } from "react";
 import { useIsTV } from "@/lib/hooks/useIsTV";
+import { leaveTVZone } from "./TVControlZone";
+import { leaveTVToast } from "./tvToastRemote";
+import { closeTopTVModal } from "./useTVModal";
 
 // Android's hardware/remote back button has no equivalent on PC/mobile web,
 // so Capacitor's WebView owns handling it - and by default that means
@@ -35,6 +38,18 @@ export function TVBackButton() {
         let cancelled = false;
 
         AppPlugin.addListener("backButton", ({ canGoBack }: { canGoBack: boolean }) => {
+            // A message holding the remote (its Undo) lets go first: back to the page.
+            if (leaveTVToast()) {
+                return;
+            }
+            // An open window closes first, like Escape does.
+            if (closeTopTVModal()) {
+                return;
+            }
+            // Inside a remote area (a Settings tab): back to its tab first.
+            if (leaveTVZone()) {
+                return;
+            }
             if (canGoBack) {
                 window.history.back();
             } else {

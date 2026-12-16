@@ -38,6 +38,8 @@ export function UserAvatar({
         name: string;
         email?: string;
         colorIndex?: number;
+        avatarUrl?: string | null;
+        useGravatar?: boolean;
     } | null>(null);
     const [_isLoading, setIsLoading] = useState(!providedEmail);
 
@@ -95,9 +97,15 @@ export function UserAvatar({
             name={displayName}
             showRing={showRing}
             size={size}
-            src={src}
+            // A caller that passes only the id still gets the person's own picture.
+            src={
+                src ??
+                ((useGravatar ?? userData?.useGravatar)
+                    ? undefined
+                    : userData?.avatarUrl || undefined)
+            }
             status={status}
-            useGravatar={useGravatar}
+            useGravatar={useGravatar ?? userData?.useGravatar}
         />
     );
 }

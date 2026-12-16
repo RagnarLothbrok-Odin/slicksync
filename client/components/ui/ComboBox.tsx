@@ -2,6 +2,7 @@
 
 import { ChevronDownIcon } from "@heroicons/react/24/outline";
 import { useEffect, useRef, useState } from "react";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 
 export interface ComboBoxOption {
     label: string;
@@ -36,6 +37,10 @@ export function ComboBox({
 }: ComboBoxProps) {
     const [isOpen, setIsOpen] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);
+    // TV: the remote passes through the field on its way up and down the page,
+    // so the list waits for OK (opening on focus made every pass walk the whole
+    // list), and closes when the remote moves on (there is no click outside).
+    const isTV = useIsTV();
 
     // Clicking a dropdown option also blurs the input (focus moves to the
     // option button) - firing onBlur immediately would save whatever the
@@ -61,13 +66,34 @@ export function ComboBox({
     }, []);
 
     return (
-        <div className="relative" ref={containerRef}>
+        <div
+            className="relative"
+            onBlurCapture={
+                isTV
+                    ? (e) => {
+                          if (!containerRef.current?.contains(e.relatedTarget as Node | null)) {
+                              setIsOpen(false);
+                          }
+                      }
+                    : undefined
+            }
+            ref={containerRef}
+        >
             <input
                 autoComplete="off"
                 className={`${className || "input-base w-full px-3 py-2 text-sm"} pr-9`}
                 onBlur={handleBlur}
                 onChange={(e) => onChange(e.target.value)}
-                onFocus={() => setIsOpen(true)}
+                onFocus={isTV ? undefined : () => setIsOpen(true)}
+                onKeyDown={
+                    isTV
+                        ? (e) => {
+                              if (e.key === "Enter") {
+                                  setIsOpen((v) => !v);
+                              }
+                          }
+                        : undefined
+                }
                 placeholder={placeholder}
                 spellCheck={false}
                 type="text"
@@ -86,16 +112,10 @@ export function ComboBox({
             </button>
 
             {isOpen && options.length > 0 && (
-                <div
-                    className="absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-lg py-1 shadow-lg"
-                    style={{
-                        background: "var(--color-surface)",
-                        border: "1px solid var(--color-surface-border)",
-                    }}
-                >
+                <div className="popup-panel absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-lg p-1">
                     {options.map((opt) => (
                         <button
-                            className="w-full truncate px-3 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
+                            className="w-full truncate rounded-md px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
                             key={opt.value}
                             onClick={() => {
                                 onChange(opt.value);

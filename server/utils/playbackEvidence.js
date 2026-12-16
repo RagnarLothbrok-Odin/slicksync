@@ -5,7 +5,11 @@ const RECENT_ACTIVITY_WINDOW_MS = 5 * 60_000;
 function checkpointSavedAt(session, library, now = Date.now()) {
     for (const item of Array.isArray(library) ? library : []) {
         const id = item._id || item.id;
-        if (id !== session.itemId && id !== session.videoId) {
+        if (
+            id !== session.itemId &&
+            id !== session.videoId &&
+            !(session.videoId && id === session.videoId.split(":")[0])
+        ) {
             continue;
         }
         const state = item.state;

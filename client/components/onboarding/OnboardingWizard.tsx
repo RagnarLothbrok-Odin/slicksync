@@ -18,6 +18,7 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { ALL_SET_EVENT } from "@/components/ui/QuickTouches";
 import {
     clearPausedOnboardingStep,
     completeOnboarding,
@@ -87,7 +88,7 @@ const STEPS: Step[] = [
         actionLabel: "Go to Addons",
         body: "Import the addons you already use, then tag, reorder, and assign them to users or groups instead of repeating yourself per account.",
         bullets: [
-            "Drag to reorder, drag to protect, or drag onto a colour-coded tag.",
+            "Drag to reorder, drag to protect, or drag onto a color-coded tag.",
             "Protected addons are never removed by a sync - useful for the one addon that keeps disappearing.",
             "Addon Snapshots save a named addon set you can deploy onto any user or group later.",
         ],
@@ -251,6 +252,10 @@ const STEPS: Step[] = [
     },
 ];
 
+// The step names, for the "Resume tour" button beside the bell: its pop-up
+// says which step the tour was left on.
+export const ONBOARDING_STEP_TITLES: string[] = STEPS.map((s) => s.title);
+
 function Kbd({ children }: { children: React.ReactNode }) {
     return (
         <kbd
@@ -312,6 +317,8 @@ export function OnboardingWizard() {
     const finish = () => {
         completeOnboarding();
         setIsOpen(false);
+        // The finished-setup moment (components/ui/QuickTouches).
+        window.dispatchEvent(new Event(ALL_SET_EVENT));
     };
 
     // Closing with the X (or Escape) is "not right now", NOT a dismissal:
@@ -430,12 +437,6 @@ export function OnboardingWizard() {
                         className="fixed top-1/2 left-1/2 z-[101] w-full -translate-x-1/2 -translate-y-1/2 px-4"
                         exit={{ opacity: 0, scale: 0.96, y: 12 }}
                         initial={{ opacity: 0, scale: 0.96, y: 12 }}
-                        // maxWidth has to be an inline style, NOT a Tailwind max-w-*
-                        // class: globals.css has an unlayered `* { max-width: 100vw }`
-                        // rule which beats any layered utility class regardless of
-                        // specificity, so max-w-lg was silently doing nothing and this
-                        // modal stretched to the full viewport width on a desktop
-                        // monitor (confirmed live 2026-08-20).
                         style={{ maxWidth: "min(42rem, 100%)" }}
                     >
                         <div

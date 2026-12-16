@@ -30,9 +30,12 @@ export function AgeLimitCard({
     name,
     onChange,
     onClose,
+    forGroup = false,
 }: {
     userId: string;
     name: string;
+    /** userId is a group's id: the limit covers everyone in it. */
+    forGroup?: boolean;
     onChange?: (state: AgeLimitView) => void;
     onClose?: () => void;
 }) {
@@ -43,7 +46,7 @@ export function AgeLimitCard({
     const lastLevel = useRef<number | null>(null);
 
     useEffect(() => {
-        api.getAgeLimit(userId)
+        (forGroup ? api.getGroupAgeLimit(userId) : api.getAgeLimit(userId))
             .then(setState)
             .catch((e: unknown) => setError(readErrorMessage(e, "Could not read the age limit")));
     }, [userId]);
@@ -60,7 +63,11 @@ export function AgeLimitCard({
     const save = async (value: number | null, blockUnrated?: boolean) => {
         setSaving(true);
         try {
-            setState(await api.setAgeLimit(userId, value, blockUnrated));
+            setState(
+                await (forGroup
+                    ? api.setGroupAgeLimit(userId, value, blockUnrated)
+                    : api.setAgeLimit(userId, value, blockUnrated))
+            );
         } catch (e) {
             toast.error(readErrorMessage(e, "Could not set the age limit"));
         } finally {
@@ -123,6 +130,7 @@ export function AgeLimitCard({
                                 <button
                                     aria-pressed={state?.current === l.value}
                                     className={chipClass(state?.current === l.value)}
+                                    data-mh-chip=""
                                     disabled={saving}
                                     key={l.value}
                                     onClick={() => save(l.value)}
@@ -168,8 +176,9 @@ export function AgeLimitCard({
                     )}
                     {streams && !state?.needsAddress && (
                         <p className="text-muted text-xs leading-snug">
-                            {name}’s app needs reopening once, the first time a limit is set for
-                            them. Catalogs stay; only playing is stopped.
+                            {forGroup ? "Each person’s" : `${name}’s`} app needs reopening once, the
+                            first time a limit is set for them. Catalogs stay; only playing is
+                            stopped.
                         </p>
                     )}
                 </>

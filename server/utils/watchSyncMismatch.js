@@ -33,14 +33,54 @@
  *    flagged prematurely.
  *  - A title counts as tracked if ANY connected account recorded it natively
  *    with a recent timestamp - across every provider - so watching on a
- *    connected Nuvio account never trips it.
- *  - usenet bypasses the proxy entirely, so it never generates a proxy row.
+ *    connected Nuvio account never trips it. Matched by IMDb id as well as by
+ *    name: a sign-in can save a title under its id until its name is looked up.
+ *    An episode streamed under a name in another language with no id is
+ *    matched by its season and episode, recorded while it streamed.
+ *  - AIOStreams lists its own usenet streams beside proxied ones, and those
+ *    are checked the same way. Usenet an app fetches itself (newznab) never
+ *    reaches AIOStreams, so it is never seen here and never flagged.
+ *  - A title only ever played for a few minutes isn't flagged: no sign-in
+ *    would have recorded it either. History counts a play after 5% of the
+ *    runtime, or 5 minutes when the sign-in gives no runtime (AIOStreams
+ *    never does - metricsProcessor's isActuallyWatched), so anything whose
+ *    longest viewing is under 5 minutes is left alone. A player's
+ *    back-to-back connections are joined into one viewing first.
+ *  - Cleared from the bell, it stays cleared: the row is hidden, not deleted
+ *    (utils/bellState.js), and a hidden row still counts as standing below.
  */
 
 const { createNotification } = require("./notificationStore");
+const { APOSTROPHES } = require("./titleMatch");
+const { episodeMarker } = require("./proxyTitle");
 
 const WINDOW_MS = 3 * 24 * 60 * 60 * 1000; // 3 days: how far back we look at proxy activity
 const STABILIZE_MS = 30 * 60 * 1000; // ignore titles still/just streaming - give them time to land natively
+const SHORTEST_COUNTED_MS = 5 * 60 * 1000; // a viewing shorter than this never becomes history anywhere
+const SAME_VIEWING_GAP_MS = 10 * 60 * 1000; // connections closer than this are one viewing
+// How far around a streamed episode a recording of the same episode still
+// counts as that viewing: a sign-in saves at pause, end or exit, so after it
+// more than before.
+const RECORDED_BEFORE_MS = 30 * 60 * 1000;
+const RECORDED_AFTER_MS = 3 * 60 * 60 * 1000;
+
+// The longest viewing among [start, end] spans: spans that overlap or sit
+// within SAME_VIEWING_GAP_MS of each other are one viewing (a player opens
+// and reopens connections while it plays).
+function longestViewingMs(spans) {
+    const sorted = spans.filter(([s, e]) => e >= s && s > 0).sort((a, b) => a[0] - b[0]);
+    let best = 0;
+    let cur = null;
+    for (const [s, e] of sorted) {
+        if (cur && s - cur[1] <= SAME_VIEWING_GAP_MS) {
+            cur[1] = Math.max(cur[1], e);
+        } else {
+            cur = [s, e];
+        }
+        best = Math.max(best, cur[1] - cur[0]);
+    }
+    return best;
+}
 
 // Normalize a title for loose comparison: drop year and episode markers,
 // lowercase, collapse to alphanumeric words. Same spirit as
@@ -49,6 +89,7 @@ const STABILIZE_MS = 30 * 60 * 1000; // ignore titles still/just streaming - giv
 function normalizeTitle(name) {
     return (name || "")
         .toLowerCase()
+        .replace(APOSTROPHES, "") // "Dog's" and a stream's "Dogs" are one name
         .replace(/\bs\d{1,2}e\d{1,3}\b.*$/i, "") // strip SxxExx and everything after
         .replace(/\be\d{1,3}\b.*$/i, "") // bare Exx marker
         .replace(/\(\d{4}\)/g, "") // year in parens
@@ -57,7 +98,22 @@ function normalizeTitle(name) {
         .trim();
 }
 
+// The show's or film's IMDb id ("tt0417299:1:2" -> "tt0417299"), or null.
+const imdbOf = (id) => /^tt\d+/.exec(String(id || ""))?.[0] || null;
+
 const { isPlayingConnection } = require("./proxyPlaying");
+const { isOpaqueStreamName, proxyDisplayTitle } = require("./proxyTitle");
+
+// The name a person knows the show or film by, for the alert's title: the
+// matched title's own name, or else the stream's name up to its episode
+// marker ("Carrie S01E05 PHYSICAL EDUCATION" -> "Carrie").
+function shownNameOf(row) {
+    if (row.metadataName) {
+        return proxyDisplayTitle(row);
+    }
+    const raw = String(row.displayName || "").trim();
+    return raw.replace(/\s+S\d{1,2}E\d{1,3}\b.*$/i, "").trim() || raw;
+}
 
 async function checkWatchSyncMismatch(prisma, accountId, _users) {
     try {
@@ -71,8 +127,11 @@ async function checkWatchSyncMismatch(prisma, accountId, _users) {
         const proxyRows = (
             await prisma.proxyStreamSession.findMany({
                 select: {
+                    clientIp: true,
                     displayName: true,
                     lastSeenAt: true,
+                    metadataItemId: true,
+                    metadataName: true,
                     requestCount: true,
                     startTime: true,
                 },
@@ -83,8 +142,13 @@ async function checkWatchSyncMismatch(prisma, accountId, _users) {
             return;
         }
 
-        const byTitle = new Map(); // normalized -> { display, lastActivity }
+        const byTitle = new Map(); // normalized -> { display, matched, lastActivity, ids }
         for (const row of proxyRows) {
+            // An opaque stream id names no title: nothing to compare with native
+            // history, and nothing readable to put in the message.
+            if (isOpaqueStreamName(row.displayName)) {
+                continue;
+            }
             const norm = normalizeTitle(row.displayName);
             if (!norm) {
                 continue;
@@ -93,11 +157,39 @@ async function checkWatchSyncMismatch(prisma, accountId, _users) {
                 row.lastSeenAt ? row.lastSeenAt.getTime() : 0,
                 row.startTime ? row.startTime.getTime() : 0
             );
-            const existing = byTitle.get(norm);
-            if (!existing || lastActivity > existing.lastActivity) {
-                byTitle.set(norm, { display: row.displayName, lastActivity });
-            } else if (existing && !existing.display) {
-                existing.display = row.displayName;
+            let entry = byTitle.get(norm);
+            if (!entry) {
+                entry = {
+                    display: null,
+                    episodes: [],
+                    ids: new Set(),
+                    ips: new Set(),
+                    lastActivity: 0,
+                    matched: false,
+                    spans: [],
+                };
+                byTitle.set(norm, entry);
+            }
+            if (lastActivity > entry.lastActivity) {
+                entry.lastActivity = lastActivity;
+            }
+            const start = row.startTime ? row.startTime.getTime() : 0;
+            entry.spans.push([start, lastActivity]);
+            const marker = episodeMarker(row.displayName);
+            if (marker && start > 0) {
+                entry.episodes.push({ ...marker, end: lastActivity, start });
+            }
+            // A matched title's own name beats a name parsed from a stream.
+            if (!entry.display || (row.metadataName && !entry.matched)) {
+                entry.display = shownNameOf(row);
+                entry.matched = !!row.metadataName;
+            }
+            const id = imdbOf(row.metadataItemId);
+            if (id) {
+                entry.ids.add(id);
+            }
+            if (row.clientIp) {
+                entry.ips.add(row.clientIp);
             }
         }
         if (byTitle.size === 0) {
@@ -105,29 +197,82 @@ async function checkWatchSyncMismatch(prisma, accountId, _users) {
         }
 
         // Pull recent native watches across ALL users (every provider) once, and
-        // index their normalized titles - a title recorded by any connected
-        // account counts as tracked.
+        // index their normalized titles and ids - a title recorded by any
+        // connected account counts as tracked. Episodes carry the show's name and
+        // id (showName/showId), films and sessions the item's own.
         const [movies, episodes, sessions] = await Promise.all([
             prisma.movieWatchHistory.findMany({
-                select: { itemName: true },
+                select: { itemId: true, itemName: true },
                 where: { accountId, watchedAt: { gte: windowStart } },
             }),
             prisma.episodeWatchHistory.findMany({
-                select: { itemName: true },
+                select: {
+                    episode: true,
+                    season: true,
+                    showId: true,
+                    showName: true,
+                    watchedAt: true,
+                },
                 where: { accountId, watchedAt: { gte: windowStart } },
             }),
             prisma.watchSession.findMany({
-                select: { itemName: true },
+                select: { itemId: true, itemName: true },
                 where: { accountId, startTime: { gte: windowStart } },
             }),
         ]);
         const trackedTitles = new Set();
-        for (const r of [...movies, ...episodes, ...sessions]) {
-            const norm = normalizeTitle(r.itemName);
+        const trackedIds = new Set();
+        const note = (name, id) => {
+            const norm = normalizeTitle(name);
             if (norm) {
                 trackedTitles.add(norm);
             }
+            const imdb = imdbOf(id);
+            if (imdb) {
+                trackedIds.add(imdb);
+            }
+        };
+        for (const r of movies) {
+            note(r.itemName, r.itemId);
         }
+        for (const r of episodes) {
+            note(r.showName, r.showId);
+        }
+        for (const r of sessions) {
+            note(r.itemName, r.itemId);
+        }
+
+        // A stream can carry a name in another language and no id ("Dexter
+        // Vzkříšení S02E06" for Dexter: Resurrection S2E6), so neither of the
+        // above finds it. The same season and episode recorded while it streamed
+        // is that viewing.
+        const recordedEpisodes = episodes
+            .filter((r) => r.season != null && r.episode != null && r.watchedAt)
+            .map((r) => ({
+                at: new Date(r.watchedAt).getTime(),
+                episode: r.episode,
+                season: r.season,
+            }));
+        const recordedWhileStreaming = (info) =>
+            info.episodes.some((v) =>
+                recordedEpisodes.some(
+                    (r) =>
+                        r.season === v.season &&
+                        r.episode === v.episode &&
+                        r.at >= v.start - RECORDED_BEFORE_MS &&
+                        r.at <= v.end + RECORDED_AFTER_MS
+                )
+            );
+
+        // A device that isn't theirs (unknownDevices.js) has no sign-in of theirs
+        // to add: its streams are announced as an unknown device instead.
+        const unknownByIp = await require("./unknownDevices").unknownAddresses(
+            prisma,
+            accountId,
+            [...byTitle.values()].flatMap((info) => [...info.ips])
+        );
+        const onlyUnknownDevices = (info) =>
+            info.ips.size > 0 && [...info.ips].every((ip) => unknownByIp.has(ip));
 
         // A title is "untracked" if the proxy streamed it (and it has stabilized)
         // but no connected account recorded it natively in the window.
@@ -136,8 +281,20 @@ async function checkWatchSyncMismatch(prisma, accountId, _users) {
             if (now - info.lastActivity < STABILIZE_MS) {
                 continue; // still settling
             }
+            if (longestViewingMs(info.spans) < SHORTEST_COUNTED_MS) {
+                continue; // too short to be recorded anywhere
+            }
             if (trackedTitles.has(norm)) {
                 continue; // recorded by some connected account
+            }
+            if ([...info.ids].some((id) => trackedIds.has(id))) {
+                continue; // recorded under its id
+            }
+            if (recordedWhileStreaming(info)) {
+                continue; // same episode recorded during it
+            }
+            if (onlyUnknownDevices(info)) {
+                continue; // a stranger's device, not a sign-in to add
             }
             untracked.push({ dedupeKey: `untracked-${norm}`, display: info.display || norm });
         }
@@ -160,12 +317,20 @@ async function checkWatchSyncMismatch(prisma, accountId, _users) {
                 .catch(() => undefined);
         }
 
-        // Raise one standing notification per untracked title.
+        // Raise one standing notification per untracked title. One already
+        // standing is left alone: raising it again every pass would only make
+        // every open page refetch the bell each minute. "Standing" includes one
+        // cleared from the bell (hidden, see utils/bellState.js) - otherwise a
+        // Clear would bring it straight back on the next pass.
+        const standing = new Set(existing.map((n) => n.dedupeKey).filter(Boolean));
         for (const u of untracked) {
+            if (standing.has(u.dedupeKey)) {
+                continue;
+            }
             await createNotification(prisma, accountId, {
-                body: `"${u.display}" was streamed but no connected account recorded it. If you watched it on a Stremio or Nuvio account that isn't added to SlickSync, add that account to track its history.`,
+                body: "Add the sign-in it was watched on in Users.",
                 dedupeKey: u.dedupeKey,
-                title: "Playback not being tracked",
+                title: `${u.display} was streamed but not recorded`,
                 type: "mismatch",
                 url: "/users",
             });

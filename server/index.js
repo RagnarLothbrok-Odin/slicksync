@@ -1,5 +1,9 @@
 const { createDefaultAvatar } = require("./utils/defaultAvatar");
 // Restart trigger: 2026-01-29 - Refreshing backend state for library cache fixes
+// Before anything schedules a job: once the stop signal arrives, repeating
+// jobs start nothing new (utils/shutdownState.js).
+const shutdownState = require("./utils/shutdownState");
+shutdownState.guardRepeatingJobs();
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -100,6 +104,8 @@ const {
     issueRefreshToken,
     verifyAccountToken,
     randomCsrfToken,
+    defaultAccountPassword,
+    replaceLegacyDefaultHash,
 } = require("./utils/auth");
 const {
     getAccountId: getAccountIdHelper,
@@ -122,7 +128,7 @@ async function ensureDefaultAccount(prismaClient) {
         return;
     }
 
-    const defaultPassword = process.env.PRIVATE_ACCOUNT_PASSWORD || "private-mode";
+    const defaultPassword = defaultAccountPassword();
     const existing = await prismaClient.appAccount.findUnique({
         where: { id: DEFAULT_ACCOUNT_ID },
     });
@@ -135,7 +141,14 @@ async function ensureDefaultAccount(prismaClient) {
         if (!existing.sync) {
             updates.sync = JSON.stringify({ enabled: false, frequency: "0" });
         }
-        if (!existing.passwordHash) {
+        if (existing.passwordHash) {
+            // Installs seeded before the password became random still hold the
+            // well-known one - swap it out so it stops working as a way in.
+            const replaced = await replaceLegacyDefaultHash(existing.passwordHash);
+            if (replaced) {
+                updates.passwordHash = replaced;
+            }
+        } else {
             updates.passwordHash = await bcrypt.hash(defaultPassword, 12);
         }
         if (Object.keys(updates).length > 0) {
@@ -178,12 +191,8 @@ async function ensureDefaultAccount(prismaClient) {
 
 // Optional quiet mode: suppress non-error console output when QUIET=true or DEBUG is not enabled
 // QUIET and DEBUG_ENABLED are now imported from utils/config
-if (QUIET || !DEBUG_ENABLED) {
-    const noop = () => undefined;
-    console.log = noop;
-    console.info = noop;
-    console.warn = noop;
-}
+// Warnings stay on (once a minute per message) - see utils/logLevels.js.
+require("./utils/logLevels").applyLogLevels({ debug: DEBUG_ENABLED, quiet: QUIET });
 
 const app = express();
 // PORT is now imported from utils/config
@@ -192,9 +201,15 @@ const prisma = new PrismaClient();
 // Postgres instances get null back and skip this.
 require("./utils/sqlitePragmas")
     .applySqlitePragmas(prisma)
+    // Some PRAGMAs answer with a BigInt, which JSON.stringify refuses - that
+    // made this success line print as "could not apply" although every
+    // setting had been applied.
     .then((applied) => {
         if (applied) {
-            console.log("[SQLite] runtime settings:", JSON.stringify(applied));
+            console.log(
+                "[SQLite] runtime settings:",
+                JSON.stringify(applied, (_k, v) => (typeof v === "bigint" ? Number(v) : v))
+            );
         }
     })
     .catch((e) => console.warn("[SQLite] could not apply runtime settings:", e?.message));
@@ -210,6 +225,9 @@ const createProvider = makeCreateProvider({ encrypt, getAccountId: getAccountIdH
 // client spoof X-Forwarded-For and bypass IP-based rate limiting entirely, and
 // express-rate-limit refuses to start with that setting for exactly this reason.
 app.set("trust proxy", 1);
+// Behind Cloudflare, the hop above only ever sees Cloudflare's own servers;
+// this reads the visitor's address from Cloudflare when TRUST_CLOUDFLARE=true.
+app.use(require("./utils/clientIp").cloudflareClientIp());
 
 // Use helper-provided getAccountId (account scoping rules centralized)
 const getAccountId = getAccountIdHelper;
@@ -240,10 +258,20 @@ app.use(
     })
 );
 
-// Parse JSON bodies - once, here. A second express.json further down with
-// a bigger limit never ran: this one had already read (and capped) the body
-// at the 100kb default, so large config imports failed with 413.
-app.use(express.json({ limit: "10mb" }));
+// Parse JSON bodies. A request nobody has signed in for gets 1 MB here, before
+// any check, because parsing is synchronous and open to anyone. Everything else
+// is parsed by largeJson straight after the auth gate below, so 10 MB - which
+// large config imports need - is only ever spent on someone signed in.
+const smallJson = express.json({ limit: "1mb" });
+const largeJson = express.json({ limit: "10mb" });
+// A person's own history file comes in through their portal, with no session.
+const LARGE_PORTAL_BODY = /^\/api\/public-library\/history-import(\/|$)/;
+app.use((req, res, next) => {
+    if (!pathIsAllowlisted(req.path)) {
+        return next();
+    }
+    return (LARGE_PORTAL_BODY.test(req.path) ? largeJson : smallJson)(req, res, next);
+});
 
 // A body that is not valid JSON, or is literally `null`, is a mistake in the
 // request - it should say so rather than reading as a server failure. The
@@ -251,7 +279,7 @@ app.use(express.json({ limit: "10mb" }));
 // generic handler at the bottom of this file and came back as 500 Internal
 // server error, which is the wrong thing to tell someone whose script sent a
 // stray comma.
-app.use((err, _req, res, next) => {
+const badJsonBody = (err, _req, res, next) => {
     if (
         err &&
         (err.type === "entity.parse.failed" || err instanceof SyntaxError) &&
@@ -260,17 +288,19 @@ app.use((err, _req, res, next) => {
         return res.status(400).json({ message: "Request body is not valid JSON" });
     }
     return next(err);
-});
+};
+app.use(badJsonBody);
 
 // Express passes a literal `null` body straight through, and routes that
 // destructure it throw on the spot. An absent body is an empty object
 // everywhere else, so make that one consistent too.
-app.use((req, _res, next) => {
+const emptyBodyIsAnObject = (req, _res, next) => {
     if (req.body === null || req.body === undefined) {
         req.body = {};
     }
     next();
-});
+};
+app.use(emptyBodyIsAnObject);
 
 // Security middleware
 app.use(
@@ -522,6 +552,7 @@ const { createAuthGate, createCsrfGuard } = require("./middleware/auth");
 app.use(
     createAuthGate({
         cookieName,
+        DEFAULT_ACCOUNT_ID,
         extractBearerToken,
         INSTANCE_TYPE,
         isProdEnv,
@@ -543,6 +574,11 @@ app.use(
         pathIsAllowlisted,
     })
 );
+
+// Past the gate: see smallJson above.
+app.use(largeJson);
+app.use(badJsonBody);
+app.use(emptyBodyIsAnObject);
 
 if (INSTANCE_TYPE !== "public" && !PRIVATE_AUTH_ENABLED) {
     // No login of SlickSync's own: whoever reaches this address manages
@@ -708,7 +744,7 @@ app.use(
     "/api/snapshots",
     snapshotsRouter({ createProvider, decrypt, encrypt, getAccountId, prisma })
 );
-app.use("/api/avatars", avatarsRouter({ imageUpload }));
+app.use("/api/avatars", avatarsRouter({ imageUpload, prisma }));
 app.use("/api/vault", vaultRouter({ decrypt, encrypt, getAccountId, prisma }));
 app.use("/api/automation", automationRouter({ getAccountId, prisma }));
 app.use("/api/watch-together", require("./routes/watchTogether")({ getAccountId, prisma }));
@@ -828,6 +864,18 @@ app.use(
     })
 );
 
+// The addon proxy, streams and SlickTrax answer anyone holding the link and
+// fetch from addons on their behalf, so they get a limit of their own -
+// generous, since a whole household's devices share one address.
+const linkLimiter = rateLimit({
+    legacyHeaders: false,
+    max: Number.parseInt(process.env.LINK_RATE_LIMIT_MAX_REQUESTS || "6000", 10),
+    message: { error: "Too many requests from this address, please try again shortly." },
+    standardHeaders: true,
+    windowMs: Number.parseInt(process.env.LINK_RATE_LIMIT_WINDOW_MS || "300000", 10),
+});
+app.use(["/proxy", "/stream", "/trax"], linkLimiter);
+
 // Addon proxy router (no auth required - UUID serves as bearer token)
 app.use("/proxy", proxyRouter({ decrypt, getAccountId, getServerKey, prisma }));
 
@@ -897,12 +945,18 @@ process.on("uncaughtException", (err) => {
 // ten-second mark instead of stopping cleanly. A second and a half covers
 // an ordinary request; anything still open after it is cut.
 const SHUTDOWN_GRACE_MS = 1500;
+// How long shutdown waits for running addon syncs after that; start.sh's
+// watchdog gives the backend 8s in all, inside Docker's 10s.
+const SHUTDOWN_SYNC_WAIT_MS = 5000;
 let shuttingDown = false;
 const shutdown = async (signal) => {
     if (shuttingDown) {
         return;
     }
     shuttingDown = true;
+    // From here no timer starts a job and no new sync begins; what is already
+    // running is given the time below to finish.
+    shutdownState.markShuttingDown();
     console.log(`🛑 ${signal} received - finishing in-flight requests...`);
     try {
         if (httpServer) {
@@ -919,6 +973,19 @@ const shutdown = async (signal) => {
         }
     } catch (e) {
         console.warn("Shutdown could not close the server cleanly:", e?.message);
+    }
+    // A sync stopped halfway can leave an account's addon list part-written,
+    // so give running ones a few seconds to finish (start.sh allows for it).
+    try {
+        const { waitForSyncsIdle, runningSyncs } = require("./utils/syncLock");
+        if (runningSyncs() > 0) {
+            console.warn(`🛑 Waiting for ${runningSyncs()} addon sync(s) to finish...`);
+            if (!(await waitForSyncsIdle(SHUTDOWN_SYNC_WAIT_MS))) {
+                console.warn("🛑 A sync was still running at shutdown.");
+            }
+        }
+    } catch {
+        /* going away regardless */
     }
     try {
         await prisma.$disconnect();
@@ -1083,41 +1150,34 @@ async function bootstrap() {
             // says plainly what happened. Without this, an automatic rollback
             // would be indistinguishable from the update never running.
             try {
-                const fs = require("node:fs");
-                const pathLocal = require("node:path");
-                const marker = pathLocal.join(process.cwd(), "data", "pending-update-check.json");
-                if (fs.existsSync(marker)) {
-                    let info = null;
+                // The decision and the notes live in utils/selfUpdate.js
+                // (handleUpdateVerdict): it also remembers a rolled-back release so
+                // the automatic update skips it until a newer one is out.
+                const nowVersion = (() => {
                     try {
-                        info = JSON.parse(fs.readFileSync(marker, "utf8"));
+                        return require("../package.json")?.version || null;
                     } catch {
-                        info = null;
+                        return null;
                     }
-                    fs.unlinkSync(marker);
-                    const nowVersion = (() => {
-                        try {
-                            return require("../package.json")?.version || null;
-                        } catch {
-                            return null;
-                        }
-                    })();
-                    const { createNotification } = require("./utils/notificationStore");
-                    if (info && nowVersion && info.fromVersion && nowVersion !== info.fromVersion) {
-                        await createNotification(prisma, DEFAULT_ACCOUNT_ID, {
-                            body: `Self-update from ${info.fromVersion} completed and the new version passed its health check.`,
-                            title: `Updated to ${nowVersion}`,
-                            type: "task",
-                        }).catch(() => undefined);
-                    } else if (info) {
-                        await createNotification(prisma, DEFAULT_ACCOUNT_ID, {
-                            body: `The new version failed its health check, so the watchdog restored ${info.fromVersion || "the previous version"}. This instance is running normally on the old image - check the release notes before retrying.`,
-                            title: "Update rolled back",
-                            type: "task",
-                        }).catch(() => undefined);
+                })();
+                const { createNotification } = require("./utils/notificationStore");
+                await require("./utils/selfUpdate").handleUpdateVerdict(
+                    prisma,
+                    DEFAULT_ACCOUNT_ID,
+                    {
+                        notify: (n) => createNotification(prisma, DEFAULT_ACCOUNT_ID, n),
+                        nowVersion,
                     }
-                }
+                );
             } catch (e) {
                 console.warn("Update-verdict check failed:", e?.message);
+            }
+
+            // Notes left by start.sh: a restore from a snapshot, or a self-restart
+            try {
+                await require("./utils/bootNotes").postBootNotes(prisma, DEFAULT_ACCOUNT_ID);
+            } catch (e) {
+                console.warn("Boot notes failed:", e?.message);
             }
 
             // Opt-in scheduled self-update (see utils/selfUpdate.js)
@@ -1188,6 +1248,13 @@ async function bootstrap() {
             console.error("⚠️ Failed to initialize screen-time limits:", err);
         }
 
+        // Catalog changes reach the people who chose to follow them (every half minute)
+        try {
+            require("./utils/traxCatalogFollow").scheduleCatalogFollow(prisma);
+        } catch (err) {
+            console.error("⚠️ Failed to initialize catalog follow:", err);
+        }
+
         // Profile pictures from people's own Jellyfin, AIOStreams and AIOMetadata servers
         try {
             require("./utils/serverAvatars").scheduleServerAvatars(
@@ -1207,9 +1274,9 @@ async function bootstrap() {
             console.error("⚠️ Failed to initialize auto-themed catalogs:", err);
         }
 
-        // Schedule DB maintenance (scheduled VACUUM + opt-in watch-history
-        // pruning, both off by default - operator-controlled via the
-        // Superadmin panel, private/SQLite mode only)
+        // Schedule DB maintenance. On SQLite: integrity check, and the vacuum
+        // and trims the operator switched on. On Postgres: only the trim of old
+        // read notifications (see utils/dbMaintenance.js).
         try {
             const { scheduleDbMaintenance } = require("./utils/dbMaintenance");
             scheduleDbMaintenance(prisma);
@@ -1287,15 +1354,29 @@ async function bootstrap() {
 
         // Schedule vault backup export (decrypted JSON snapshot to data/backup/vault/,
         // nightly by default — set VAULT_BACKUP_INTERVAL_HOURS to change)
+        // Skipped on public: the export holds every tenant's decrypted secrets.
         try {
-            const { scheduleVaultBackups } = require("./utils/vaultBackup");
-            const intervalHours = Number.parseInt(
-                process.env.VAULT_BACKUP_INTERVAL_HOURS || "24",
-                10
-            );
-            scheduleVaultBackups({ decrypt, intervalHours, prisma });
+            if (INSTANCE_TYPE !== "public") {
+                const { scheduleVaultBackups, parseIntervalHours } = require("./utils/vaultBackup");
+                const intervalHours = parseIntervalHours(process.env.VAULT_BACKUP_INTERVAL_HOURS);
+                scheduleVaultBackups({ decrypt, intervalHours, prisma });
+            }
         } catch (err) {
             console.error("⚠️ Failed to initialize vault backup scheduler:", err);
+        }
+
+        // Move anything still sealed under the old public default key onto the
+        // current one (utils/legacyKeySweep.js). Idempotent; a failed write leaves
+        // the old value in place.
+        try {
+            const { sweepLegacyKey } = require("./utils/legacyKeySweep");
+            setTimeout(() => {
+                sweepLegacyKey(prisma).catch((err) =>
+                    console.error("[keyManager] legacy key sweep failed:", err?.message)
+                );
+            }, 45 * 1000);
+        } catch (err) {
+            console.error("⚠️ Failed to schedule legacy key sweep:", err);
         }
 
         // Drop Trash items past their retention window. Runs at boot and daily -
@@ -1306,6 +1387,14 @@ async function bootstrap() {
             setInterval(() => purgeExpiredTrash(prisma), 24 * 60 * 60 * 1000);
         } catch (err) {
             console.error("⚠️ Failed to schedule trash purge:", err);
+        }
+
+        // Superadmin: fill in last-used days, and (when the panel is on) check for
+        // sign-up surges and fast-growing accounts every 10 minutes.
+        try {
+            require("./utils/superadminAlerts").startSuperadminAlerts(prisma);
+        } catch (err) {
+            console.error("⚠️ Failed to schedule Superadmin alerts:", err);
         }
 
         // Schedule metadata-provider key health checker (TMDb/OMDb/MDBList/RPDB) -
@@ -1387,6 +1476,22 @@ async function bootstrap() {
             require("./utils/jellyfinInviteAccounts").scheduleInviteAccounts(prisma, decrypt);
         } catch (err) {
             console.error("⚠️ Failed to initialize invite-made Jellyfin accounts:", err);
+        }
+
+        // AIOStreams and AIOMetadata household users added on their own pages
+        // show up here by themselves - see utils/jellyfinProfiles.js.
+        try {
+            require("./utils/jellyfinProfiles").scheduleHouseholdRefresh(prisma, decrypt, encrypt);
+        } catch (err) {
+            console.error("⚠️ Failed to initialize household checks:", err);
+        }
+
+        // Jellyfin servers given to groups on the Addons page: accounts of people
+        // who left the groups switch off - see utils/jellyfinHouseholdServers.js.
+        try {
+            require("./utils/jellyfinHouseholdServers").scheduleHouseholdServers(prisma);
+        } catch (err) {
+            console.error("⚠️ Failed to initialize household Jellyfin servers:", err);
         }
 
         // Schedule DB size sampling for the Tasks page's storage chart

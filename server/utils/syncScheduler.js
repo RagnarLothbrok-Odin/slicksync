@@ -342,6 +342,7 @@ function scheduleSyncs(
 
                 for (const g of groups) {
                     try {
+                        accountReq.syncSource = "schedule";
                         const result = await syncGroupUsers(
                             prisma,
                             getAccountId,
@@ -423,23 +424,19 @@ function scheduleSyncs(
                 const webhookUrl = syncCfg?.webhookUrl;
                 if (syncCfg?.notifyOnSync === true && groups.length > 0) {
                     try {
-                        const {
-                            isDigestEnabled,
-                            queueDigestEntry,
-                        } = require("./notificationDigest");
+                        const { queueIfDigest } = require("./notificationDigest");
+                        // Queued regardless of whether Discord is even configured - the
+                        // digest poller decides which channels to deliver through. Push +
+                        // bell are primary; Discord is secondary. (notifyOnSync was
+                        // already checked above.)
                         const digestOn =
-                            accountIdOrNull && (await isDigestEnabled(prisma, accountIdOrNull));
-                        if (digestOn) {
-                            // Queued regardless of whether Discord is even configured -
-                            // the digest poller decides which channels to deliver
-                            // through. Push + bell are primary; Discord is secondary.
-                            await queueDigestEntry(
-                                prisma,
-                                accountIdOrNull,
-                                "sync",
-                                `Synced ${groups.length} group${groups.length === 1 ? "" : "s"} (${totalUsers} user${totalUsers === 1 ? "" : "s"})`
-                            );
-                        } else {
+                            accountIdOrNull &&
+                            (await queueIfDigest(prisma, accountIdOrNull, {
+                                category: "sync",
+                                summary: `Synced ${groups.length} group${groups.length === 1 ? "" : "s"} (${totalUsers} user${totalUsers === 1 ? "" : "s"})`,
+                                switchKey: "notifyOnSync",
+                            }));
+                        if (!digestOn) {
                             if (webhookUrl) {
                                 if (!QUIET && mode === "advanced") {
                                     console.log(
@@ -498,13 +495,17 @@ function scheduleSyncs(
                 }
                 const { syncGroupUsers } = require("../routes/groups");
                 for (const g of groups) {
-                    await syncGroupUsers(prisma, getAccountId, scopedWhere, decrypt, g.id, req);
+                    await syncGroupUsers(prisma, getAccountId, scopedWhere, decrypt, g.id, req, {
+                        source: "schedule",
+                    });
                 }
             }
         } catch (e) {
             if (!QUIET) {
                 console.warn("Account sync failed:", e?.message);
             }
+            require("./jobStatus").noteRun("scheduledSync", { message: e?.message, ok: false });
+            return "failed";
         }
     };
 
@@ -547,6 +548,11 @@ function scheduleSyncs(
                 runningAccounts.add(accountKey);
                 lastRunAtByAccount.set(accountKey, Date.now());
                 runOnceAccount(due.accountId)
+                    .then((r) => {
+                        if (r !== "failed") {
+                            require("./jobStatus").noteRun("scheduledSync", { ok: true });
+                        }
+                    })
                     .catch(() => undefined)
                     .finally(() => {
                         runningAccounts.delete(accountKey);

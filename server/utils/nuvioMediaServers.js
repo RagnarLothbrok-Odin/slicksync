@@ -54,6 +54,19 @@ function libraryKind(collectionType) {
     return "mixed";
 }
 
+// Live TV and the Playlists folder are not libraries Nuvio can browse: passed
+// through as "mixed" they show up there as a broken library, so they stay out.
+function skipsLibrary(item) {
+    const t = String(item?.CollectionType || "").toLowerCase();
+    const type = String(item?.Type || "").toLowerCase();
+    return (
+        t === "livetv" ||
+        t === "playlists" ||
+        type === "manualplaylistsfolder" ||
+        type === "playlistsfolder"
+    );
+}
+
 /**
  * The person's two sign-ins, as rows createProvider takes: the Nuvio one and
  * the Jellyfin-compatible one, each either their own or the one a merge gave
@@ -207,7 +220,7 @@ async function librariesFor(jellyfin, token) {
     const out = [];
     for (const item of items) {
         const id = String(item?.Id || "").trim();
-        if (!id || seen.has(id) || out.length >= 500) {
+        if (!id || seen.has(id) || out.length >= 500 || skipsLibrary(item)) {
             continue;
         }
         seen.add(id);
@@ -356,4 +369,5 @@ module.exports = {
     OUR_PREFIX,
     setEnabled,
     signInsFor,
+    skipsLibrary,
 };

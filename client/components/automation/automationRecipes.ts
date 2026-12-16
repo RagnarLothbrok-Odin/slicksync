@@ -35,6 +35,40 @@ export const AUTOMATION_RECIPES: AutomationRecipe[] = [
     {
         actions: [
             {
+                config: {
+                    message:
+                        "Hi {{username}}, your access ends in {{daysLeft}} days. Ask the person who set you up if you want more time.",
+                    title: "Your access ends {{endsOn}}",
+                },
+                type: "person.message",
+            },
+        ],
+        description: "Three days before, tell the person when their access ends.",
+        id: "access-ending-message",
+        name: "Warn people before their access ends",
+        title: "Warn people before their access ends",
+        triggerType: "user.expiring",
+    },
+    {
+        actions: [
+            {
+                config: {
+                    message:
+                        "You are all set up. This page is where you can see what you have watched and manage your devices.",
+                    title: "Welcome, {{username}}",
+                },
+                type: "person.message",
+            },
+        ],
+        description: "When someone joins, send them a hello on their phone and home page.",
+        id: "welcome-new-people",
+        name: "Welcome new people",
+        title: "Welcome new people",
+        triggerType: "user.created",
+    },
+    {
+        actions: [
+            {
                 config: { message: "An addon stopped responding.", title: "Addon offline" },
                 type: "notify",
             },

@@ -2,13 +2,25 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { validateBackupData } = require("./backupValidation");
+const {
+    zoneFromConfig,
+    nextMidnightIn,
+    dayKeyIn,
+    addDaysToKey,
+    startOfDayIn,
+} = require("./zonedClock");
 
 // Persist backups under data/backup so Docker mount ./data captures them
 const BACKUP_DIR = path.join(process.cwd(), "data", "backup");
 const BACKUP_CFG = path.join(BACKUP_DIR, "schedule.json");
 let backupTimer = null;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+// setTimeout holds at most 2^31-1 ms (about 24.8 days) and fires at once for
+// anything longer, which made "Every month" back up in a tight loop. Long waits
+// are slept in pieces of this size instead, like syncScheduler.js.
+const MAX_SLEEP_MS = 6 * 60 * 60 * 1000;
+// Bumped by every (re)schedule, so a run in progress can't start a second chain.
+let scheduleGeneration = 0;
 
 // Sidecar filename for a backup's validation result, so the Tasks page can
 // show it without re-parsing the (potentially large) backup itself.
@@ -52,20 +64,26 @@ async function getBackupNotifyTarget(prisma, accountId) {
  * iteration is needed here.
  */
 async function notifyBackupValidationFailed(prisma, filename, result) {
+    const message =
+        result.issues.slice(0, 5).join("; ") +
+        (result.issues.length > 5 ? `; +${result.issues.length - 5} more` : "");
+    await notifyBackupProblem(prisma, `⚠️ Backup failed validation: ${filename}`, message);
+}
+
+async function notifyBackupProblem(prisma, title, message) {
     try {
         const accountId = "default";
-        const title = `⚠️ Backup failed validation: ${filename}`;
-        const message =
-            result.issues.slice(0, 5).join("; ") +
-            (result.issues.length > 5 ? `; +${result.issues.length - 5} more` : "");
 
         const { notifyPushForType } = require("./pushNotifications");
-        await notifyPushForType(prisma, accountId, "notifyOnBackup", {
+        const handled = await notifyPushForType(prisma, accountId, "notifyOnBackup", {
             body: message,
             icon: "/android-chrome-192x192.png",
             title,
             url: "/tasks",
         });
+        if (handled === "digest") {
+            return; // queued for the digest, which posts to Discord too
+        }
 
         const target = await getBackupNotifyTarget(prisma, accountId);
         if (target.enabled && target.webhookUrl) {
@@ -80,10 +98,10 @@ async function notifyBackupValidationFailed(prisma, filename, result) {
 /**
  * Calculate next midnight from a given timestamp
  */
-function nextMidnight(fromTs = Date.now()) {
-    const d = new Date(fromTs);
-    d.setHours(24, 0, 0, 0); // next local midnight
-    return d.getTime();
+function nextMidnight(fromTs = Date.now(), zone = null) {
+    // No zone: the server's own midnight, as before. With the account's zone:
+    // that zone's midnight (utils/zonedClock.js).
+    return nextMidnightIn(fromTs, zone);
 }
 
 /**
@@ -119,10 +137,85 @@ function readBackupFrequencyDays() {
 function writeBackupFrequencyDays(days) {
     ensureBackupDir();
     try {
-        fs.writeFileSync(BACKUP_CFG, JSON.stringify({ days }), "utf8");
+        fs.writeFileSync(BACKUP_CFG, JSON.stringify({ ...readBackupCfg(), days }), "utf8");
     } catch {
-        // Unavailable optional files leave the existing fallback in place.
+        // A missing status file must not invalidate the backup operation.
     }
+}
+
+function readBackupCfg() {
+    try {
+        return JSON.parse(fs.readFileSync(BACKUP_CFG, "utf8")) || {};
+    } catch {
+        return {};
+    }
+}
+
+// When a scheduled backup last worked, kept beside the frequency: counted from
+// boot, a weekly backup never ran on an instance restarted more often than that.
+function readLastScheduledRun() {
+    const at = Date.parse(readBackupCfg().lastRunAt || "");
+    return Number.isFinite(at) ? at : null;
+}
+
+function writeLastScheduledRun(at) {
+    ensureBackupDir();
+    try {
+        fs.writeFileSync(
+            BACKUP_CFG,
+            JSON.stringify({ ...readBackupCfg(), lastRunAt: new Date(at).toISOString() }),
+            "utf8"
+        );
+    } catch {
+        // A missing status file must not invalidate the backup operation.
+    }
+}
+
+/**
+ * The midnight the next scheduled backup is due: `days` after the day of the
+ * last one that worked. Overdue, or never run, means the coming midnight.
+ */
+function nextBackupAt(days, lastRunAt, now = Date.now(), zone = null) {
+    const soonest = nextMidnight(now, zone);
+    if (days <= 1 || !lastRunAt) {
+        return soonest;
+    }
+    if (zone) {
+        const dueDay = addDaysToKey(dayKeyIn(new Date(lastRunAt), zone), days);
+        return Math.max(startOfDayIn(dueDay, zone), soonest);
+    }
+    const due = new Date(lastRunAt);
+    due.setHours(0, 0, 0, 0);
+    due.setDate(due.getDate() + days);
+    return Math.max(due.getTime(), soonest);
+}
+
+// The account's own time zone (Settings -> Timezone), remembered so the
+// scheduler can stay synchronous. null = none set = the server clock. When it
+// changes, the pending timer is re-aimed at the new zone's midnight; the last
+// run is a plain instant, so a switch neither repeats nor skips a night (at
+// worst the gap between two backups is shorter or longer than 24 hours once).
+let backupZone = null;
+let lastSchedule = null; // { days, prisma, opts } of the live schedule
+
+async function refreshBackupZone(prisma) {
+    if (!prisma?.appAccount?.findFirst) {
+        return backupZone;
+    }
+    let zone = null;
+    try {
+        const account = await prisma.appAccount.findFirst({ select: { sync: true } });
+        zone = zoneFromConfig(account?.sync);
+    } catch {
+        /* keep what we had */ return backupZone;
+    }
+    if (zone !== backupZone) {
+        backupZone = zone;
+        if (lastSchedule && backupTimer) {
+            scheduleBackups(lastSchedule.days, lastSchedule.prisma, lastSchedule.opts);
+        }
+    }
+    return backupZone;
 }
 
 // Write one export payload to disk + its validation sidecar, notifying on
@@ -134,7 +227,7 @@ async function writeBackupFile(prisma, data, labelSuffix = "") {
     const QUIET = process.env.QUIET === "true" || process.env.QUIET === "1";
     const stamp = new Date().toISOString().replace(/[:]/g, "-").split(".")[0];
     const filename = path.join(BACKUP_DIR, `config-backup${labelSuffix}-${stamp}.json`);
-    fs.writeFileSync(filename, JSON.stringify(data, null, 2), "utf8");
+    fs.writeFileSync(filename, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
     if (!QUIET) {
         console.log(`📦 Backup written: ${filename}`);
     }
@@ -166,8 +259,21 @@ async function writeBackupFile(prisma, data, labelSuffix = "") {
     // successfully-written local backup into a failed backup run.
     try {
         const { uploadBackup, pruneLocalBackups } = require("./backupTargets");
-        await uploadBackup(filename, prisma);
-        pruneLocalBackups(BACKUP_DIR);
+        const uploaded = await uploadBackup(filename, prisma);
+        if (uploaded?.ok === false && prisma) {
+            await notifyBackupProblem(
+                prisma,
+                `⚠️ Off-site backup failed: ${path.basename(filename)}`,
+                "The copy on this server is fine. Check the remote settings under Tasks."
+            );
+        }
+        // One account's backups on an instance serving many: keep only that
+        // account's newest, never trimming anyone else's.
+        if (labelSuffix) {
+            pruneAccountBackups(labelSuffix.replace(/^-/, ""));
+        } else {
+            pruneLocalBackups(BACKUP_DIR);
+        }
     } catch (targetErr) {
         if (!QUIET) {
             console.warn("Backup target step failed:", targetErr?.message || targetErr);
@@ -232,7 +338,7 @@ async function performBackupOnce(prisma, opts = {}) {
             if (!QUIET) {
                 console.log(`📦 Public-mode backup: ${ok}/${accounts.length} accounts backed up`);
             }
-            return;
+            return ok > 0 || accounts.length === 0;
         }
 
         // Private mode (or no builder provided): single global backup. Prefer the
@@ -273,11 +379,98 @@ async function performBackupOnce(prisma, opts = {}) {
             throw new Error("No export data available");
         }
         await writeBackupFile(prisma, data, "");
+        return true;
     } catch (e) {
         if (!QUIET) {
             console.warn("Backup failed:", e?.message || e);
         }
+        if (prisma && INSTANCE_TYPE !== "public") {
+            await notifyBackupProblem(
+                prisma,
+                "⚠️ Backup failed",
+                "No new backup was written. See the server logs."
+            );
+        }
+        return false;
     }
+}
+
+/**
+ * A local copy taken just before something replaces the account's data. It
+ * shows in the Tasks list like any other backup, but isn't sent off-site or
+ * counted as a scheduled run.
+ */
+function writeSafetyCopy(data, labelSuffix = "") {
+    ensureBackupDir();
+    const stamp = new Date().toISOString().replace(/[:]/g, "-").split(".")[0];
+    const filename = path.join(BACKUP_DIR, `config-backup${labelSuffix}-${stamp}.json`);
+    fs.writeFileSync(filename, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(
+        validationPathFor(filename),
+        JSON.stringify(validateBackupData(data), null, 2),
+        "utf8"
+    );
+    return path.basename(filename);
+}
+
+// Backups of one account on a public instance, newest first. Their names are
+// config-backup-<accountId>-<YYYY-MM-DDTHH-MM-SS>.json (plus a sidecar).
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function accountBackupFiles(accountId) {
+    if (!accountId) {
+        return [];
+    }
+    const own = new RegExp(
+        `^config-backup-${escapeRe(accountId)}-\\d{4}-\\d{2}-\\d{2}T[\\d-]+\\.json$`
+    );
+    try {
+        return fs
+            .readdirSync(BACKUP_DIR)
+            .filter((f) => own.test(f))
+            .map((f) => ({
+                full: path.join(BACKUP_DIR, f),
+                mtime: fs.statSync(path.join(BACKUP_DIR, f)).mtimeMs,
+            }))
+            .sort((a, b) => b.mtime - a.mtime);
+    } catch {
+        return [];
+    }
+}
+function removeBackupFile(full) {
+    try {
+        fs.unlinkSync(full);
+    } catch {
+        /* already gone */
+    }
+    try {
+        fs.unlinkSync(validationPathFor(full));
+    } catch {
+        /* no sidecar */
+    }
+}
+// These copies hold the account's sign-ins in readable form, so they are
+// kept to a bounded number: the operator's "keep" setting, or 14.
+const ACCOUNT_BACKUPS_KEPT = 14;
+function pruneAccountBackups(accountId) {
+    let keep = ACCOUNT_BACKUPS_KEPT;
+    try {
+        keep = require("./backupTargets").getSettings().keepLocal || ACCOUNT_BACKUPS_KEPT;
+    } catch {
+        /* default */
+    }
+    const files = accountBackupFiles(accountId);
+    for (const file of files.slice(keep)) {
+        removeBackupFile(file.full);
+    }
+    return Math.max(0, files.length - keep);
+}
+/** Every backup of an account that is being deleted. */
+function removeAccountBackups(accountId) {
+    const files = accountBackupFiles(accountId);
+    for (const file of files) {
+        removeBackupFile(file.full);
+    }
+    return files.length;
 }
 
 /**
@@ -299,29 +492,46 @@ function scheduleBackups(days, prisma, opts = {}) {
     if (!days || days <= 0) {
         return;
     }
+    const generation = ++scheduleGeneration;
+    lastSchedule = { days, opts, prisma };
+    // Private instances only: public backups stay on the server clock. A zone
+    // found now re-aims the timer below (refreshBackupZone calls back in).
+    if (opts.INSTANCE_TYPE !== "public") {
+        refreshBackupZone(prisma).catch(() => undefined);
+    }
 
     const scheduleNext = () => {
-        const now = Date.now();
+        const nextRun = nextBackupAt(
+            days,
+            readLastScheduledRun(),
+            Date.now(),
+            opts.INSTANCE_TYPE === "public" ? null : backupZone
+        );
 
-        let nextRun;
-        if (days === 1) {
-            // Every day: next midnight
-            nextRun = nextMidnight(now);
-        } else {
-            // Multi-day (7d, 15d, 30d): schedule at next midnight, then add (days - 1) more days
-            // This ensures it runs at midnight every N days
-            const nextMidnightTime = nextMidnight(now);
-            nextRun = nextMidnightTime + (days - 1) * DAY_MS;
-        }
-
-        const delay = Math.max(0, nextRun - now);
-
-        // Schedule the backup
-        backupTimer = setTimeout(async () => {
-            await performBackupOnce(prisma, opts); // opts carries INSTANCE_TYPE + the per-account payload builder in public mode
-            // Schedule the next run
-            scheduleNext();
-        }, delay);
+        const wait = async () => {
+            // No backup starts while the server is stopping; it stays due.
+            if (require("./shutdownState").isShuttingDown()) {
+                return;
+            }
+            const remaining = nextRun - Date.now();
+            if (remaining > 0) {
+                backupTimer = setTimeout(wait, Math.min(MAX_SLEEP_MS, remaining));
+                return;
+            }
+            const worked = await performBackupOnce(prisma, opts); // opts carries INSTANCE_TYPE + the per-account payload builder in public mode
+            // One that failed stays due, so the coming midnight tries again.
+            if (worked) {
+                writeLastScheduledRun(Date.now());
+            }
+            require("./jobStatus").noteRun("backups", {
+                message: worked ? null : "The last backup did not finish",
+                ok: !!worked,
+            });
+            if (generation === scheduleGeneration) {
+                scheduleNext();
+            }
+        };
+        wait();
     };
 
     // Start scheduling
@@ -332,8 +542,13 @@ module.exports = {
     BACKUP_DIR,
     clearBackupSchedule,
     ensureBackupDir,
+    nextBackupAt,
     performBackupOnce,
+    pruneAccountBackups,
     readBackupFrequencyDays,
+    refreshBackupZone,
+    removeAccountBackups,
     scheduleBackups,
     writeBackupFrequencyDays,
+    writeSafetyCopy,
 };

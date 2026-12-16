@@ -132,7 +132,7 @@ export function InlineEdit({
             title={disabled ? "" : "Click to edit"}
             type="button"
         >
-            <span className="max-w-full truncate font-inherit text-inherit">
+            <span className="min-w-0 max-w-full break-words font-inherit text-inherit">
                 {value || placeholder || "Click to edit"}
             </span>
             {!disabled && (

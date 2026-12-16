@@ -1,0 +1,36 @@
+name: Dependency Audit
+
+# Looks at what the image actually ships, once a week. High and below land in
+# the run's summary; a critical fails the run, which is what sends the email.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Summary
+        run: |
+          {
+            echo '### Production packages in the Bun workspace'
+            echo '```'
+            bun audit --prod || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on a critical
+        run: bun audit --prod --audit-level=critical

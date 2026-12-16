@@ -589,6 +589,7 @@ function createNuvioProvider({
             }
             const res = await fetch(`https://nuvio.tv/api/covers?${params}`, {
                 headers: { Authorization: `Bearer ${accessToken}` },
+                signal: AbortSignal.timeout(15_000),
             });
             if (!res.ok) {
                 throw new Error(`Nuvio covers request failed (${res.status})`);
@@ -772,6 +773,10 @@ function createNuvioProvider({
                             lastWatched: new Date(p.last_watched).toISOString(),
                             nuvioProfile: profileName,
                             overallTimeWatched: p.position || 0,
+                            // A position, saved at a pause, seek, end or exit and stamped
+                            // with that moment: a move can add no more viewing than the
+                            // real time between two saves (metricsProcessor's cap).
+                            savedAtStops: true,
                             season: p.season,
                             timeOffset: p.position,
                             timeWatched: 0,

@@ -33,6 +33,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Children, isValidElement, useEffect, useId, useRef, useState } from "react";
+import { ReloadAllPopup, showReloadAllToast } from "@/components/addons/ReloadAllPopup";
 import { AutomationPanel } from "@/components/automation/AutomationPanel";
 import { Header } from "@/components/layout/Header";
 import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
@@ -42,6 +43,7 @@ import { Badge, Button, Card, ConfirmModal, Input, Modal, UserAvatar } from "@/c
 import { PasteCodeDialog, ShareCodeDialog } from "@/components/ui/ShareCodeDialog";
 import { toast } from "@/components/ui/Toast";
 import { WatchSyncCard } from "@/components/user/WatchSyncCard";
+import type { ReloadAllResult } from "@/lib/api";
 import {
     type AddonSnapshot,
     ApiError,
@@ -154,6 +156,8 @@ export default function TasksPage() {
     const [isDraggingAddons, setIsDraggingAddons] = useState(false);
     const [importingConfig, setImportingConfig] = useState(false);
     const [isDraggingConfig, setIsDraggingConfig] = useState(false);
+    const reloadAnchorRef = useRef<HTMLElement | null>(null);
+    const [reloadResult, setReloadResult] = useState<ReloadAllResult | null>(null);
     const [reloadingAddons, setReloadingAddons] = useState(false);
     const [repairingAddons, setRepairingAddons] = useState(false);
     const [resettingConfig, setResettingConfig] = useState(false);
@@ -423,8 +427,8 @@ export default function TasksPage() {
     //   try {
     //     const preview = await api.getMetricsMigrationPreview();
     //     setMigrationPreview(preview);
-    //   } catch (e: any) {
-    //     toast.error(e.message || 'Failed to load migration preview');
+    //   } catch (e) {
+    //     toast.error(readErrorMessage(e, "") || 'Failed to load migration preview');
     //   } finally {
     //     setIsLoadingMigration(false);
     //   }
@@ -441,8 +445,8 @@ export default function TasksPage() {
     //     } else {
     //       toast.info(result.reason || 'Migration skipped');
     //     }
-    //   } catch (e: any) {
-    //     toast.error(e.message || 'Failed to run migration');
+    //   } catch (e) {
+    //     toast.error(readErrorMessage(e, "") || 'Failed to run migration');
     //   } finally {
     //     setIsRunningMigration(false);
     //   }
@@ -460,8 +464,8 @@ export default function TasksPage() {
     try {
       const preview = await api.getMetricsMigrationPreview();
       setMigrationPreview(preview);
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to load migration preview');
+    } catch (e) {
+      toast.error(readErrorMessage(e, "") || 'Failed to load migration preview');
     } finally {
       setIsLoadingMigration(false);
     }
@@ -478,8 +482,8 @@ export default function TasksPage() {
       } else {
         toast.success(result.reason === 'already_has_data' ? 'Data already migrated' : 'No data to migrate');
       }
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to run migration');
+    } catch (e) {
+      toast.error(readErrorMessage(e, "") || 'Failed to run migration');
     } finally {
       setIsMigrating(false);
     }
@@ -625,10 +629,16 @@ export default function TasksPage() {
     };
 
     const handleReloadAllAddons = async () => {
+        reloadAnchorRef.current =
+            document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setReloadResult(null);
         setReloadingAddons(true);
         try {
             const result = await api.reloadAllAddons();
-            toast.success(`Reloaded ${result.reloaded} addon${result.reloaded === 1 ? "" : "s"}`);
+            showReloadAllToast(result);
+            if (result.total && reloadAnchorRef.current?.isConnected) {
+                setReloadResult(result);
+            }
         } catch (e) {
             toast.error(readErrorMessage(e, "Failed to reload addons"));
         } finally {
@@ -1258,6 +1268,13 @@ export default function TasksPage() {
 
     return (
         <>
+            {reloadResult && (
+                <ReloadAllPopup
+                    anchorRef={reloadAnchorRef}
+                    onClose={() => setReloadResult(null)}
+                    result={reloadResult}
+                />
+            )}
             {layoutMode !== "nebula" && (
                 <Header
                     subtitle="Keep things running. The right tool, right where you need it."

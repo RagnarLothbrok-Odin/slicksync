@@ -163,3 +163,18 @@ test("transition events replace native checkpoints but keep another episode sepa
     assert.equal(rows.length, 2);
     assert.deepEqual(new Set(rows.map((row) => row.videoId)), new Set(["tt123:1:2", "tt123:1:3"]));
 });
+
+test("a series checkpoint can match an episode ID only for the same saved video", () => {
+    const { checkpointSavedAt } = require("../server/utils/playbackEvidence");
+    const saved = new Date().toISOString();
+    const library = [
+        {
+            _id: "tt123",
+            state: { lastWatched: saved, timeOffset: 1000, video_id: "tt123:1:2" },
+        },
+    ];
+    const session = { itemId: "tt123:1:2", lastPosition: 1000, videoId: "tt123:1:2" };
+    assert.equal(checkpointSavedAt(session, library), saved);
+    assert.equal(checkpointSavedAt({ ...session, videoId: "tt123:1:3" }, library), null);
+    assert.equal(checkpointSavedAt({ ...session, lastPosition: 2000 }, library), null);
+});

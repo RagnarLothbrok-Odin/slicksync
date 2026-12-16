@@ -6,6 +6,7 @@
 
 import { LockClosedIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
+import { PasswordToggleButton } from "@/components/ui/Input";
 
 export function NewJellyfinAccountForm({
     server,
@@ -21,6 +22,7 @@ export function NewJellyfinAccountForm({
     const [confirm, setConfirm] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const [shown, setShown] = useState<Record<string, boolean>>({});
 
     const submit = async () => {
         if (password.length < 6) {
@@ -57,7 +59,7 @@ export function NewJellyfinAccountForm({
             </div>
             <input
                 autoComplete={autoComplete}
-                className="slicksync-input w-full rounded-xl py-3.5 pr-4 pl-12 focus:outline-none"
+                className="slicksync-input w-full rounded-xl py-3.5 pr-12 pl-12 focus:outline-none"
                 disabled={busy}
                 onChange={(e) => {
                     set(e.target.value);
@@ -75,8 +77,12 @@ export function NewJellyfinAccountForm({
                     border: "1px solid var(--color-surface-border)",
                     color: "var(--color-text)",
                 }}
-                type="password"
+                type={shown[placeholder] ? "text" : "password"}
                 value={value}
+            />
+            <PasswordToggleButton
+                onToggle={() => setShown((v) => ({ ...v, [placeholder]: !v[placeholder] }))}
+                visible={!!shown[placeholder]}
             />
         </div>
     );
@@ -98,7 +104,7 @@ export function NewJellyfinAccountForm({
                 </p>
             )}
             <button
-                className="w-full rounded-xl bg-primary py-3.5 font-semibold text-sm text-white transition-opacity disabled:opacity-50"
+                className="w-full rounded-xl bg-primary-solid py-3.5 font-semibold text-sm text-white transition-opacity disabled:opacity-50"
                 disabled={busy || !password || !confirm}
                 onClick={submit}
                 type="button"

@@ -56,7 +56,7 @@ test("changes: addons, services, keys and household users, in words; secrets nev
         "added Comet",
         "turned off Torrentio",
         "changed the Real-Debrid key",
-        "added household user Sam",
+        "added profile Sam",
     ]);
 });
 
@@ -133,14 +133,78 @@ test("changes: keeping a household user separate, stopping, and a new address ar
         false,
         "the address itself is not kept"
     );
-    assert.deepEqual(describeChanges(plain, apart), ["kept household user Mia separate"]);
-    assert.deepEqual(describeChanges(apart, plain), [
-        "stopped keeping household user Mia separate",
-    ]);
-    assert.deepEqual(describeChanges(apart, renewed), [
-        "gave household user Mia a new sign-in address",
-    ]);
+    assert.deepEqual(describeChanges(plain, apart), ["kept profile Mia separate"]);
+    assert.deepEqual(describeChanges(apart, plain), ["stopped keeping profile Mia separate"]);
+    assert.deepEqual(describeChanges(apart, renewed), ["gave profile Mia a new sign-in address"]);
     const old = { ...plain };
     delete old.apart;
     assert.deepEqual(describeChanges(old, apart), ["changed other settings"]);
+});
+
+test("a pass that is still running is not started a second time on top of itself", async () => {
+    const { onePassAtATime } = require("../server/utils/aiostreamsConfig");
+    let runs = 0;
+    let release;
+    const slow = () => {
+        runs++;
+        return new Promise((resolve) => {
+            release = resolve;
+        });
+    };
+    const first = onePassAtATime(slow);
+    assert.equal(await onePassAtATime(slow), false);
+    assert.equal(runs, 1);
+    release();
+    assert.equal(await first, true);
+    // The turn is given back, also when a pass throws.
+    await assert.rejects(
+        onePassAtATime(async () => {
+            throw new Error("boom");
+        }),
+        /boom/
+    );
+    assert.equal(await onePassAtATime(async () => undefined), true);
+});
+
+test("AIOStreams renaming stremio_nntp to nntp is not an outside change; services are named as AIOStreams names them", () => {
+    const {
+        summarize: summarizeConfig,
+        describeChanges: describeConfigChanges,
+        isSameVersion,
+    } = require("../server/utils/aiostreamsConfig");
+    const was = {
+        presets: [
+            {
+                enabled: true,
+                instanceId: "a1",
+                options: { name: "Newznab", services: ["stremio_nntp"] },
+                type: "newznab",
+            },
+        ],
+        services: [
+            { credentials: { servers: "news.example" }, enabled: true, id: "stremio_nntp" },
+            { credentials: { apiKey: "k" }, enabled: true, id: "torbox" },
+        ],
+    };
+    // What AIOStreams reads back after its migration: the id rewritten everywhere but the credentials.
+    const now = JSON.parse(JSON.stringify(was).replace(/\bstremio_nntp\b/g, "nntp"));
+    assert.equal(isSameVersion(summarizeConfig(was).hash, now), true);
+    assert.deepEqual(describeConfigChanges(summarizeConfig(was), summarizeConfig(now)), [
+        "changed other settings",
+    ]);
+    // A real change on top of the rename still counts.
+    const turnedOff = JSON.parse(JSON.stringify(now));
+    turnedOff.services[0].enabled = false;
+    assert.equal(isSameVersion(summarizeConfig(was).hash, turnedOff), false);
+    assert.deepEqual(describeConfigChanges(summarizeConfig(was), summarizeConfig(turnedOff)), [
+        "turned off NNTP",
+    ]);
+    // New services carry AIOStreams' own names, never a raw id.
+    const added = {
+        ...now,
+        services: [...now.services, { credentials: {}, enabled: true, id: "qbittorrent" }],
+    };
+    assert.deepEqual(describeConfigChanges(summarizeConfig(now), summarizeConfig(added)), [
+        "added qBittorrent",
+    ]);
 });

@@ -13,8 +13,15 @@ import { createPortal } from "react-dom";
 import { Button } from "@/components/ui";
 import { toast } from "@/components/ui/Toast";
 import { ActionPill } from "@/components/user/ActionPill";
-import { type PopupPlacement, placePopup, popupStyle, useFitPopup } from "@/lib/anchoredPopup";
+import {
+    type PopupPlacement,
+    placePopup,
+    popupStyle,
+    useFitPopup,
+    useFollowAnchor,
+} from "@/lib/anchoredPopup";
 import { api } from "@/lib/api";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 
 interface Found {
     deviceName: string | null;
@@ -51,6 +58,8 @@ export function SignInNuvioTvButton({ userId, name }: { userId: string; name: st
         setCode("");
         setFound(null);
     };
+    // Pages and cards → Back closes the open window.
+    useBackCloses(open, close);
 
     const place = () => {
         const r = button.current?.getBoundingClientRect();
@@ -70,12 +79,27 @@ export function SignInNuvioTvButton({ userId, name }: { userId: string; name: st
             setAnchor(at);
         }
     };
-    useFitPopup(panel, open, () => {
-        const at = place();
-        if (at) {
-            setAnchor(at);
+    useFitPopup(
+        panel,
+        open,
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
+        },
+        close
+    );
+    useFollowAnchor(
+        open,
+        () => [button.current?.getBoundingClientRect() ?? null],
+        () => {
+            const at = place();
+            if (at) {
+                setAnchor(at);
+            }
         }
-    });
+    );
 
     useEffect(() => {
         if (!open) {

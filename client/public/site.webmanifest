@@ -13,6 +13,12 @@
       "src": "/android-chrome-512x512.png",
       "sizes": "512x512",
       "type": "image/png"
+    },
+    {
+      "src": "/android-chrome-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ],
   "start_url": "/",
@@ -20,7 +26,11 @@
   "share_target": {
     "action": "/discover",
     "method": "GET",
-    "params": { "title": "st_title", "text": "st_text", "url": "st_url" }
+    "params": {
+      "title": "st_title",
+      "text": "st_text",
+      "url": "st_url"
+    }
   },
   "shortcuts": [
     {

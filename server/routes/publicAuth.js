@@ -20,6 +20,10 @@ const {
 
 // Names the cookie that ties an SSO round trip to the browser that started it.
 const OIDC_STATE_COOKIE = "sfm_oidc";
+// The page the person was on when they were signed out, kept across the round
+// trip to the identity provider (set at /oidc/start, read once at the callback).
+const OIDC_NEXT_COOKIE = "sfm_oidc_next";
+const { safeNextPath } = require("../utils/safeNextPath");
 
 module.exports = ({
     prisma,
@@ -94,6 +98,9 @@ module.exports = ({
     // Shared tail of a successful login (real session, post any 2FA check) -
     // used by /login, /private-login, and /verify-2fa, so the three don't
     // each hand-roll the same cookie-setting block with a chance to drift.
+    // Secure follows the request as well as NODE_ENV: a household install
+    // behind an HTTPS proxy often has no NODE_ENV, and one reached over plain
+    // http on the LAN must still be able to keep its cookies.
     function issueSessionCookies(res, accountId) {
         const at = issueAccessToken(accountId);
         const rt = issueRefreshToken(accountId);
@@ -103,23 +110,44 @@ module.exports = ({
             maxAge: 30 * 24 * 60 * 60 * 1000,
             path: "/",
             sameSite: isProdEnv() ? "strict" : "lax",
-            secure: isProdEnv(),
+            secure: isProdEnv() || res.req?.secure === true,
         });
         res.cookie(cookieName("sfm_rt"), rt, {
             httpOnly: true,
             maxAge: 365 * 24 * 60 * 60 * 1000,
             path: "/",
             sameSite: isProdEnv() ? "strict" : "lax",
-            secure: isProdEnv(),
+            secure: isProdEnv() || res.req?.secure === true,
         });
         res.cookie(cookieName("sfm_csrf"), csrf, {
             httpOnly: false,
             maxAge: 30 * 24 * 60 * 60 * 1000,
             path: "/",
             sameSite: isProdEnv() ? "strict" : "lax",
-            secure: isProdEnv(),
+            secure: isProdEnv() || res.req?.secure === true,
         });
         return at;
+    }
+
+    // The check every sign-in door makes before it hands out a session: a
+    // disabled account is refused, and one with 2FA on gets a pending challenge
+    // (same shape /login returns, finished through /verify-2fa) instead of
+    // cookies. Returns true when it has already answered the request, so the
+    // caller just returns. The Stremio, Nuvio and Jellyfin/AIOStreams sign-ins
+    // go through here too: proving who you are with a provider is not a reason
+    // to skip the second step the account owner turned on.
+    function holdSessionForChecks(res, account) {
+        if (account.disabled) {
+            res.status(403).json({ message: "This account has been disabled" });
+            return true;
+        }
+        if (account.twoFactorEnabled) {
+            const twoFactor = require("../utils/twoFactor");
+            const pendingToken = twoFactor.createPendingChallenge(account.id);
+            res.json({ pendingToken, requiresTwoFactor: true });
+            return true;
+        }
+        return false;
     }
 
     // Checks a submitted TOTP or backup code against the account, consuming a
@@ -313,6 +341,14 @@ module.exports = ({
     // Public auth endpoints
     router.post("/register", async (req, res) => {
         try {
+            // A private instance has exactly one account (the default one) and
+            // every request there resolves to it, so a freshly registered account
+            // would be a way in as that owner. Same guard the provider sign-ins use.
+            if (INSTANCE_TYPE !== "public") {
+                return res
+                    .status(400)
+                    .json({ message: "Registration is only available in public auth mode" });
+            }
             const { uuid, password } = req.body || {};
             if (!(uuid && password)) {
                 return responseUtils.badRequest(res, "uuid and password are required");
@@ -381,21 +417,21 @@ module.exports = ({
                 maxAge: 30 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             res.cookie(cookieName("sfm_rt"), rt, {
                 httpOnly: true,
                 maxAge: 365 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             res.cookie(cookieName("sfm_csrf"), csrf, {
                 httpOnly: false,
                 maxAge: 30 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             return res.status(201).json({
                 account: { email: account.email || null, id: account.id, uuid: account.uuid },
@@ -416,6 +452,17 @@ module.exports = ({
             }
 
             const account = await prisma.appAccount.findUnique({ where: { uuid } });
+            // With the operator login configured, the default account signs in
+            // through /private-login, SSO or a passkey only - its uuid is public
+            // in the source, so a uuid+password door on it is not a second lock.
+            if (
+                account &&
+                INSTANCE_TYPE !== "public" &&
+                PRIVATE_AUTH_ENABLED &&
+                account.id === DEFAULT_ACCOUNT_ID
+            ) {
+                return res.status(401).json({ message: "Invalid credentials" });
+            }
             if (!account?.passwordHash) {
                 // No passwordHash covers OIDC-only accounts (created via
                 // /oidc/callback with no password set) - same "Invalid credentials"
@@ -720,20 +767,24 @@ module.exports = ({
     // /oidc/callback below) - checks disabled + the same 2FA gate every other
     // login path respects, then either issues a real session or hands back a
     // pending-2FA redirect. Returns a path to send the browser to next.
-    async function completeOidcLogin(res, account) {
+    async function completeOidcLogin(res, account, next) {
         if (account.disabled) {
             return `/login?oidcError=${encodeURIComponent("This account has been disabled")}`;
         }
         if (account.twoFactorEnabled) {
             const twoFactor = require("../utils/twoFactor");
             const pendingToken = twoFactor.createPendingChallenge(account.id);
-            return `/login?otp=${encodeURIComponent(pendingToken)}`;
+            return (
+                "/login?otp=" +
+                encodeURIComponent(pendingToken) +
+                (next ? `&next=${encodeURIComponent(next)}` : "")
+            );
         }
         prisma.appAccount
             .update({ data: { lastLoginAt: new Date() }, where: { id: account.id } })
             .catch(() => undefined);
         issueSessionCookies(res, account.id);
-        return "/";
+        return next || "/";
     }
 
     // GET /oidc/config - lets the login page know whether to show the SSO
@@ -757,7 +808,7 @@ module.exports = ({
 
     // GET /oidc/start - real browser navigation (not fetch/JSON): redirects
     // straight to the provider's own login page.
-    router.get("/oidc/start", async (_req, res) => {
+    router.get("/oidc/start", async (req, res) => {
         const oidc = require("../utils/oidc");
         try {
             if (!oidc.isConfigured()) {
@@ -772,6 +823,21 @@ module.exports = ({
                 state,
                 oidcStateCookieOptions({ maxAge: oidc.PENDING_TTL_MS })
             );
+            // Where to land after signing in: an address inside the admin side only.
+            const next = safeNextPath(req.query?.next, "admin");
+            if (next) {
+                res.cookie(
+                    cookieName(OIDC_NEXT_COOKIE),
+                    next,
+                    oidcStateCookieOptions({ maxAge: oidc.PENDING_TTL_MS })
+                );
+            } else {
+                res.cookie(
+                    cookieName(OIDC_NEXT_COOKIE),
+                    "",
+                    oidcStateCookieOptions({ expires: new Date(0) })
+                );
+            }
             return res.redirect(authorizationUrl);
         } catch (error) {
             console.error("OIDC start error:", error);
@@ -837,6 +903,16 @@ module.exports = ({
                 );
             }
             clearStateCookie();
+            // Read once, checked again (a cookie is the browser's to set), then dropped.
+            const next = safeNextPath(
+                parseCookies ? parseCookies(req)[cookieName(OIDC_NEXT_COOKIE)] : undefined,
+                "admin"
+            );
+            res.cookie(
+                cookieName(OIDC_NEXT_COOKIE),
+                "",
+                oidcStateCookieOptions({ expires: new Date(0) })
+            );
 
             const { sub, email, name, emailVerified } = await oidc.handleCallback(code, state);
             let account;
@@ -911,7 +987,7 @@ module.exports = ({
                 }
             }
 
-            const redirectTo = await completeOidcLogin(res, account);
+            const redirectTo = await completeOidcLogin(res, account, next);
             return res.redirect(redirectTo);
         } catch (error) {
             // Whatever went wrong stays in the log; a database error must never end
@@ -962,8 +1038,8 @@ module.exports = ({
             if (!originalAccountId && INSTANCE_TYPE === "public" && parseCookies) {
                 try {
                     const cookies = parseCookies(req);
-                    const accessCookie = cookies[cookieName("sfm_at")] || cookies.sfm_at;
-                    const refreshCookie = cookies[cookieName("sfm_rt")] || cookies.sfm_rt;
+                    const accessCookie = cookies[cookieName("sfm_at")];
+                    const refreshCookie = cookies[cookieName("sfm_rt")];
                     const token = accessCookie || refreshCookie;
                     if (token) {
                         // Either kind of session token: the refresh cookie stands in once
@@ -1089,21 +1165,21 @@ module.exports = ({
                         maxAge: 30 * 24 * 60 * 60 * 1000,
                         path: "/",
                         sameSite: isProdEnv() ? "strict" : "lax",
-                        secure: isProdEnv(),
+                        secure: isProdEnv() || res.req?.secure === true,
                     });
                     res.cookie(cookieName("sfm_rt"), rt, {
                         httpOnly: true,
                         maxAge: 365 * 24 * 60 * 60 * 1000,
                         path: "/",
                         sameSite: isProdEnv() ? "strict" : "lax",
-                        secure: isProdEnv(),
+                        secure: isProdEnv() || res.req?.secure === true,
                     });
                     res.cookie(cookieName("sfm_csrf"), csrf, {
                         httpOnly: false,
                         maxAge: 30 * 24 * 60 * 60 * 1000,
                         path: "/",
                         sameSite: isProdEnv() ? "strict" : "lax",
-                        secure: isProdEnv(),
+                        secure: isProdEnv() || res.req?.secure === true,
                     });
 
                     return res.json({
@@ -1129,6 +1205,16 @@ module.exports = ({
                 if (account) {
                     const validation = await validateUserStremioAuth(account.id, email, req);
                     if (reallyUnlinked(validation)) {
+                        // Only an account that was linked through Stremio can be released
+                        // by a Stremio sign-in; one held through another provider keeps
+                        // its email.
+                        if (account.linkedProvider !== "stremio") {
+                            return res.status(409).json({
+                                error: "EMAIL_ALREADY_LINKED",
+                                message:
+                                    "This email is already linked to another SlickSync account",
+                            });
+                        }
                         await prisma.appAccount.update({
                             data: { email: null, linkedProvider: null },
                             where: { id: account.id },
@@ -1231,6 +1317,11 @@ module.exports = ({
                 });
             }
 
+            // Proven with the provider, but the account may still want its second step.
+            if (holdSessionForChecks(res, account)) {
+                return;
+            }
+
             const at = issueAccessToken(account.id);
             const rt = issueRefreshToken(account.id);
             const csrf = randomCsrfToken();
@@ -1239,21 +1330,21 @@ module.exports = ({
                 maxAge: 30 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             res.cookie(cookieName("sfm_rt"), rt, {
                 httpOnly: true,
                 maxAge: 365 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             res.cookie(cookieName("sfm_csrf"), csrf, {
                 httpOnly: false,
                 maxAge: 30 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
 
             return res.json({
@@ -1364,9 +1455,12 @@ module.exports = ({
             try {
                 exchanged = await exchangeNuvioTvLogin(code, deviceNonce, anonToken);
             } catch (err) {
-                return res
-                    .status(401)
-                    .json({ message: err?.message || "Nuvio approval failed or expired" });
+                return res.status(401).json({
+                    message: require("../utils/publicError").publicMessage(
+                        err,
+                        "Nuvio approval failed or expired"
+                    ),
+                });
             }
 
             const nuvioUserId = exchanged?.user?.id;
@@ -1383,8 +1477,8 @@ module.exports = ({
             if (!originalAccountId && parseCookies) {
                 try {
                     const cookies = parseCookies(req);
-                    const accessCookie = cookies[cookieName("sfm_at")] || cookies.sfm_at;
-                    const refreshCookie = cookies[cookieName("sfm_rt")] || cookies.sfm_rt;
+                    const accessCookie = cookies[cookieName("sfm_at")];
+                    const refreshCookie = cookies[cookieName("sfm_rt")];
                     const token = accessCookie || refreshCookie;
                     if (token) {
                         const decoded = verifyAccountToken(token, ["access", "refresh"]);
@@ -1487,21 +1581,21 @@ module.exports = ({
                         maxAge: 30 * 24 * 60 * 60 * 1000,
                         path: "/",
                         sameSite: isProdEnv() ? "strict" : "lax",
-                        secure: isProdEnv(),
+                        secure: isProdEnv() || res.req?.secure === true,
                     });
                     res.cookie(cookieName("sfm_rt"), rt, {
                         httpOnly: true,
                         maxAge: 365 * 24 * 60 * 60 * 1000,
                         path: "/",
                         sameSite: isProdEnv() ? "strict" : "lax",
-                        secure: isProdEnv(),
+                        secure: isProdEnv() || res.req?.secure === true,
                     });
                     res.cookie(cookieName("sfm_csrf"), csrf, {
                         httpOnly: false,
                         maxAge: 30 * 24 * 60 * 60 * 1000,
                         path: "/",
                         sameSite: isProdEnv() ? "strict" : "lax",
-                        secure: isProdEnv(),
+                        secure: isProdEnv() || res.req?.secure === true,
                     });
 
                     return res.json({
@@ -1524,6 +1618,16 @@ module.exports = ({
                 if (account) {
                     const validation = await validateUserNuvioAuth(account.id, email, req);
                     if (reallyUnlinked(validation)) {
+                        // Only an account that was linked through Nuvio can be released
+                        // by a Nuvio sign-in; one held through another provider keeps
+                        // its email.
+                        if (account.linkedProvider !== "nuvio") {
+                            return res.status(409).json({
+                                error: "EMAIL_ALREADY_LINKED",
+                                message:
+                                    "This email is already linked to another SlickSync account",
+                            });
+                        }
                         await prisma.appAccount.update({
                             data: { email: null, linkedProvider: null },
                             where: { id: account.id },
@@ -1593,6 +1697,11 @@ module.exports = ({
                 });
             }
 
+            // Proven with the provider, but the account may still want its second step.
+            if (holdSessionForChecks(res, account)) {
+                return;
+            }
+
             const at = issueAccessToken(account.id);
             const rt = issueRefreshToken(account.id);
             const csrf = randomCsrfToken();
@@ -1601,21 +1710,21 @@ module.exports = ({
                 maxAge: 30 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             res.cookie(cookieName("sfm_rt"), rt, {
                 httpOnly: true,
                 maxAge: 365 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             res.cookie(cookieName("sfm_csrf"), csrf, {
                 httpOnly: false,
                 maxAge: 30 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
 
             return res.json({
@@ -1652,15 +1761,24 @@ module.exports = ({
                 signInFromBody,
                 jellyfinFields,
                 rememberSignIn,
+                serverMatch,
             } = require("../utils/jellyfinConnect");
-            const { identityEmail } = require("../providers/jellyfinAuth");
+            const {
+                identityEmail,
+                exactIdentityEmail,
+                legacyIdentityEmail,
+                aioConfigAddress,
+            } = require("../providers/jellyfinAuth");
             let signedIn;
             try {
                 signedIn = await signInFromBody(req.body);
             } catch (err) {
                 const status = err?.status === 401 ? 401 : 400;
                 return res.status(status).json({
-                    message: err?.message || "Could not sign in to the server",
+                    message: require("../utils/publicError").publicMessage(
+                        err,
+                        "Could not sign in to the server"
+                    ),
                     ...(err?.pinNeeded ? { pinNeeded: true } : {}),
                 });
             }
@@ -1676,11 +1794,7 @@ module.exports = ({
             if (!currentAccountId && parseCookies) {
                 try {
                     const cookies = parseCookies(req);
-                    const token =
-                        cookies[cookieName("sfm_at")] ||
-                        cookies.sfm_at ||
-                        cookies[cookieName("sfm_rt")] ||
-                        cookies.sfm_rt;
+                    const token = cookies[cookieName("sfm_at")] || cookies[cookieName("sfm_rt")];
                     if (token) {
                         const decoded = verifyAccountToken(token, ["access", "refresh"]);
                         if (
@@ -1695,7 +1809,72 @@ module.exports = ({
                 }
             }
 
+            // Identities made before port and path counted were host-only. An
+            // account under that form is this server user's only when a person on it
+            // holds this very address; then its identity is upgraded. A same-named
+            // host on another port or path never matches.
+            const legacyEmail = legacyIdentityEmail(probe.serverUrl, login.userId);
+            const upgradeFrom = (from) => async (earlier) => {
+                const holds = await prisma.user.findFirst({
+                    where: {
+                        accountId: earlier.id,
+                        jellyfinUserId: login.userId,
+                        providerType: "jellyfin",
+                        ...serverMatch(probe, login),
+                    },
+                });
+                if (!holds) {
+                    return null;
+                }
+                await prisma.user.updateMany({
+                    data: { email },
+                    where: { accountId: earlier.id, email: from, providerType: "jellyfin" },
+                });
+                return prisma.appAccount.update({ data: { email }, where: { id: earlier.id } });
+            };
+            const upgradeLegacy = upgradeFrom(legacyEmail);
+            // Before AIOStreams' sign-in addresses counted as one (identityEmail), an
+            // account made at a picker or alias address was keyed by that address.
+            // Those addresses are the ones people of this configuration are stored at.
+            const earlierEmails = aioConfigAddress(probe.serverUrl)
+                ? [
+                      ...new Set(
+                          [
+                              probe.serverUrl,
+                              ...(
+                                  await prisma.user.findMany({
+                                      select: { jellyfinServerUrl: true },
+                                      where: {
+                                          jellyfinUserId: login.userId,
+                                          providerType: "jellyfin",
+                                          ...serverMatch(probe, login),
+                                      },
+                                  })
+                              ).map((u) => u.jellyfinServerUrl),
+                          ].map((u) => exactIdentityEmail(u, login.userId))
+                      ),
+                  ].filter((e) => e !== email)
+                : [];
             let account = await prisma.appAccount.findUnique({ where: { email } });
+            for (const earlierEmail of earlierEmails) {
+                if (account) {
+                    break;
+                }
+                const earlier = await prisma.appAccount.findUnique({
+                    where: { email: earlierEmail },
+                });
+                if (earlier) {
+                    account = await upgradeFrom(earlierEmail)(earlier);
+                }
+            }
+            if (!account && legacyEmail !== email) {
+                const legacy = await prisma.appAccount.findUnique({
+                    where: { email: legacyEmail },
+                });
+                if (legacy) {
+                    account = await upgradeLegacy(legacy);
+                }
+            }
             let isNewAccount = false;
             if (currentAccountId) {
                 if (account && account.id !== currentAccountId) {
@@ -1704,9 +1883,15 @@ module.exports = ({
                         message: "This server login is already linked to another SlickSync account",
                     });
                 }
-                const current = await prisma.appAccount.findUnique({
+                let current = await prisma.appAccount.findUnique({
                     where: { id: currentAccountId },
                 });
+                if (!account && legacyEmail !== email && current.email === legacyEmail) {
+                    current = (await upgradeLegacy(current)) || current;
+                }
+                if (!account && earlierEmails.includes(current.email)) {
+                    current = (await upgradeFrom(current.email)(current)) || current;
+                }
                 if (current.email && current.email !== email) {
                     return res.status(409).json({
                         error: "ACCOUNT_ALREADY_LINKED",
@@ -1778,6 +1963,11 @@ module.exports = ({
                 user = { email: created.email, id: created.id, username: created.username };
             }
 
+            // Already signed in as this account: that session is the proof, nothing new is being granted.
+            if (account.id !== currentAccountId && holdSessionForChecks(res, account)) {
+                return;
+            }
+
             const at = issueAccessToken(account.id);
             const rt = issueRefreshToken(account.id);
             const csrf = randomCsrfToken();
@@ -1786,21 +1976,21 @@ module.exports = ({
                 maxAge: 30 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             res.cookie(cookieName("sfm_rt"), rt, {
                 httpOnly: true,
                 maxAge: 365 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             res.cookie(cookieName("sfm_csrf"), csrf, {
                 httpOnly: false,
                 maxAge: 30 * 24 * 60 * 60 * 1000,
                 path: "/",
                 sameSite: isProdEnv() ? "strict" : "lax",
-                secure: isProdEnv(),
+                secure: isProdEnv() || res.req?.secure === true,
             });
             return res.json({
                 account: { email: account.email || null, id: account.id, uuid: account.uuid },
@@ -2021,7 +2211,7 @@ module.exports = ({
             httpOnly: true,
             path: "/",
             sameSite: isProdEnv() ? "strict" : "lax",
-            secure: isProdEnv(),
+            secure: isProdEnv() || res.req?.secure === true,
         };
         res.cookie(cookieName("sfm_at"), "", opts);
         res.cookie(cookieName("sfm_rt"), "", opts);
@@ -2030,7 +2220,7 @@ module.exports = ({
             httpOnly: false,
             path: "/",
             sameSite: isProdEnv() ? "strict" : "lax",
-            secure: isProdEnv(),
+            secure: isProdEnv() || res.req?.secure === true,
         });
         return res.json({ message: "Logged out" });
     });
@@ -2676,11 +2866,10 @@ module.exports = ({
                         : typeof configData;
                 return responseUtils.badRequest(
                     res,
-                    `Not a recognised config export - expected "users" and/or "addons" arrays (Syncio-family format). This file is ${shape}.`
+                    `Not a recognized config export - expected "users" and/or "addons" arrays (Syncio-family format). This file is ${shape}.`
                 );
             }
 
-            const { users, groups, addons, sync: importedSync } = configData;
             const accountId = req.appAccountId || "default";
 
             // Who is here right now, by name - so a file exported before people
@@ -2695,839 +2884,909 @@ module.exports = ({
                     .map((u) => [u.username, u.id])
             );
 
-            // Reset existing data for this account using shared function
-            await resetAccountData(accountId);
-
-            // Apply account sync settings if provided
+            // Everything below replaces the account's data, so what's here now is
+            // written out first. No copy, no restore.
+            let currentData;
+            let safetyCopy;
             try {
-                if (
-                    importedSync &&
-                    (typeof importedSync === "object" || typeof importedSync === "string")
-                ) {
-                    const acct = await prisma.appAccount.findUnique({
-                        select: { sync: true },
-                        where: { id: accountId },
-                    });
-                    let parsedSync = importedSync;
-                    if (typeof importedSync === "string") {
-                        try {
-                            parsedSync = JSON.parse(importedSync);
-                        } catch {
-                            parsedSync = { enabled: true, frequency: "0" };
-                        }
-                    }
-
-                    // Ensure useCustomFields is included (default to true if not present for backward compatibility)
-                    // Migrate old useCustomNames to useCustomFields if present
-                    if (
-                        typeof parsedSync === "object" &&
-                        parsedSync !== null &&
-                        typeof parsedSync.useCustomFields !== "boolean"
-                    ) {
-                        if (typeof parsedSync.useCustomNames === "boolean") {
-                            parsedSync.useCustomFields = parsedSync.useCustomNames;
-                            delete parsedSync.useCustomNames;
-                        } else {
-                            parsedSync.useCustomFields = true;
-                        }
-                    }
-
-                    // Merge onto whatever's already there rather than replacing it
-                    // outright - the config export deliberately strips real secrets
-                    // (webhookUrl, rpdbApiKey, tmdbApiKey, mdblistApiKey; see
-                    // buildConfigExportPayload) so they never end up in a plain
-                    // backup file. A naive overwrite here would silently wipe those
-                    // secrets off the account on every restore, since the imported
-                    // payload never has them to begin with. The Disaster Recovery Kit
-                    // restores them separately, after this import, from its own
-                    // passphrase-encrypted bundle - see disasterRecoveryKit.js.
-                    let existingSync = acct?.sync;
-                    if (typeof existingSync === "string") {
-                        try {
-                            existingSync = JSON.parse(existingSync);
-                        } catch {
-                            existingSync = null;
-                        }
-                    }
-                    const mergedSync = {
-                        ...(existingSync && typeof existingSync === "object" ? existingSync : {}),
-                        ...parsedSync,
-                    };
-
-                    let valueToStore = mergedSync;
-                    if (typeof acct?.sync === "string") {
-                        // DB expects string (SQLite)
-                        valueToStore = JSON.stringify(mergedSync);
-                    } else {
-                        // DB expects JSON (Postgres)
-                        valueToStore = mergedSync;
-                    }
-                    await prisma.appAccount.update({
-                        data: { sync: valueToStore },
-                        where: { id: accountId },
-                    });
-                }
-            } catch (e) {
-                console.warn("Failed to apply imported sync settings:", e?.message);
-            }
-
-            // Import in correct order: groups → addons → users
-
-            // 1. Import groups first (always new IDs, defer userIds mapping)
-            const importedGroups = [];
-            if (groups && Array.isArray(groups)) {
-                for (const groupData of groups) {
-                    const {
-                        id: _exportGroupId,
-                        addons: addonsLocal,
-                        userIds: _legacyUserIds,
-                        users: usersLocal,
-                        ...groupFields
-                    } = groupData;
-                    const group = await prisma.group.create({
-                        data: {
-                            ...groupFields,
-                            accountId,
-                            // do not include userIds yet; we will remap after users are created
-                        },
-                    });
-                    const groupWithAddons = {
-                        ...group,
-                        addons: Array.isArray(addonsLocal) ? addonsLocal : [],
-                        users: Array.isArray(usersLocal) ? usersLocal : [], // Expect usernames only
-                    };
-                    console.log(
-                        `🔍 Storing group "${groupWithAddons.name}" with addons:`,
-                        groupWithAddons.addons
-                    );
-                    importedGroups.push(groupWithAddons);
-                }
-            }
-
-            // 2. Import addons
-            const importedAddons = [];
-            console.log(`Starting addon import, found ${addons ? addons.length : 0} addons`);
-            if (addons && Array.isArray(addons)) {
-                // Use the same logic as the addon-import endpoint
-                for (const addonData of addons) {
-                    try {
-                        // Get URL from manifestUrl (preferred) or legacy transportUrl
-                        const transportUrl = addonData.manifestUrl || addonData.transportUrl;
-
-                        // Validate required fields
-                        if (!transportUrl) {
-                            console.warn("Skipping addon with missing URL:", addonData);
-                            continue;
-                        }
-
-                        // Use the new approach: prefer originalManifest from export, fallback to fetching
-                        let originalManifestObj = addonData.originalManifest || null;
-
-                        // If no originalManifest in export, try to fetch from URL
-                        if (!originalManifestObj) {
-                            try {
-                                const resp = await safeFetch(transportUrl, {}, instancePolicy());
-                                if (resp.ok) {
-                                    originalManifestObj = await resp.json();
-                                    console.log(
-                                        `Fetched originalManifest for config import: ${originalManifestObj?.name}`
-                                    );
-                                }
-                            } catch (e) {
-                                console.warn(
-                                    `Failed to fetch manifest for ${transportUrl}:`,
-                                    e.message
-                                );
-                            }
-                        }
-
-                        // Create fallback manifest if nothing else works
-                        if (!originalManifestObj) {
-                            originalManifestObj = {
-                                catalogs: [],
-                                description: addonData.description || null,
-                                id: addonData.name || "unknown.addon",
-                                logo: addonData.iconUrl || null,
-                                name: addonData.name || "Unknown",
-                                resources: [],
-                                types: [],
-                                version: addonData.version || null,
-                            };
-                        }
-
-                        const transportName =
-                            addonData.name ||
-                            addonData.transportName ||
-                            originalManifestObj.name ||
-                            "Unknown";
-
-                        // Check if addon already exists BY NAME ONLY
-                        const existingAddon = await prisma.addon.findFirst({
-                            where: {
-                                accountId: getAccountId(req),
-                                name: transportName,
-                            },
-                        });
-
-                        // Get selected resources and catalogs from export data
-                        // If export data is empty, derive from originalManifest (select all)
-                        const selectedResources = (() => {
-                            const resources = Array.isArray(addonData.resources)
-                                ? addonData.resources
-                                : [];
-                            // Ensure we only store resource names, not full objects
-                            const parsed = resources
-                                .map((r) => {
-                                    if (typeof r === "string") {
-                                        return r;
-                                    }
-                                    if (r && typeof r === "object" && r.name) {
-                                        return r.name;
-                                    }
-                                    return null;
-                                })
-                                .filter(Boolean);
-                            // Fallback: if empty, derive all resources from manifest
-                            if (
-                                parsed.length === 0 &&
-                                originalManifestObj &&
-                                Array.isArray(originalManifestObj.resources)
-                            ) {
-                                return originalManifestObj.resources
-                                    .map((r) =>
-                                        typeof r === "string" ? r : r && (r.name || r.type)
-                                    )
-                                    .filter(Boolean);
-                            }
-                            return parsed;
-                        })();
-
-                        const selectedCatalogs = (() => {
-                            const cats = Array.isArray(addonData.catalogs)
-                                ? addonData.catalogs
-                                : [];
-                            // Fallback: if empty, derive all catalogs from manifest
-                            if (
-                                cats.length === 0 &&
-                                originalManifestObj &&
-                                Array.isArray(originalManifestObj.catalogs)
-                            ) {
-                                return originalManifestObj.catalogs
-                                    .filter((c) => c?.type && c.id)
-                                    .map((c) => ({
-                                        id: c.id,
-                                        search: c.extra
-                                            ? c.extra.some((e) => e.name === "search")
-                                            : false,
-                                        type: c.type,
-                                    }));
-                            }
-                            return cats;
-                        })();
-
-                        console.log(
-                            `Importing ${transportName} with resources:`,
-                            selectedResources,
-                            "catalogs:",
-                            selectedCatalogs
-                        );
-
-                        // Apply filtering to create the filtered manifest (same logic as AddonDetailModal)
-                        let filteredManifest = originalManifestObj;
-                        if (selectedResources.length > 0) {
-                            filteredManifest = filterManifestByResources(
-                                originalManifestObj,
-                                selectedResources
-                            );
-                            console.log(
-                                `Filtered manifest has ${filteredManifest?.catalogs?.length || 0} catalogs after resource filtering`
-                            );
-                        }
-                        if (selectedCatalogs.length > 0 && filteredManifest) {
-                            filteredManifest = filterManifestByCatalogs(
-                                filteredManifest,
-                                selectedCatalogs
-                            );
-                            console.log(
-                                `Filtered manifest has ${filteredManifest?.catalogs?.length || 0} catalogs after catalog filtering`
-                            );
-                        }
-
-                        // Convert selected catalogs to simplified (type, id, search) format for storage
-                        const simplifiedCatalogs = (() => {
-                            try {
-                                // If selectedCatalogs are already simplified (from export), use them directly
-                                if (
-                                    selectedCatalogs.length > 0 &&
-                                    typeof selectedCatalogs[0] === "object" &&
-                                    selectedCatalogs[0].type &&
-                                    selectedCatalogs[0].id
-                                ) {
-                                    return selectedCatalogs.map((c) => ({
-                                        id: c.id,
-                                        search: c.search === undefined ? false : c.search,
-                                        type: c.type,
-                                    }));
-                                }
-                                // If they're just IDs, try to match them with originalManifest catalogs
-                                if (
-                                    selectedCatalogs.length > 0 &&
-                                    typeof selectedCatalogs[0] === "string"
-                                ) {
-                                    const originalCatalogs = Array.isArray(
-                                        originalManifestObj?.catalogs
-                                    )
-                                        ? originalManifestObj.catalogs
-                                        : [];
-                                    const processedCatalogs = [];
-
-                                    for (const id of selectedCatalogs) {
-                                        const catalog = originalCatalogs.find((c) => c.id === id);
-                                        if (!catalog) {
-                                            continue;
-                                        }
-
-                                        // Check if catalog has search functionality
-                                        const hasSearch = catalog?.extra?.some(
-                                            (extra) => extra.name === "search"
-                                        );
-                                        const hasOtherExtras = catalog?.extra?.some(
-                                            (extra) => extra.name !== "search"
-                                        );
-                                        const isEmbeddedSearch = hasSearch && hasOtherExtras;
-                                        const isStandaloneSearch = hasSearch && !hasOtherExtras;
-
-                                        if (isStandaloneSearch) {
-                                            // Standalone search catalog: add with original ID (no suffix)
-                                            processedCatalogs.push({
-                                                id: catalog.id,
-                                                type: catalog.type,
-                                            });
-                                        } else if (isEmbeddedSearch) {
-                                            // Embedded search catalog: add both original and search versions
-                                            processedCatalogs.push({
-                                                id: catalog.id,
-                                                type: catalog.type,
-                                            });
-                                            processedCatalogs.push({
-                                                id: `${catalog.id}-embed-search`,
-                                                type: catalog.type,
-                                            });
-                                        } else {
-                                            // Regular catalog: add as-is
-                                            processedCatalogs.push({
-                                                id: catalog.id,
-                                                type: catalog.type,
-                                            });
-                                        }
-                                    }
-
-                                    return processedCatalogs;
-                                }
-                                return [];
-                            } catch {
-                                return [];
-                            }
-                        })();
-
-                        // If addon exists by name, update it, else create
-                        if (existingAddon) {
-                            const updated = await prisma.addon.update({
-                                data: {
-                                    catalogs: JSON.stringify(simplifiedCatalogs),
-                                    description:
-                                        addonData.description || existingAddon.description || "",
-                                    iconUrl:
-                                        addonData.iconUrl ||
-                                        originalManifestObj.logo ||
-                                        existingAddon.iconUrl ||
-                                        null,
-                                    isActive: addonData.isActive !== false,
-                                    manifest: encrypt(JSON.stringify(filteredManifest), req),
-                                    manifestHash: manifestHash(filteredManifest),
-                                    manifestUrl: encrypt(transportUrl, req),
-                                    manifestUrlHash: manifestUrlHmac(req, transportUrl),
-                                    originalManifest: encrypt(
-                                        JSON.stringify(originalManifestObj),
-                                        req
-                                    ),
-                                    resources: JSON.stringify(selectedResources),
-                                    stremioAddonId:
-                                        originalManifestObj.id ||
-                                        existingAddon.stremioAddonId ||
-                                        null,
-                                    version:
-                                        originalManifestObj.version ||
-                                        existingAddon.version ||
-                                        null,
-                                },
-                                where: { id: existingAddon.id },
-                            });
-                            console.log(`Successfully updated existing addon: ${transportName}`);
-                            importedAddons.push(updated);
-                        } else {
-                            const newAddon = await prisma.addon.create({
-                                data: {
-                                    accountId: getAccountId(req),
-                                    catalogs: JSON.stringify(simplifiedCatalogs),
-                                    description: originalManifestObj.description || "",
-                                    iconUrl: originalManifestObj.logo || null,
-                                    isActive: true,
-                                    manifest: encrypt(JSON.stringify(filteredManifest), req),
-                                    manifestHash: manifestHash(filteredManifest),
-                                    manifestUrl: encrypt(transportUrl, req),
-                                    manifestUrlHash: manifestUrlHmac(req, transportUrl),
-                                    name: transportName,
-                                    originalManifest: encrypt(
-                                        JSON.stringify(originalManifestObj),
-                                        req
-                                    ),
-                                    resources: JSON.stringify(selectedResources),
-                                    stremioAddonId: originalManifestObj.id || null,
-                                    version: originalManifestObj.version || null,
-                                },
-                            });
-                            console.log(`Successfully imported addon: ${transportName}`);
-                            importedAddons.push(newAddon);
-                        }
-                    } catch (addonError) {
-                        console.error(`Failed to import addon ${addonData.name}:`, addonError);
-                        // Continue with next addon instead of failing entire import
-                        console.log(`Skipping addon ${addonData.name} due to error`);
-                    }
-                }
-            }
-
-            // 3. Import users and build export->new map.
-            //
-            // Watch history, sessions, stats and the rest are filed under a
-            // person's id with no link back to the person row, so a reset + new
-            // ids left every one of them orphaned: Activity went empty and
-            // everyone showed 0m. A person now gets their original id back
-            // whenever it is free - from the export's `ref`, or, for an older
-            // file, from whoever had that username here before the import - and
-            // everything filed under it reattaches as is. Never an id whose
-            // history belongs to another account.
-            const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
-            const reusableUserId = async (candidate) => {
-                if (typeof candidate !== "string" || !SAFE_ID.test(candidate)) {
-                    return null;
-                }
-                const taken = await prisma.user
-                    .findUnique({ select: { id: true }, where: { id: candidate } })
-                    .catch(() => true);
-                if (taken) {
-                    return null;
-                }
-                for (const model of [
-                    "watchActivity",
-                    "movieWatchHistory",
-                    "episodeWatchHistory",
-                    "watchSession",
-                ]) {
-                    const elsewhere = await prisma[model]
-                        ?.findFirst({
-                            select: { userId: true },
-                            where: { NOT: { accountId }, userId: candidate },
-                        })
-                        .catch(() => null);
-                    if (elsewhere) {
-                        return null;
-                    }
-                }
-                return candidate;
-            };
-            const importedUsers = [];
-            const importedHouseholds = [];
-            const exportUserIdToNewId = new Map();
-            let keptIds = 0;
-            if (users && Array.isArray(users)) {
-                // Build addon lookup maps for normalization
-                const nameToAddonId = new Map();
-                const stremioIdToAddonId = new Map();
-                for (const a of importedAddons) {
-                    if (a?.name && a?.id) {
-                        nameToAddonId.set(a.name, a.id);
-                    }
-                    if (a?.stremioAddonId && a?.id) {
-                        stremioIdToAddonId.set(a.stremioAddonId, a.id);
-                    }
-                }
-
-                // On an instance serving strangers a file can claim any server
-                // address and user id, and a person row holding another household's
-                // would be handed that household's next sign-in. So a Jellyfin
-                // identity from the file is kept only once the server vouches for
-                // its token; anyone else reconnects. A household's own install has
-                // no strangers to keep apart and imports as it always did.
-                const jellyfinProofs =
-                    INSTANCE_TYPE === "public"
-                        ? await require("../utils/jellyfinConnect").proveImportedSignIns(users)
-                        : null;
-
-                for (const userData of users) {
-                    const provenUrl = jellyfinProofs
-                        ? jellyfinProofs.personUrl.get(userData) || null
-                        : null;
-                    const {
-                        id: _exportUserId,
-                        ref: exportRef,
-                        stremioAuthKey,
-                        nuvioRefreshToken,
-                        jellyfinToken,
-                        aioConfigPassword,
-                        simklAccessToken,
-                        jellyfinHousehold,
-                        protectedAddons,
-                        excludedAddons,
-                        ...userFields
-                    } = userData;
-
-                    // Parse protectedAddons and excludedAddons if they're JSON strings
-                    const parsedProtectedAddons = (() => {
-                        try {
-                            if (typeof protectedAddons === "string") {
-                                return JSON.parse(protectedAddons);
-                            }
-                            return Array.isArray(protectedAddons) ? protectedAddons : [];
-                        } catch {
-                            return [];
-                        }
-                    })();
-
-                    const parsedExcludedAddons = (() => {
-                        try {
-                            if (typeof excludedAddons === "string") {
-                                return JSON.parse(excludedAddons);
-                            }
-                            return Array.isArray(excludedAddons) ? excludedAddons : [];
-                        } catch {
-                            return [];
-                        }
-                    })();
-
-                    // Normalize protectedAddons to plaintext addon names present in DB
-                    const normalizedProtectedNames = parsedProtectedAddons
-                        .map((x) => (typeof x === "string" ? x : null))
-                        .filter(Boolean)
-                        .filter((name) => nameToAddonId.has(name));
-
-                    // Normalize excludedAddons to current DB addon IDs
-                    const normalizedExcludedIds = [];
-                    for (const raw of parsedExcludedAddons) {
-                        const val = typeof raw === "string" ? raw : null;
-                        if (!val) {
-                            continue;
-                        }
-                        // If looks like an existing DB id, keep as-is (we don't know format, but try fast path by lookup)
-                        let resolvedId = null;
-                        if (nameToAddonId.has(val)) {
-                            resolvedId = nameToAddonId.get(val);
-                        } else if (stremioIdToAddonId.has(val)) {
-                            resolvedId = stremioIdToAddonId.get(val);
-                        } else {
-                            // Try DB lookup by name within account scope
-                            try {
-                                const byName = await prisma.addon.findFirst({
-                                    select: { id: true },
-                                    where: { accountId: getAccountId(req), name: val },
-                                });
-                                if (byName?.id) {
-                                    resolvedId = byName.id;
-                                }
-                            } catch {
-                                // Unavailable optional records leave the current result in place.
-                            }
-                            // As a last resort, if val corresponds to an addon id in DB, accept it
-                            if (!resolvedId) {
-                                try {
-                                    const byId = await prisma.addon.findFirst({
-                                        select: { id: true },
-                                        where: { accountId: getAccountId(req), id: val },
-                                    });
-                                    if (byId?.id) {
-                                        resolvedId = byId.id;
-                                    }
-                                } catch {
-                                    // Unavailable optional records leave the current result in place.
-                                }
-                            }
-                        }
-                        if (resolvedId) {
-                            normalizedExcludedIds.push(resolvedId);
-                        }
-                    }
-
-                    const keepId =
-                        (await reusableUserId(
-                            exportRef || jellyfinHousehold?.ref || _exportUserId
-                        )) ||
-                        (await reusableUserId(
-                            userFields.username
-                                ? idByUsernameBeforeImport.get(userFields.username)
-                                : null
-                        ));
-                    if (keepId) {
-                        keptIds++;
-                    }
-                    const user = await prisma.user.create({
-                        data: {
-                            ...userFields,
-                            ...(jellyfinProofs
-                                ? {
-                                      jellyfinServerUrl: provenUrl,
-                                      ...(provenUrl
-                                          ? {}
-                                          : { jellyfinServerId: null, jellyfinUserId: null }),
-                                  }
-                                : {}),
-                            ...(keepId ? { id: keepId } : {}),
-                            accountId,
-                            aioConfigPassword: aioConfigPassword
-                                ? encrypt(aioConfigPassword, req)
-                                : null,
-                            excludedAddons:
-                                normalizedExcludedIds.length > 0
-                                    ? JSON.stringify(normalizedExcludedIds)
-                                    : null,
-                            jellyfinToken:
-                                jellyfinToken && (!jellyfinProofs || provenUrl)
-                                    ? encrypt(jellyfinToken, req)
-                                    : null,
-                            nuvioRefreshToken: nuvioRefreshToken
-                                ? encrypt(nuvioRefreshToken, req)
-                                : null,
-                            protectedAddons:
-                                normalizedProtectedNames.length > 0
-                                    ? JSON.stringify(normalizedProtectedNames)
-                                    : null,
-                            simklAccessToken: simklAccessToken
-                                ? encrypt(simklAccessToken, req)
-                                : null,
-                            stremioAuthKey: stremioAuthKey ? encrypt(stremioAuthKey, req) : null,
-                        },
-                    });
-                    importedUsers.push(user);
-                    if (_exportUserId) {
-                        exportUserIdToNewId.set(_exportUserId, user.id);
-                    }
-                    if (exportRef) {
-                        exportUserIdToNewId.set(exportRef, user.id);
-                    }
-                    if (jellyfinHousehold?.ref) {
-                        exportUserIdToNewId.set(jellyfinHousehold.ref, user.id);
-                        importedHouseholds.push({
-                            household: jellyfinHousehold,
-                            owner: user,
-                            proofs: jellyfinProofs,
-                        });
-                    }
-                }
-            }
-
-            // 3a. Household profiles (AIOStreams / AIOMetadata), now that every
-            // person - including any a profile was separated into - has its new id.
-            // Then re-key the collections arranged per person and per profile.
-            {
-                const byUsername = new Map(
-                    importedUsers.filter((u) => u.username).map((u) => [u.username, u.id])
+                currentData = await buildConfigExportPayload(req);
+                safetyCopy = require("../utils/backup").writeSafetyCopy(
+                    currentData,
+                    INSTANCE_TYPE === "public" ? `-${accountId}` : ""
                 );
-                const profileRefToNewId = new Map();
-                for (const { owner, household, proofs } of importedHouseholds) {
-                    for (const p of Array.isArray(household.profiles) ? household.profiles : []) {
-                        if (!(p?.jellyfinUserId && p.name)) {
-                            continue;
-                        }
-                        try {
-                            // Its id is in the profile's SlickTrax link and its AIOStreams
-                            // variant, so it keeps that too when free.
-                            const keepProfileId =
-                                typeof p.ref === "string" &&
-                                SAFE_ID.test(p.ref) &&
-                                !(await prisma.jellyfinProfile
-                                    .findUnique({ select: { id: true }, where: { id: p.ref } })
-                                    .catch(() => true));
-                            const row = await prisma.jellyfinProfile.create({
-                                data: {
-                                    ...(keepProfileId ? { id: p.ref } : {}),
-                                    accountId,
-                                    jellyfinUserId: String(p.jellyfinUserId),
-                                    loginName: p.loginName || null,
-                                    name: String(p.name),
-                                    needsPin: p.needsPin === true,
-                                    ownerUserId: owner.id,
-                                    ownUserId: p.ownUsername
-                                        ? byUsername.get(p.ownUsername) || null
-                                        : null,
-                                    skip: p.skip === true,
-                                    token:
-                                        p.token && (!proofs || proofs.profileProven.get(p) === true)
-                                            ? encrypt(String(p.token), req)
-                                            : null,
-                                },
-                            });
-                            if (p.ref) {
-                                profileRefToNewId.set(p.ref, row.id);
-                            }
-                        } catch (e) {
-                            console.warn(
-                                `Could not import household profile ${p.name}:`,
-                                e?.message
-                            );
-                        }
-                    }
-                }
+            } catch (safetyError) {
+                console.error(
+                    "Config import: could not save the current setup first:",
+                    safetyError
+                );
+                return res.status(500).json({
+                    message: "Could not save your current setup first, so nothing was changed.",
+                });
+            }
+
+            const applyConfig = async ({ users, groups, addons, sync: importedSync }) => {
+                // Reset existing data for this account using shared function
+                await resetAccountData(accountId);
+
+                // Apply account sync settings if provided
                 try {
-                    const acct = await prisma.appAccount.findUnique({
-                        select: { sync: true },
-                        where: { id: accountId },
-                    });
-                    let cfg = acct?.sync;
-                    const asString = typeof cfg === "string";
-                    if (asString) {
-                        try {
-                            cfg = JSON.parse(cfg);
-                        } catch {
-                            cfg = null;
+                    if (
+                        importedSync &&
+                        (typeof importedSync === "object" || typeof importedSync === "string")
+                    ) {
+                        const acct = await prisma.appAccount.findUnique({
+                            select: { sync: true },
+                            where: { id: accountId },
+                        });
+                        let parsedSync = importedSync;
+                        if (typeof importedSync === "string") {
+                            try {
+                                parsedSync = JSON.parse(importedSync);
+                            } catch {
+                                parsedSync = { enabled: true, frequency: "0" };
+                            }
                         }
-                    }
-                    const col = cfg && typeof cfg === "object" ? cfg.aioCollections : null;
-                    if (col && typeof col === "object" && (col.byUser || col.byProfile)) {
-                        const rekey = (map, ids) =>
-                            Object.fromEntries(
-                                Object.entries(map && typeof map === "object" ? map : {})
-                                    .filter(([k]) => ids.has(k))
-                                    .map(([k, v]) => [ids.get(k), v])
-                            );
-                        const next = {
-                            ...cfg,
-                            aioCollections: {
-                                ...col,
-                                byProfile: rekey(col.byProfile, profileRefToNewId),
-                                byUser: rekey(col.byUser, exportUserIdToNewId),
-                            },
+
+                        // Ensure useCustomFields is included (default to true if not present for backward compatibility)
+                        // Migrate old useCustomNames to useCustomFields if present
+                        if (
+                            typeof parsedSync === "object" &&
+                            parsedSync !== null &&
+                            typeof parsedSync.useCustomFields !== "boolean"
+                        ) {
+                            if (typeof parsedSync.useCustomNames === "boolean") {
+                                parsedSync.useCustomFields = parsedSync.useCustomNames;
+                                delete parsedSync.useCustomNames;
+                            } else {
+                                parsedSync.useCustomFields = true;
+                            }
+                        }
+
+                        // Merge onto whatever's already there rather than replacing it
+                        // outright - the config export deliberately strips real secrets
+                        // (webhookUrl, rpdbApiKey, tmdbApiKey, mdblistApiKey; see
+                        // buildConfigExportPayload) so they never end up in a plain
+                        // backup file. A naive overwrite here would silently wipe those
+                        // secrets off the account on every restore, since the imported
+                        // payload never has them to begin with. The Disaster Recovery Kit
+                        // restores them separately, after this import, from its own
+                        // passphrase-encrypted bundle - see disasterRecoveryKit.js.
+                        let existingSync = acct?.sync;
+                        if (typeof existingSync === "string") {
+                            try {
+                                existingSync = JSON.parse(existingSync);
+                            } catch {
+                                existingSync = null;
+                            }
+                        }
+                        const mergedSync = {
+                            ...(existingSync && typeof existingSync === "object"
+                                ? existingSync
+                                : {}),
+                            ...parsedSync,
                         };
+
+                        let valueToStore = mergedSync;
+                        if (typeof acct?.sync === "string") {
+                            // DB expects string (SQLite)
+                            valueToStore = JSON.stringify(mergedSync);
+                        } else {
+                            // DB expects JSON (Postgres)
+                            valueToStore = mergedSync;
+                        }
                         await prisma.appAccount.update({
-                            data: { sync: asString ? JSON.stringify(next) : next },
+                            data: { sync: valueToStore },
                             where: { id: accountId },
                         });
                     }
                 } catch (e) {
-                    console.warn("Could not re-key imported collections:", e?.message);
+                    console.warn("Failed to apply imported sync settings:", e?.message);
                 }
-            }
 
-            // Build username to user ID map
-            const usernameToUserId = new Map();
-            for (const user of importedUsers) {
-                if (user.username) {
-                    usernameToUserId.set(user.username, user.id);
-                }
-            }
+                // Import in correct order: groups → addons → users
 
-            // 3b. Update groups.userIds with new user IDs (from usernames only)
-            await require("../utils/helpers/database").withMembershipLock(accountId, async () => {
-                for (const g of importedGroups) {
-                    let newUserIds = [];
-                    if (Array.isArray(g.users) && g.users.length > 0) {
-                        newUserIds = g.users
-                            .map((username) => usernameToUserId.get(username))
-                            .filter(Boolean);
+                // 1. Import groups first (always new IDs, defer userIds mapping)
+                const importedGroups = [];
+                if (groups && Array.isArray(groups)) {
+                    for (const groupData of groups) {
+                        const {
+                            id: _exportGroupId,
+                            addons: accountAddons,
+                            userIds: _legacyUserIds,
+                            users: accountUsers,
+                            ...groupFields
+                        } = groupData;
+                        const group = await prisma.group.create({
+                            data: {
+                                ...groupFields,
+                                accountId,
+                                // do not include userIds yet; we will remap after users are created
+                            },
+                        });
+                        const groupWithAddons = {
+                            ...group,
+                            addons: Array.isArray(accountAddons) ? accountAddons : [],
+                            users: Array.isArray(accountUsers) ? accountUsers : [], // Expect usernames only
+                        };
+                        console.log(
+                            `🔍 Storing group "${groupWithAddons.name}" with addons:`,
+                            groupWithAddons.addons
+                        );
+                        importedGroups.push(groupWithAddons);
                     }
+                }
 
-                    if (newUserIds.length > 0) {
+                // 2. Import addons
+                const importedAddons = [];
+                console.log(`Starting addon import, found ${addons ? addons.length : 0} addons`);
+                if (addons && Array.isArray(addons)) {
+                    // Use the same logic as the addon-import endpoint
+                    for (const addonData of addons) {
                         try {
-                            await prisma.group.update({
-                                data: { userIds: JSON.stringify(newUserIds) },
-                                where: { id: g.id },
-                            });
-                        } catch (e) {
-                            console.warn(
-                                `Failed to update userIds for group ${g.name}:`,
-                                e?.message
-                            );
-                        }
-                    }
-                }
-            });
+                            // Get URL from manifestUrl (preferred) or legacy transportUrl
+                            const transportUrl = addonData.manifestUrl || addonData.transportUrl;
 
-            // Build quick-lookup map by NAME ONLY for linking between exported and imported addons
-            const exportAddonNameToNewId = new Map(); // map: addon.name -> dbAddon.id
-            for (const a of addons || []) {
-                const matched = importedAddons.find((x) => x.name === a.name);
-                if (matched && a.name) {
-                    exportAddonNameToNewId.set(a.name, matched.id);
-                }
-            }
-
-            // Repair newly imported addons before linking users/groups
-            if (importedAddons.length > 0) {
-                await repairAddonsForAccount(importedAddons, req);
-            }
-
-            // Import group-addon relationships from groups (addons by name only)
-            let importedGroupAddons = 0;
-            for (const group of importedGroups) {
-                const addedAddonIds = new Set();
-                const addonsToImport = Array.isArray(group.addons) ? group.addons : [];
-
-                for (let index = 0; index < addonsToImport.length; index++) {
-                    try {
-                        const addonRef = addonsToImport[index];
-                        let resolvedAddonId = null;
-                        // Use array index as position if not explicitly set
-                        const position =
-                            addonRef.position === undefined ? index : addonRef.position;
-                        const isEnabled =
-                            addonRef.isEnabled === undefined ? true : addonRef.isEnabled;
-
-                        // Resolve by NAME ONLY
-                        if (addonRef.name) {
-                            resolvedAddonId = exportAddonNameToNewId.get(addonRef.name);
-                        } else if (addonRef.addon?.name) {
-                            resolvedAddonId = exportAddonNameToNewId.get(addonRef.addon.name);
-                        }
-
-                        if (resolvedAddonId) {
-                            if (addedAddonIds.has(resolvedAddonId)) {
-                                // Skip duplicates from mixed sources (addonIds + addons arrays)
+                            // Validate required fields
+                            if (!transportUrl) {
+                                console.warn("Skipping addon with missing URL:", addonData);
                                 continue;
                             }
-                            await prisma.groupAddon.create({
-                                data: {
-                                    addonId: resolvedAddonId,
-                                    groupId: group.id,
-                                    isEnabled,
-                                    position,
+
+                            // Use the new approach: prefer originalManifest from export, fallback to fetching
+                            let originalManifestObj = addonData.originalManifest || null;
+
+                            // If no originalManifest in export, try to fetch from URL
+                            if (!originalManifestObj) {
+                                try {
+                                    const resp = await safeFetch(
+                                        transportUrl,
+                                        {},
+                                        instancePolicy()
+                                    );
+                                    if (resp.ok) {
+                                        originalManifestObj = await resp.json();
+                                        console.log(
+                                            `Fetched originalManifest for config import: ${originalManifestObj?.name}`
+                                        );
+                                    }
+                                } catch (e) {
+                                    console.warn(
+                                        `Failed to fetch manifest for ${transportUrl}:`,
+                                        e.message
+                                    );
+                                }
+                            }
+
+                            // Create fallback manifest if nothing else works
+                            if (!originalManifestObj) {
+                                originalManifestObj = {
+                                    catalogs: [],
+                                    description: addonData.description || null,
+                                    id: addonData.name || "unknown.addon",
+                                    logo: addonData.iconUrl || null,
+                                    name: addonData.name || "Unknown",
+                                    resources: [],
+                                    types: [],
+                                    version: addonData.version || null,
+                                };
+                            }
+
+                            const transportName =
+                                addonData.name ||
+                                addonData.transportName ||
+                                originalManifestObj.name ||
+                                "Unknown";
+
+                            // Check if addon already exists BY NAME ONLY
+                            const existingAddon = await prisma.addon.findFirst({
+                                where: {
+                                    accountId: getAccountId(req),
+                                    name: transportName,
                                 },
                             });
-                            addedAddonIds.add(resolvedAddonId);
-                            importedGroupAddons++;
-                        } else {
-                            console.warn(
-                                "Could not resolve addon for group-addon relationship from export ref:",
-                                addonRef
+
+                            // Get selected resources and catalogs from export data
+                            // If export data is empty, derive from originalManifest (select all)
+                            const selectedResources = (() => {
+                                const resources = Array.isArray(addonData.resources)
+                                    ? addonData.resources
+                                    : [];
+                                // Ensure we only store resource names, not full objects
+                                const parsed = resources
+                                    .map((r) => {
+                                        if (typeof r === "string") {
+                                            return r;
+                                        }
+                                        if (r && typeof r === "object" && r.name) {
+                                            return r.name;
+                                        }
+                                        return null;
+                                    })
+                                    .filter(Boolean);
+                                // Fallback: if empty, derive all resources from manifest
+                                if (
+                                    parsed.length === 0 &&
+                                    originalManifestObj &&
+                                    Array.isArray(originalManifestObj.resources)
+                                ) {
+                                    return originalManifestObj.resources
+                                        .map((r) =>
+                                            typeof r === "string" ? r : r && (r.name || r.type)
+                                        )
+                                        .filter(Boolean);
+                                }
+                                return parsed;
+                            })();
+
+                            const selectedCatalogs = (() => {
+                                const cats = Array.isArray(addonData.catalogs)
+                                    ? addonData.catalogs
+                                    : [];
+                                // Fallback: if empty, derive all catalogs from manifest
+                                if (
+                                    cats.length === 0 &&
+                                    originalManifestObj &&
+                                    Array.isArray(originalManifestObj.catalogs)
+                                ) {
+                                    return originalManifestObj.catalogs
+                                        .filter((c) => c?.type && c.id)
+                                        .map((c) => ({
+                                            id: c.id,
+                                            search: c.extra
+                                                ? c.extra.some((e) => e.name === "search")
+                                                : false,
+                                            type: c.type,
+                                        }));
+                                }
+                                return cats;
+                            })();
+
+                            console.log(
+                                `Importing ${transportName} with resources:`,
+                                selectedResources,
+                                "catalogs:",
+                                selectedCatalogs
                             );
+
+                            // Apply filtering to create the filtered manifest (same logic as AddonDetailModal)
+                            let filteredManifest = originalManifestObj;
+                            if (selectedResources.length > 0) {
+                                filteredManifest = filterManifestByResources(
+                                    originalManifestObj,
+                                    selectedResources
+                                );
+                                console.log(
+                                    `Filtered manifest has ${filteredManifest?.catalogs?.length || 0} catalogs after resource filtering`
+                                );
+                            }
+                            if (selectedCatalogs.length > 0 && filteredManifest) {
+                                filteredManifest = filterManifestByCatalogs(
+                                    filteredManifest,
+                                    selectedCatalogs
+                                );
+                                console.log(
+                                    `Filtered manifest has ${filteredManifest?.catalogs?.length || 0} catalogs after catalog filtering`
+                                );
+                            }
+
+                            // Convert selected catalogs to simplified (type, id, search) format for storage
+                            const simplifiedCatalogs = (() => {
+                                try {
+                                    // If selectedCatalogs are already simplified (from export), use them directly
+                                    if (
+                                        selectedCatalogs.length > 0 &&
+                                        typeof selectedCatalogs[0] === "object" &&
+                                        selectedCatalogs[0].type &&
+                                        selectedCatalogs[0].id
+                                    ) {
+                                        return selectedCatalogs.map((c) => ({
+                                            id: c.id,
+                                            search: c.search === undefined ? false : c.search,
+                                            type: c.type,
+                                        }));
+                                    }
+                                    // If they're just IDs, try to match them with originalManifest catalogs
+                                    if (
+                                        selectedCatalogs.length > 0 &&
+                                        typeof selectedCatalogs[0] === "string"
+                                    ) {
+                                        const originalCatalogs = Array.isArray(
+                                            originalManifestObj?.catalogs
+                                        )
+                                            ? originalManifestObj.catalogs
+                                            : [];
+                                        const processedCatalogs = [];
+
+                                        for (const id of selectedCatalogs) {
+                                            const catalog = originalCatalogs.find(
+                                                (c) => c.id === id
+                                            );
+                                            if (!catalog) {
+                                                continue;
+                                            }
+
+                                            // Check if catalog has search functionality
+                                            const hasSearch = catalog?.extra?.some(
+                                                (extra) => extra.name === "search"
+                                            );
+                                            const hasOtherExtras = catalog?.extra?.some(
+                                                (extra) => extra.name !== "search"
+                                            );
+                                            const isEmbeddedSearch = hasSearch && hasOtherExtras;
+                                            const isStandaloneSearch = hasSearch && !hasOtherExtras;
+
+                                            if (isStandaloneSearch) {
+                                                // Standalone search catalog: add with original ID (no suffix)
+                                                processedCatalogs.push({
+                                                    id: catalog.id,
+                                                    type: catalog.type,
+                                                });
+                                            } else if (isEmbeddedSearch) {
+                                                // Embedded search catalog: add both original and search versions
+                                                processedCatalogs.push({
+                                                    id: catalog.id,
+                                                    type: catalog.type,
+                                                });
+                                                processedCatalogs.push({
+                                                    id: `${catalog.id}-embed-search`,
+                                                    type: catalog.type,
+                                                });
+                                            } else {
+                                                // Regular catalog: add as-is
+                                                processedCatalogs.push({
+                                                    id: catalog.id,
+                                                    type: catalog.type,
+                                                });
+                                            }
+                                        }
+
+                                        return processedCatalogs;
+                                    }
+                                    return [];
+                                } catch {
+                                    return [];
+                                }
+                            })();
+
+                            // If addon exists by name, update it, else create
+                            if (existingAddon) {
+                                const updated = await prisma.addon.update({
+                                    data: {
+                                        catalogs: JSON.stringify(simplifiedCatalogs),
+                                        description:
+                                            addonData.description ||
+                                            existingAddon.description ||
+                                            "",
+                                        iconUrl:
+                                            addonData.iconUrl ||
+                                            originalManifestObj.logo ||
+                                            existingAddon.iconUrl ||
+                                            null,
+                                        isActive: addonData.isActive !== false,
+                                        manifest: encrypt(JSON.stringify(filteredManifest), req),
+                                        manifestHash: manifestHash(filteredManifest),
+                                        manifestUrl: encrypt(transportUrl, req),
+                                        manifestUrlHash: manifestUrlHmac(req, transportUrl),
+                                        originalManifest: encrypt(
+                                            JSON.stringify(originalManifestObj),
+                                            req
+                                        ),
+                                        resources: JSON.stringify(selectedResources),
+                                        stremioAddonId:
+                                            originalManifestObj.id ||
+                                            existingAddon.stremioAddonId ||
+                                            null,
+                                        version:
+                                            originalManifestObj.version ||
+                                            existingAddon.version ||
+                                            null,
+                                    },
+                                    where: { id: existingAddon.id },
+                                });
+                                console.log(
+                                    `Successfully updated existing addon: ${transportName}`
+                                );
+                                importedAddons.push(updated);
+                            } else {
+                                const newAddon = await prisma.addon.create({
+                                    data: {
+                                        accountId: getAccountId(req),
+                                        catalogs: JSON.stringify(simplifiedCatalogs),
+                                        description: originalManifestObj.description || "",
+                                        iconUrl: originalManifestObj.logo || null,
+                                        isActive: true,
+                                        manifest: encrypt(JSON.stringify(filteredManifest), req),
+                                        manifestHash: manifestHash(filteredManifest),
+                                        manifestUrl: encrypt(transportUrl, req),
+                                        manifestUrlHash: manifestUrlHmac(req, transportUrl),
+                                        name: transportName,
+                                        originalManifest: encrypt(
+                                            JSON.stringify(originalManifestObj),
+                                            req
+                                        ),
+                                        resources: JSON.stringify(selectedResources),
+                                        stremioAddonId: originalManifestObj.id || null,
+                                        version: originalManifestObj.version || null,
+                                    },
+                                });
+                                console.log(`Successfully imported addon: ${transportName}`);
+                                importedAddons.push(newAddon);
+                            }
+                        } catch (addonError) {
+                            console.error(`Failed to import addon ${addonData.name}:`, addonError);
+                            // Continue with next addon instead of failing entire import
+                            console.log(`Skipping addon ${addonData.name} due to error`);
                         }
-                    } catch (error) {
-                        console.error("Failed to create group-addon relationship:", error);
                     }
                 }
-            }
 
-            res.json({
-                // Backward-compatible aliases expected by older clients
-                addons: { created: importedAddons.length, reused: 0 },
-                groups: { created: importedGroups.length },
-                imported: {
-                    addons: importedAddons.length,
-                    groupAddons: importedGroupAddons,
-                    groups: importedGroups.length,
-                    users: importedUsers.length,
-                },
-                message: "Configuration imported successfully",
-                users: { created: importedUsers.length, keptHistory: keptIds },
-            });
+                // 3. Import users and build export->new map.
+                //
+                // Watch history, sessions, stats and the rest are filed under a
+                // person's id with no link back to the person row, so a reset + new
+                // ids left every one of them orphaned: Activity went empty and
+                // everyone showed 0m. A person now gets their original id back
+                // whenever it is free - from the export's `ref`, or, for an older
+                // file, from whoever had that username here before the import - and
+                // everything filed under it reattaches as is. Never an id whose
+                // history belongs to another account.
+                const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+                const reusableUserId = async (candidate) => {
+                    if (typeof candidate !== "string" || !SAFE_ID.test(candidate)) {
+                        return null;
+                    }
+                    const taken = await prisma.user
+                        .findUnique({ select: { id: true }, where: { id: candidate } })
+                        .catch(() => true);
+                    if (taken) {
+                        return null;
+                    }
+                    for (const model of [
+                        "watchActivity",
+                        "movieWatchHistory",
+                        "episodeWatchHistory",
+                        "watchSession",
+                    ]) {
+                        const elsewhere = await prisma[model]
+                            ?.findFirst({
+                                select: { userId: true },
+                                where: { NOT: { accountId }, userId: candidate },
+                            })
+                            .catch(() => null);
+                        if (elsewhere) {
+                            return null;
+                        }
+                    }
+                    return candidate;
+                };
+                const importedUsers = [];
+                const importedHouseholds = [];
+                const exportUserIdToNewId = new Map();
+                let keptIds = 0;
+                if (users && Array.isArray(users)) {
+                    // Build addon lookup maps for normalization
+                    const nameToAddonId = new Map();
+                    const stremioIdToAddonId = new Map();
+                    for (const a of importedAddons) {
+                        if (a?.name && a?.id) {
+                            nameToAddonId.set(a.name, a.id);
+                        }
+                        if (a?.stremioAddonId && a?.id) {
+                            stremioIdToAddonId.set(a.stremioAddonId, a.id);
+                        }
+                    }
+
+                    // On an instance serving strangers a file can claim any server
+                    // address and user id, and a person row holding another household's
+                    // would be handed that household's next sign-in. So a Jellyfin
+                    // identity from the file is kept only once the server vouches for
+                    // its token; anyone else reconnects. A household's own install has
+                    // no strangers to keep apart and imports as it always did.
+                    const jellyfinProofs =
+                        INSTANCE_TYPE === "public"
+                            ? await require("../utils/jellyfinConnect").proveImportedSignIns(users)
+                            : null;
+
+                    for (const userData of users) {
+                        const provenUrl = jellyfinProofs
+                            ? jellyfinProofs.personUrl.get(userData) || null
+                            : null;
+                        const {
+                            id: _exportUserId,
+                            ref: exportRef,
+                            stremioAuthKey,
+                            nuvioRefreshToken,
+                            jellyfinToken,
+                            aioConfigPassword,
+                            simklAccessToken,
+                            jellyfinHousehold,
+                            protectedAddons,
+                            excludedAddons,
+                            ...userFields
+                        } = userData;
+
+                        // Parse protectedAddons and excludedAddons if they're JSON strings
+                        const parsedProtectedAddons = (() => {
+                            try {
+                                if (typeof protectedAddons === "string") {
+                                    return JSON.parse(protectedAddons);
+                                }
+                                return Array.isArray(protectedAddons) ? protectedAddons : [];
+                            } catch {
+                                return [];
+                            }
+                        })();
+
+                        const parsedExcludedAddons = (() => {
+                            try {
+                                if (typeof excludedAddons === "string") {
+                                    return JSON.parse(excludedAddons);
+                                }
+                                return Array.isArray(excludedAddons) ? excludedAddons : [];
+                            } catch {
+                                return [];
+                            }
+                        })();
+
+                        // Normalize protectedAddons to plaintext addon names present in DB
+                        const normalizedProtectedNames = parsedProtectedAddons
+                            .map((x) => (typeof x === "string" ? x : null))
+                            .filter(Boolean)
+                            .filter((name) => nameToAddonId.has(name));
+
+                        // Normalize excludedAddons to current DB addon IDs
+                        const normalizedExcludedIds = [];
+                        for (const raw of parsedExcludedAddons) {
+                            const val = typeof raw === "string" ? raw : null;
+                            if (!val) {
+                                continue;
+                            }
+                            // If looks like an existing DB id, keep as-is (we don't know format, but try fast path by lookup)
+                            let resolvedId = null;
+                            if (nameToAddonId.has(val)) {
+                                resolvedId = nameToAddonId.get(val);
+                            } else if (stremioIdToAddonId.has(val)) {
+                                resolvedId = stremioIdToAddonId.get(val);
+                            } else {
+                                // Try DB lookup by name within account scope
+                                try {
+                                    const byName = await prisma.addon.findFirst({
+                                        select: { id: true },
+                                        where: { accountId: getAccountId(req), name: val },
+                                    });
+                                    if (byName?.id) {
+                                        resolvedId = byName.id;
+                                    }
+                                } catch {
+                                    // This additional duplicate check is best effort.
+                                }
+                                // As a last resort, if val corresponds to an addon id in DB, accept it
+                                if (!resolvedId) {
+                                    try {
+                                        const byId = await prisma.addon.findFirst({
+                                            select: { id: true },
+                                            where: { accountId: getAccountId(req), id: val },
+                                        });
+                                        if (byId?.id) {
+                                            resolvedId = byId.id;
+                                        }
+                                    } catch {
+                                        // This additional duplicate check is best effort.
+                                    }
+                                }
+                            }
+                            if (resolvedId) {
+                                normalizedExcludedIds.push(resolvedId);
+                            }
+                        }
+
+                        const keepId =
+                            (await reusableUserId(
+                                exportRef || jellyfinHousehold?.ref || _exportUserId
+                            )) ||
+                            (await reusableUserId(
+                                userFields.username
+                                    ? idByUsernameBeforeImport.get(userFields.username)
+                                    : null
+                            ));
+                        if (keepId) {
+                            keptIds++;
+                        }
+                        const user = await prisma.user.create({
+                            data: {
+                                ...userFields,
+                                ...(jellyfinProofs
+                                    ? {
+                                          jellyfinServerUrl: provenUrl,
+                                          ...(provenUrl
+                                              ? {}
+                                              : { jellyfinServerId: null, jellyfinUserId: null }),
+                                      }
+                                    : {}),
+                                ...(keepId ? { id: keepId } : {}),
+                                accountId,
+                                aioConfigPassword: aioConfigPassword
+                                    ? encrypt(aioConfigPassword, req)
+                                    : null,
+                                excludedAddons:
+                                    normalizedExcludedIds.length > 0
+                                        ? JSON.stringify(normalizedExcludedIds)
+                                        : null,
+                                jellyfinToken:
+                                    jellyfinToken && (!jellyfinProofs || provenUrl)
+                                        ? encrypt(jellyfinToken, req)
+                                        : null,
+                                nuvioRefreshToken: nuvioRefreshToken
+                                    ? encrypt(nuvioRefreshToken, req)
+                                    : null,
+                                protectedAddons:
+                                    normalizedProtectedNames.length > 0
+                                        ? JSON.stringify(normalizedProtectedNames)
+                                        : null,
+                                simklAccessToken: simklAccessToken
+                                    ? encrypt(simklAccessToken, req)
+                                    : null,
+                                stremioAuthKey: stremioAuthKey
+                                    ? encrypt(stremioAuthKey, req)
+                                    : null,
+                            },
+                        });
+                        importedUsers.push(user);
+                        if (_exportUserId) {
+                            exportUserIdToNewId.set(_exportUserId, user.id);
+                        }
+                        if (exportRef) {
+                            exportUserIdToNewId.set(exportRef, user.id);
+                        }
+                        if (jellyfinHousehold?.ref) {
+                            exportUserIdToNewId.set(jellyfinHousehold.ref, user.id);
+                            importedHouseholds.push({
+                                household: jellyfinHousehold,
+                                owner: user,
+                                proofs: jellyfinProofs,
+                            });
+                        }
+                    }
+                }
+
+                // 3a. Household profiles (AIOStreams / AIOMetadata), now that every
+                // person - including any a profile was separated into - has its new id.
+                // Then re-key the collections arranged per person and per profile.
+                {
+                    const byUsername = new Map(
+                        importedUsers.filter((u) => u.username).map((u) => [u.username, u.id])
+                    );
+                    const profileRefToNewId = new Map();
+                    for (const { owner, household, proofs } of importedHouseholds) {
+                        for (const p of Array.isArray(household.profiles)
+                            ? household.profiles
+                            : []) {
+                            if (!(p?.jellyfinUserId && p.name)) {
+                                continue;
+                            }
+                            try {
+                                // Its id is in the profile's SlickTrax link and its AIOStreams
+                                // variant, so it keeps that too when free.
+                                const keepProfileId =
+                                    typeof p.ref === "string" &&
+                                    SAFE_ID.test(p.ref) &&
+                                    !(await prisma.jellyfinProfile
+                                        .findUnique({ select: { id: true }, where: { id: p.ref } })
+                                        .catch(() => true));
+                                const row = await prisma.jellyfinProfile.create({
+                                    data: {
+                                        ...(keepProfileId ? { id: p.ref } : {}),
+                                        accountId,
+                                        jellyfinUserId: String(p.jellyfinUserId),
+                                        loginName: p.loginName || null,
+                                        name: String(p.name),
+                                        needsPin: p.needsPin === true,
+                                        ownerUserId: owner.id,
+                                        ownUserId: p.ownUsername
+                                            ? byUsername.get(p.ownUsername) || null
+                                            : null,
+                                        skip: p.skip === true,
+                                        token:
+                                            p.token &&
+                                            (!proofs || proofs.profileProven.get(p) === true)
+                                                ? encrypt(String(p.token), req)
+                                                : null,
+                                    },
+                                });
+                                if (p.ref) {
+                                    profileRefToNewId.set(p.ref, row.id);
+                                }
+                            } catch (e) {
+                                console.warn(
+                                    `Could not import household profile ${p.name}:`,
+                                    e?.message
+                                );
+                            }
+                        }
+                    }
+                    try {
+                        const acct = await prisma.appAccount.findUnique({
+                            select: { sync: true },
+                            where: { id: accountId },
+                        });
+                        let cfg = acct?.sync;
+                        const asString = typeof cfg === "string";
+                        if (asString) {
+                            try {
+                                cfg = JSON.parse(cfg);
+                            } catch {
+                                cfg = null;
+                            }
+                        }
+                        const col = cfg && typeof cfg === "object" ? cfg.aioCollections : null;
+                        if (col && typeof col === "object" && (col.byUser || col.byProfile)) {
+                            const rekey = (map, ids) =>
+                                Object.fromEntries(
+                                    Object.entries(map && typeof map === "object" ? map : {})
+                                        .filter(([k]) => ids.has(k))
+                                        .map(([k, v]) => [ids.get(k), v])
+                                );
+                            const next = {
+                                ...cfg,
+                                aioCollections: {
+                                    ...col,
+                                    byProfile: rekey(col.byProfile, profileRefToNewId),
+                                    byUser: rekey(col.byUser, exportUserIdToNewId),
+                                },
+                            };
+                            await prisma.appAccount.update({
+                                data: { sync: asString ? JSON.stringify(next) : next },
+                                where: { id: accountId },
+                            });
+                        }
+                    } catch (e) {
+                        console.warn("Could not re-key imported collections:", e?.message);
+                    }
+                }
+
+                // Build username to user ID map
+                const usernameToUserId = new Map();
+                for (const user of importedUsers) {
+                    if (user.username) {
+                        usernameToUserId.set(user.username, user.id);
+                    }
+                }
+
+                // 3b. Update groups.userIds with new user IDs (from usernames only)
+                await require("../utils/helpers/database").withMembershipLock(
+                    accountId,
+                    async () => {
+                        for (const g of importedGroups) {
+                            let newUserIds = [];
+                            if (Array.isArray(g.users) && g.users.length > 0) {
+                                newUserIds = g.users
+                                    .map((username) => usernameToUserId.get(username))
+                                    .filter(Boolean);
+                            }
+
+                            if (newUserIds.length > 0) {
+                                try {
+                                    await prisma.group.update({
+                                        data: { userIds: JSON.stringify(newUserIds) },
+                                        where: { id: g.id },
+                                    });
+                                } catch (e) {
+                                    console.warn(
+                                        `Failed to update userIds for group ${g.name}:`,
+                                        e?.message
+                                    );
+                                }
+                            }
+                        }
+                    }
+                );
+
+                // Build quick-lookup map by NAME ONLY for linking between exported and imported addons
+                const exportAddonNameToNewId = new Map(); // map: addon.name -> dbAddon.id
+                for (const a of addons || []) {
+                    const matched = importedAddons.find((x) => x.name === a.name);
+                    if (matched && a.name) {
+                        exportAddonNameToNewId.set(a.name, matched.id);
+                    }
+                }
+
+                // Repair newly imported addons before linking users/groups
+                if (importedAddons.length > 0) {
+                    await repairAddonsForAccount(importedAddons, req);
+                }
+
+                // Import group-addon relationships from groups (addons by name only)
+                let importedGroupAddons = 0;
+                for (const group of importedGroups) {
+                    const addedAddonIds = new Set();
+                    const addonsToImport = Array.isArray(group.addons) ? group.addons : [];
+
+                    for (let index = 0; index < addonsToImport.length; index++) {
+                        try {
+                            const addonRef = addonsToImport[index];
+                            let resolvedAddonId = null;
+                            // Use array index as position if not explicitly set
+                            const position =
+                                addonRef.position === undefined ? index : addonRef.position;
+                            const isEnabled =
+                                addonRef.isEnabled === undefined ? true : addonRef.isEnabled;
+
+                            // Resolve by NAME ONLY
+                            if (addonRef.name) {
+                                resolvedAddonId = exportAddonNameToNewId.get(addonRef.name);
+                            } else if (addonRef.addon?.name) {
+                                resolvedAddonId = exportAddonNameToNewId.get(addonRef.addon.name);
+                            }
+
+                            if (resolvedAddonId) {
+                                if (addedAddonIds.has(resolvedAddonId)) {
+                                    // Skip duplicates from mixed sources (addonIds + addons arrays)
+                                    continue;
+                                }
+                                await prisma.groupAddon.create({
+                                    data: {
+                                        addonId: resolvedAddonId,
+                                        groupId: group.id,
+                                        isEnabled,
+                                        position,
+                                    },
+                                });
+                                addedAddonIds.add(resolvedAddonId);
+                                importedGroupAddons++;
+                            } else {
+                                console.warn(
+                                    "Could not resolve addon for group-addon relationship from export ref:",
+                                    addonRef
+                                );
+                            }
+                        } catch (error) {
+                            console.error("Failed to create group-addon relationship:", error);
+                        }
+                    }
+                }
+
+                return {
+                    // Backward-compatible aliases expected by older clients
+                    addons: { created: importedAddons.length, reused: 0 },
+                    groups: { created: importedGroups.length },
+                    imported: {
+                        addons: importedAddons.length,
+                        groupAddons: importedGroupAddons,
+                        groups: importedGroups.length,
+                        users: importedUsers.length,
+                    },
+                    message: "Configuration imported successfully",
+                    users: { created: importedUsers.length, keptHistory: keptIds },
+                };
+            };
+
+            try {
+                res.json(await applyConfig(configData));
+            } catch (importError) {
+                // The file failed partway, after the wipe: the account goes back to
+                // what it was rather than staying half-empty.
+                console.error(
+                    "Config import failed, putting the previous setup back:",
+                    importError
+                );
+                try {
+                    await applyConfig(currentData);
+                    res.status(500).json({
+                        message:
+                            "That file could not be restored. Your previous setup has been put back.",
+                        safetyCopy,
+                    });
+                } catch (putBackError) {
+                    console.error(
+                        "Config import: putting the previous setup back also failed:",
+                        putBackError
+                    );
+                    res.status(500).json({
+                        message: `That file could not be restored and your previous setup could not be put back automatically. It is saved as ${safetyCopy}.`,
+                        safetyCopy,
+                    });
+                }
+            }
         } catch (error) {
             console.error("Config import error:", error);
             res.status(500).json({ message: "Failed to import config" });

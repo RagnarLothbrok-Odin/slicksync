@@ -8,6 +8,7 @@ import {
     BookOpenIcon,
     CalendarIcon,
     ChevronDownIcon,
+    ClockIcon,
     CodeBracketIcon,
     Cog6ToothIcon,
     CubeIcon,
@@ -26,12 +27,24 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+    Fragment,
+    type ReactNode,
+    useCallback,
+    useEffect,
+    useId,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import { AddonConfigModal } from "@/components/addons/AddonConfigModal";
 import { AddonHealthSettings } from "@/components/addons/AddonHealthSettings";
-import { DetailToolbar } from "@/components/layout/DetailToolbar";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
+import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection, StaggerContainer, StaggerItem } from "@/components/layout/PageContainer";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVLink } from "@/components/tv/TVLink";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Button,
     Card,
@@ -43,15 +56,46 @@ import {
     ToggleSwitch,
     VersionBadge,
 } from "@/components/ui";
+import { ArrangeBar, ArrangeButton, ArrangeSection, HiddenTray } from "@/components/ui/Arrange";
+import { LoadError } from "@/components/ui/LoadState";
 import { showToast, toast } from "@/components/ui/Toast";
+import { WorkLine } from "@/components/ui/WorkLine";
+import {
+    AddonBlock,
+    addonKind,
+    BackupChainV2,
+    CatalogsV2,
+    GivenToV2,
+    HealthStripV2,
+    healthSummary,
+    ManifestV2,
+    ProxyV2,
+    ResourcesV2,
+    type V2HealthCheck,
+} from "@/components/v2/AddonV2";
+import { V2Button, V2Status } from "@/components/v2/V2Bits";
+import { V2Box, V2DetailHead, type V2MenuItem } from "@/components/v2/V2Detail";
+import { V2TitleEdit } from "@/components/v2/V2TitleEdit";
 import { decodeAddonConfig } from "@/lib/addonConfig";
 import type { StremioAddon } from "@/lib/api";
 import { type Addon, api, type Group } from "@/lib/api";
+import { usePageArrangement, usePageDesign } from "@/lib/arrange";
 import { copyToClipboard } from "@/lib/clipboard";
 import { readErrorMessage, readErrorName } from "@/lib/errors";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLayoutMode } from "@/lib/layout-mode";
+import { formatRelativeTime } from "@/lib/relativeTime";
 import { configKindOf, type SharedPeer, sharedConfigPeers } from "@/lib/sharedConfig";
 import type { StremioCatalog, StremioManifest, StremioResource } from "@/lib/stremio-manifest";
+
+// v2 sections, in their default order (each can be moved, folded or hidden).
+const ADDON_V2_KEYS = ["given", "gives", "health", "address"];
+const ADDON_V2_LABELS: Record<string, string> = {
+    address: "Address and proxy",
+    given: "Given to",
+    gives: "What it gives",
+    health: "Health",
+};
 
 // Helper to compute configure URL from manifest URL
 function getConfigureUrl(addon: Pick<Addon, "manifestUrl" | "url"> | null): string | null {
@@ -220,7 +264,38 @@ interface ManifestUrlInputProps {
     value: string;
 }
 
+// Makes its children reachable by the TV remote (OK = onEnter); a no-op wrapper elsewhere.
+function TVWrap({
+    isTV,
+    onEnter,
+    className,
+    focusKey,
+    children,
+}: {
+    isTV: boolean;
+    onEnter: () => void;
+    className?: string;
+    focusKey?: string;
+    children: ReactNode;
+}) {
+    return isTV ? (
+        <TVFocusable className={className} focusKey={focusKey} onEnterPress={onEnter}>
+            {children}
+        </TVFocusable>
+    ) : (
+        children
+    );
+}
+
+// TV: the remote starts on Reload, not on the Active switch before it.
+const ADDON_RELOAD_KEY = "addon-reload";
+function AddonTVPage({ children }: { children: ReactNode }) {
+    return <TVPageProvider initialFocusKey={ADDON_RELOAD_KEY}>{children}</TVPageProvider>;
+}
+
 function ManifestUrlInput({ value, onSave }: ManifestUrlInputProps) {
+    const isTV = useIsTV();
+    const inputRef = useRef<HTMLInputElement>(null);
     const [isFocused, setIsFocused] = useState(false);
     const [localValue, setLocalValue] = useState(value);
     const [currentSavedUrl, setCurrentSavedUrl] = useState(value);
@@ -365,37 +440,39 @@ function ManifestUrlInput({ value, onSave }: ManifestUrlInputProps) {
         urlBeforeLastUpdate !== currentSavedUrl;
 
     return (
-        <div
-            className={`flex flex-1 items-center gap-3 rounded-xl border bg-surface-hover p-3 transition-all ${
-                isFocused ? "border-theme-secondary" : "border-default"
-            } ${isSaving ? "opacity-70" : ""}`}
-        >
-            <LinkIcon className="h-5 w-5 shrink-0 text-muted" />
-            <input
-                aria-label="Manifest URL"
-                className="flex-1 bg-transparent text-default placeholder:text-subtle disabled:cursor-not-allowed"
-                disabled={isSaving}
-                onBlur={handleBlur}
-                onChange={(e) => setLocalValue(e.target.value)}
-                onFocus={() => setIsFocused(true)}
-                placeholder="Enter manifest URL (e.g., https://example.com/manifest.json)"
-                style={{ border: "none", boxShadow: "none", outline: "none" }}
-                value={localValue}
-            />
-            {isSaving && (
-                <div className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-            )}
-            {!isSaving && canRevert && (
-                <button
-                    className="shrink-0 rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-default"
-                    onClick={handleRevert}
-                    title={`Revert to: ${urlBeforeLastUpdate.slice(0, 40)}${urlBeforeLastUpdate.length > 40 ? "..." : ""}`}
-                    type="button"
-                >
-                    <ArrowUturnLeftIcon className="h-4 w-4" />
-                </button>
-            )}
-        </div>
+        <TVWrap className="flex flex-1" isTV={isTV} onEnter={() => inputRef.current?.focus()}>
+            <div
+                className={`flex flex-1 items-center gap-3 rounded-xl border bg-surface-hover p-3 transition-all ${
+                    isFocused ? "border-theme-secondary" : "border-default"
+                } ${isSaving ? "opacity-70" : ""}`}
+            >
+                <LinkIcon className="h-5 w-5 shrink-0 text-muted" />
+                <input
+                    className="flex-1 bg-transparent text-default placeholder:text-subtle disabled:cursor-not-allowed"
+                    disabled={isSaving}
+                    onBlur={handleBlur}
+                    onChange={(e) => setLocalValue(e.target.value)}
+                    onFocus={() => setIsFocused(true)}
+                    placeholder="Enter manifest URL (e.g., https://example.com/manifest.json)"
+                    ref={inputRef}
+                    style={{ border: "none", boxShadow: "none", outline: "none" }}
+                    value={localValue}
+                />
+                {isSaving && (
+                    <div className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
+                )}
+                {!isSaving && canRevert && (
+                    <button
+                        className="shrink-0 rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-default"
+                        onClick={handleRevert}
+                        title={`Revert to: ${urlBeforeLastUpdate.slice(0, 40)}${urlBeforeLastUpdate.length > 40 ? "..." : ""}`}
+                        type="button"
+                    >
+                        <ArrowUturnLeftIcon className="h-4 w-4" />
+                    </button>
+                )}
+            </div>
+        </TVWrap>
     );
 }
 
@@ -409,6 +486,7 @@ function SortableCatalogItem({
     isSelected: boolean;
     onToggle: () => void;
 }) {
+    const isTV = useIsTV();
     const key = getCatalogKey(catalog);
     const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
         id: key || "",
@@ -416,67 +494,69 @@ function SortableCatalogItem({
 
     const style = {
         opacity: isDragging ? 0 : 1,
-        transform: CSS.Transform.toString(transform),
+        transform: CSS.Translate.toString(transform),
         transition: isDragging ? "none" : transition,
         zIndex: isDragging ? 100 : undefined,
     } as React.CSSProperties;
 
     return (
-        <motion.div
-            className={`group flex cursor-pointer items-center gap-3 rounded-xl border border-default bg-surface-hover p-3 transition-all duration-200 hover:border-primary hover:bg-surface ${
-                isDragging ? "shadow-lg ring-2 ring-primary" : ""
-            }`}
-            ref={setNodeRef}
-            style={style}
-        >
-            {/* Drag handle */}
-            <button
-                aria-label="Drag to reorder"
-                type="button"
-                {...attributes}
-                {...listeners}
-                className="cursor-grab rounded border-0 bg-transparent p-0 p-1 hover:bg-surface-hover active:cursor-grabbing"
-                onClick={(e) => e.stopPropagation()}
-                style={{ touchAction: "none" }}
-            >
-                <Bars3Icon className="h-5 w-5 text-subtle" />
-            </button>
-
-            {/* Content */}
-            <button
-                className="w-full min-w-0 flex-1 border-0 bg-transparent p-0 text-left"
-                onClick={onToggle}
-                type="button"
-            >
-                <div className="flex items-center gap-2">
-                    <span
-                        className={`truncate font-medium ${isSelected ? "text-default" : "text-subtle group-hover:text-default"}`}
-                    >
-                        {catalog.name || catalog.id}
-                    </span>
-                    <span className="rounded-full border border-primary/20 bg-primary-muted px-2 py-0.5 font-medium text-[10px] text-primary">
-                        {catalog.type}
-                    </span>
-                </div>
-            </button>
-
-            {/* Selection indicator circle */}
-            <div
-                className={`flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border-2 transition-all duration-200 ${
-                    isSelected
-                        ? "border-primary bg-primary"
-                        : "border-default group-hover:border-primary/50"
+        <TVWrap isTV={isTV} onEnter={onToggle}>
+            <motion.div
+                className={`group flex cursor-pointer items-center gap-3 rounded-xl border border-default bg-surface-hover p-3 transition-all duration-200 hover:border-primary hover:bg-surface ${
+                    isDragging ? "shadow-lg ring-2 ring-primary" : ""
                 }`}
+                ref={setNodeRef}
+                style={style}
             >
-                {isSelected && (
-                    <motion.div
-                        animate={{ scale: 1 }}
-                        className="h-2 w-2 rounded-full bg-white"
-                        initial={{ scale: 0 }}
-                    />
-                )}
-            </div>
-        </motion.div>
+                {/* Drag handle */}
+                <button
+                    aria-label="Drag to reorder catalog"
+                    type="button"
+                    {...attributes}
+                    {...listeners}
+                    className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
+                    style={{ touchAction: "none" }}
+                >
+                    <Bars3Icon className="h-5 w-5 text-subtle" />
+                </button>
+
+                {/* Content */}
+                <button
+                    aria-pressed={isSelected}
+                    className="min-w-0 flex-1"
+                    onClick={onToggle}
+                    type="button"
+                >
+                    <div className="flex items-center gap-2">
+                        <span
+                            className={`truncate font-medium ${isSelected ? "text-default" : "text-subtle group-hover:text-default"}`}
+                        >
+                            {catalog.name || catalog.id}
+                        </span>
+                        <span className="rounded-full border border-primary/20 bg-primary-muted px-2 py-0.5 font-medium text-[10px] text-primary">
+                            {catalog.type}
+                        </span>
+                    </div>
+                </button>
+
+                {/* Selection indicator circle */}
+                <div
+                    className={`flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border-2 transition-all duration-200 ${
+                        isSelected
+                            ? "border-primary-solid bg-primary-solid"
+                            : "border-default group-hover:border-primary/50"
+                    }`}
+                >
+                    {isSelected && (
+                        <motion.div
+                            animate={{ scale: 1 }}
+                            className="h-2 w-2 rounded-full bg-white"
+                            initial={{ scale: 0 }}
+                        />
+                    )}
+                </div>
+            </motion.div>
+        </TVWrap>
     );
 }
 
@@ -485,6 +565,13 @@ export default function AddonDetailPage() {
     const { layoutMode } = useLayoutMode();
     const params = useParams();
     const router = useRouter();
+    const isTV = useIsTV();
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
+    const Wrapper = isTV ? AddonTVPage : Fragment;
+    const addonArrange = usePageArrangement("addon", ADDON_V2_KEYS, { defaultFolded: ["address"] });
+    // How the last run of health checks reads ("online for 50 checks in a row"), reported by the v2 Health section.
+    const [healthMeta, setHealthMeta] = useState("");
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
     const [isAddToGroupModalOpen, setIsAddToGroupModalOpen] = useState(false);
@@ -925,7 +1012,7 @@ export default function AddonDetailPage() {
             return !catalogHasSearch(c);
         });
 
-        // Search catalogs: any catalog with search functionality (even if it has other extras)
+        // Search catalogs catalog with search functionality (even if it has other extras)
         const searchCatalogs = catalogs.filter((c) => {
             if (!c || typeof c !== "object") {
                 return false;
@@ -1457,11 +1544,7 @@ export default function AddonDetailPage() {
             <>
                 {layoutMode !== "nebula" && <Header title="Error" />}
                 <div className="p-8">
-                    <div className="flex h-40 flex-col items-center justify-center gap-4 md:h-64">
-                        <p className="text-error text-lg">Failed to load addon</p>
-                        <p className="text-sm text-subtle">{error.message}</p>
-                        <Button onClick={() => window.location.reload()}>Retry</Button>
-                    </div>
+                    <LoadError error={error} what="this addon" />
                 </div>
             </>
         );
@@ -1485,64 +1568,553 @@ export default function AddonDetailPage() {
 
     const anyAddon = addon;
 
+    const resetResourcesToManifest = () => {
+        const manifest = originalManifestData || manifestData;
+        const manifestResources = manifest?.resources || [];
+        const resourceNames = manifestResources
+            .map((r) => (typeof r === "string" ? r : r.name))
+            .filter((name): name is string => !!name);
+
+        const hasSearch = (manifest?.catalogs || []).some((c) =>
+            c.extra?.some((e) => e.name === "search")
+        );
+        if (hasSearch && !resourceNames.includes("search")) {
+            resourceNames.push("search");
+        }
+
+        const newSet = new Set<string>(resourceNames);
+        setSelectedResources(newSet);
+        autoSaveResources(newSet);
+        showToast.info("Resources reset to manifest defaults");
+    };
+
+    const resetCatalogsToManifest = () => {
+        const manifest = originalManifestData || manifestData;
+        const catalogs = manifest?.catalogs || [];
+
+        const regularCatalogs = catalogs.filter((c) => {
+            if (!c || typeof c !== "object") {
+                return true;
+            }
+            return !catalogHasSearch(c);
+        });
+        const searchCatalogs = catalogs.filter((c) => {
+            if (!c || typeof c !== "object") {
+                return false;
+            }
+            return catalogHasSearch(c);
+        });
+
+        setOrderedRegularCatalogs(regularCatalogs);
+        setOrderedSearchCatalogs(searchCatalogs);
+
+        const allKeys = new Set<string>(
+            catalogs
+                .map((c: Parameters<typeof getCatalogKey>[0]) => getCatalogKey(c))
+                .filter(Boolean)
+        );
+        setSelectedCatalogs(allKeys);
+        autoSaveCatalogs(allKeys, regularCatalogs, searchCatalogs);
+        showToast.info("Catalogs reset to manifest defaults");
+    };
+
     const detailActions = (
         <div className="flex flex-wrap items-center justify-end gap-3">
-            <div className="flex items-center gap-2">
-                <span className="text-muted text-sm">Active</span>
-                <ToggleSwitch
-                    checked={addon.isActive !== false}
-                    disabled={isTogglingStatus}
-                    onChange={handleToggleStatus}
-                    size="sm"
-                    title="Activate addon"
-                />
-            </div>
-            <Button
-                isLoading={isReloading}
-                leftIcon={
-                    <ArrowPathIcon className={`h-5 w-5 ${isReloading ? "animate-spin" : ""}`} />
-                }
-                onClick={handleReload}
-                variant="glass"
+            <TVWrap
+                isTV={isTV}
+                onEnter={() => {
+                    if (!isTogglingStatus) {
+                        handleToggleStatus();
+                    }
+                }}
             >
-                Reload Addon
-            </Button>
-            {getConfigureUrl(addon) && (
+                <div className="flex items-center gap-2">
+                    <span className="text-muted text-sm">Active</span>
+                    <ToggleSwitch
+                        checked={addon.isActive !== false}
+                        disabled={isTogglingStatus}
+                        onChange={handleToggleStatus}
+                        size="sm"
+                    />
+                </div>
+            </TVWrap>
+            <TVWrap focusKey={ADDON_RELOAD_KEY} isTV={isTV} onEnter={handleReload}>
                 <Button
-                    leftIcon={<Cog6ToothIcon className="h-5 w-5" />}
-                    onClick={() => {
-                        const configUrl = getConfigureUrl(addon);
-                        if (configUrl) {
-                            window.open(configUrl, "_blank", "noopener,noreferrer");
-                        }
-                    }}
+                    isLoading={isReloading}
+                    leftIcon={
+                        <ArrowPathIcon className={`h-5 w-5 ${isReloading ? "animate-spin" : ""}`} />
+                    }
+                    onClick={handleReload}
                     variant="glass"
                 >
-                    Configure
+                    Reload Addon
                 </Button>
+            </TVWrap>
+            {getConfigureUrl(addon) && (
+                <TVWrap
+                    isTV={isTV}
+                    onEnter={() => {
+                        const u = getConfigureUrl(addon);
+                        if (u && /^https?:\/\//i.test(u)) {
+                            window.open(u, "_blank", "noopener,noreferrer");
+                        }
+                    }}
+                >
+                    <Button
+                        leftIcon={<Cog6ToothIcon className="h-5 w-5" />}
+                        onClick={() => {
+                            const configUrl = getConfigureUrl(addon);
+                            if (configUrl && /^https?:\/\//i.test(configUrl)) {
+                                window.open(configUrl, "_blank", "noopener,noreferrer");
+                            }
+                        }}
+                        variant="glass"
+                    >
+                        Configure
+                    </Button>
+                </TVWrap>
             )}
-            <Button
-                leftIcon={<ArrowUturnLeftIcon className="h-5 w-5" />}
-                onClick={handleResetToManifest}
-                variant="glass"
-            >
-                Reset
-            </Button>
-            <Button
-                leftIcon={<TrashIcon className="h-5 w-5" />}
-                onClick={() => setIsDeleteModalOpen(true)}
-                variant="danger"
-            >
-                Delete
-            </Button>
+            <TVWrap isTV={isTV} onEnter={handleResetToManifest}>
+                <Button
+                    leftIcon={<ArrowUturnLeftIcon className="h-5 w-5" />}
+                    onClick={handleResetToManifest}
+                    variant="glass"
+                >
+                    Reset
+                </Button>
+            </TVWrap>
+            <TVWrap isTV={isTV} onEnter={() => setIsDeleteModalOpen(true)}>
+                <Button
+                    leftIcon={<TrashIcon className="h-5 w-5" />}
+                    onClick={() => setIsDeleteModalOpen(true)}
+                    variant="danger"
+                >
+                    Delete
+                </Button>
+            </TVWrap>
         </div>
     );
 
-    return (
+    // ---- v2: the same data and handlers, drawn as the approved v2 page ----
+    const v2Url: string = anyAddon.url || anyAddon.manifestUrl || "";
+    const v2Groups = addon.groups || [];
+    const v2Rel = formatRelativeTime(addon.lastHealthCheck);
+    const v2Kind = addonKind(Array.from(selectedResources));
+    const v2Facts = [
+        v2Kind,
+        v2Rel ? `checked ${v2Rel.charAt(0).toLowerCase()}${v2Rel.slice(1)}` : null,
+        `given to ${v2Groups.length} group${v2Groups.length === 1 ? "" : "s"}`,
+    ]
+        .filter(Boolean)
+        .join(" · ");
+    const v2ResourceNames: string[] = allResources
+        .map((r: string | { name?: string }) => (typeof r === "string" ? r : r.name))
+        .filter((n): n is string => !!n);
+    const v2CatalogCount = orderedRegularCatalogs.length + orderedSearchCatalogs.length;
+    const v2SelectedCatalogCount = [...orderedRegularCatalogs, ...orderedSearchCatalogs].filter(
+        (c: Parameters<typeof getCatalogKey>[0]) => selectedCatalogs.has(getCatalogKey(c))
+    ).length;
+
+    const openEdit = () => {
+        setEditForm({
+            customLogo: addon.customLogo || "",
+            description: addon.description || "",
+            name: addon.name,
+        });
+        setIsEditModalOpen(true);
+    };
+    const handleResetResources = () => {
+        const manifest = originalManifestData || manifestData;
+        const resourceNames = (manifest?.resources || [])
+            .map((r: string | { name?: string }) => (typeof r === "string" ? r : r.name))
+            .filter((name): name is string => !!name);
+        const hasSearch = (manifest?.catalogs || []).some((c: { extra?: { name?: string }[] }) =>
+            c.extra?.some((e) => e.name === "search")
+        );
+        if (hasSearch && !resourceNames.includes("search")) {
+            resourceNames.push("search");
+        }
+        const newSet = new Set<string>(resourceNames);
+        setSelectedResources(newSet);
+        autoSaveResources(newSet);
+        showToast.info("Resources reset to manifest defaults");
+    };
+    const handleResetCatalogs = () => {
+        const manifest = originalManifestData || manifestData;
+        const catalogs = manifest?.catalogs || [];
+        const regularCatalogs = catalogs.filter((c: Parameters<typeof catalogHasSearch>[0]) =>
+            !c || typeof c !== "object" ? true : !catalogHasSearch(c)
+        );
+        const searchCatalogs = catalogs.filter((c: Parameters<typeof catalogHasSearch>[0]) =>
+            !c || typeof c !== "object" ? false : catalogHasSearch(c)
+        );
+        setOrderedRegularCatalogs(regularCatalogs);
+        setOrderedSearchCatalogs(searchCatalogs);
+        const allKeys = new Set<string>(
+            catalogs
+                .map((c: Parameters<typeof getCatalogKey>[0]) => getCatalogKey(c))
+                .filter(Boolean)
+        );
+        setSelectedCatalogs(allKeys);
+        autoSaveCatalogs(allKeys, regularCatalogs, searchCatalogs);
+        showToast.info("Catalogs reset to manifest defaults");
+    };
+    const handleCopyManifestUrl = async () => {
+        if (!v2Url) {
+            toast.error("No URL available to copy");
+            return;
+        }
+        try {
+            await copyToClipboard(v2Url);
+            toast.success("Copied to clipboard");
+        } catch {
+            toast.error("Failed to copy to clipboard");
+        }
+    };
+
+    const v2Menu: V2MenuItem[] = [
+        {
+            icon: <AdjustmentsHorizontalIcon className="h-4 w-4" />,
+            label: "Edit",
+            onClick: openEdit,
+        },
+        {
+            icon: <ArrowUturnLeftIcon className="h-4 w-4" />,
+            label: "Reset",
+            onClick: handleResetToManifest,
+        },
+        {
+            disabled: isTogglingStatus,
+            icon: <ClockIcon className="h-4 w-4" />,
+            label: addon.isActive === false ? "Switch on" : "Switch off",
+            onClick: handleToggleStatus,
+        },
+        {
+            danger: true,
+            icon: <TrashIcon className="h-4 w-4" />,
+            label: "Delete",
+            onClick: () => setIsDeleteModalOpen(true),
+        },
+    ];
+
+    const v2Status =
+        addon.isActive === false ? (
+            <V2Status tone="off">Switched off</V2Status>
+        ) : addon.lastHealthCheck ? (
+            addon.isOnline ? (
+                <V2Status tone="live">Online</V2Status>
+            ) : (
+                <V2Status tone="bad">Not answering</V2Status>
+            )
+        ) : (
+            <V2Status tone="off">Not checked yet</V2Status>
+        );
+
+    // The title and description change in place (pencil), saved with the same
+    // call the Edit window makes.
+    const saveTitle = async (patch: { name?: string; description?: string }) => {
+        try {
+            await api.updateAddon(addon.id, patch);
+            setAddon({ ...addon, ...patch });
+            toast.success("Addon updated successfully");
+            return true;
+        } catch (err) {
+            toast.error((err instanceof Error && err.message) || "Failed to update addon");
+            return false;
+        }
+    };
+
+    const v2Head = (
+        <V2TitleEdit
+            canEdit
+            description={addon.description}
+            label="name"
+            name={addon.name}
+            onSave={saveTitle}
+        >
+            {(edit) => (
+                <V2DetailHead
+                    actions={
+                        <>
+                            <ArrangeButton arrange={addonArrange} />
+                            {getConfigureUrl(addon) && (
+                                <V2Button
+                                    onClick={() => {
+                                        const u = getConfigureUrl(addon);
+                                        if (u && /^https?:\/\//i.test(u)) {
+                                            window.open(u, "_blank", "noopener,noreferrer");
+                                        }
+                                    }}
+                                >
+                                    Configure
+                                </V2Button>
+                            )}
+                            <V2Button
+                                disabled={isReloading}
+                                icon={
+                                    <ArrowPathIcon
+                                        className={`h-4 w-4 ${isReloading ? "animate-spin" : ""}`}
+                                    />
+                                }
+                                onClick={handleReload}
+                                primary
+                            >
+                                {isReloading ? "Reloading..." : "Reload"}
+                            </V2Button>
+                        </>
+                    }
+                    below={
+                        sharedPeers.length > 0 ? (
+                            <div
+                                className="flex items-start gap-2 rounded-xl border px-3 py-2.5 text-default text-sm"
+                                style={{
+                                    background:
+                                        "color-mix(in srgb, var(--color-warning) 10%, transparent)",
+                                    borderColor:
+                                        "color-mix(in srgb, var(--color-warning) 45%, transparent)",
+                                }}
+                            >
+                                <LinkIcon className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                                <p>
+                                    Same{" "}
+                                    {configKindOf(ownUrl, addon.name)
+                                        ? `${configKindOf(ownUrl, addon.name)} `
+                                        : ""}
+                                    configuration as{" "}
+                                    {sharedPeers.map((p, i) => (
+                                        <span key={p.id}>
+                                            {i > 0 &&
+                                                (i === sharedPeers.length - 1 ? " and " : ", ")}
+                                            <Link
+                                                className="font-medium text-primary hover:underline"
+                                                href={`/addons/${p.id}`}
+                                            >
+                                                {p.name}
+                                            </Link>
+                                        </span>
+                                    ))}
+                                    . Changing its settings changes{" "}
+                                    {sharedPeers.length > 1 ? "all of them" : "both"}. To keep them
+                                    apart, save it as a new configuration and paste the new link in
+                                    Address and proxy.
+                                </p>
+                            </div>
+                        ) : undefined
+                    }
+                    facts={v2Facts}
+                    lead={
+                        <button
+                            aria-label="Edit this addon"
+                            className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-[18px] border border-default bg-surface-elevated"
+                            onClick={openEdit}
+                            title="Edit this addon"
+                            type="button"
+                        >
+                            {addon.logo && !logoError ? (
+                                <img
+                                    alt={addon.name}
+                                    className="h-full w-full object-contain p-1.5"
+                                    height={64}
+                                    onErrorCapture={() => setLogoError(true)}
+                                    src={addon.logo}
+                                    width={64}
+                                />
+                            ) : (
+                                <PuzzlePieceIcon className="h-8 w-8 text-muted" />
+                            )}
+                        </button>
+                    }
+                    more={v2Menu}
+                    pill={
+                        addon.version ? (
+                            <VersionBadge size="sm" version={addon.version} />
+                        ) : undefined
+                    }
+                    status={
+                        <>
+                            {edit.description && (
+                                <div className="mb-0.5 min-w-0 basis-full">{edit.description}</div>
+                            )}
+                            {v2Status}
+                        </>
+                    }
+                    title={edit.title}
+                />
+            )}
+        </V2TitleEdit>
+    );
+
+    const v2Sections: Record<string, ReactNode> = {
+        address: (
+            <ArrangeSection
+                arrange={addonArrange}
+                id="address"
+                meta={`proxy ${anyAddon.proxyEnabled ? "on" : "off"}`}
+                title="Address and proxy"
+            >
+                <V2Box>
+                    <AddonBlock>
+                        <div className="mb-2.5 flex flex-wrap items-center gap-3">
+                            <b className="text-[14.5px]">Manifest address</b>
+                            <span className="flex-1 text-[12.5px] text-muted">
+                                Where this addon comes from
+                            </span>
+                            {loadingManifest && (
+                                <span className="flex items-center gap-2 text-subtle text-xs">
+                                    <span className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
+                                    Loading manifest...
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex min-w-[220px] flex-1">
+                                <ManifestUrlInput onSave={handleManifestUrlSave} value={v2Url} />
+                            </div>
+                            <V2Button
+                                icon={<DocumentDuplicateIcon className="h-4 w-4" />}
+                                label="Copy the manifest address"
+                                onClick={handleCopyManifestUrl}
+                            >
+                                Copy
+                            </V2Button>
+                            {decodeAddonConfig(v2Url) && (
+                                <V2Button
+                                    icon={<AdjustmentsHorizontalIcon className="h-4 w-4" />}
+                                    onClick={() => setShowConfigEditor(true)}
+                                >
+                                    Edit config
+                                </V2Button>
+                            )}
+                        </div>
+                    </AddonBlock>
+                    {(originalManifestData || manifestData) && (
+                        <AddonBlock>
+                            <ManifestV2
+                                json={JSON.stringify(originalManifestData ?? manifestData, null, 2)}
+                                lines={
+                                    originalManifestData && currentManifest
+                                        ? buildManifestUnifiedDiff(
+                                              originalManifestData,
+                                              currentManifest
+                                          )
+                                        : null
+                                }
+                                onToggle={() => setIsManifestExpanded((p: boolean) => !p)}
+                                open={isManifestExpanded}
+                            />
+                        </AddonBlock>
+                    )}
+                    <AddonBlock>
+                        <ProxyV2
+                            enabled={!!anyAddon.proxyEnabled}
+                            onCopy={() => {
+                                copyToClipboard(
+                                    proxyUrlFor(anyAddon.proxyUuid, anyAddon.proxyManifestUrl) || ""
+                                );
+                                toast.success("Copied to clipboard");
+                            }}
+                            onRegenerate={handleRegenerateProxyUuid}
+                            onToggle={handleToggleProxy}
+                            onVault={handleToggleVaultify}
+                            regenerating={isRegeneratingProxy}
+                            toggling={isTogglingProxy}
+                            url={proxyUrlFor(anyAddon.proxyUuid, anyAddon.proxyManifestUrl)}
+                            uuid={anyAddon.proxyUuid}
+                            vaultified={!!anyAddon.vaultified}
+                            vaulting={isVaultifying}
+                        />
+                    </AddonBlock>
+                </V2Box>
+                {showConfigEditor && (
+                    <AddonConfigModal
+                        addonName={addon.name}
+                        isOpen={showConfigEditor}
+                        key={v2Url}
+                        manifestUrl={v2Url}
+                        onClose={() => setShowConfigEditor(false)}
+                        onSave={handleManifestUrlSave}
+                    />
+                )}
+            </ArrangeSection>
+        ),
+        given: (
+            <ArrangeSection
+                arrange={addonArrange}
+                id="given"
+                meta={`${v2Groups.length} group${v2Groups.length === 1 ? "" : "s"} · ${totalUsers} ${totalUsers === 1 ? "person" : "people"}`}
+                title="Given to"
+            >
+                <GivenToV2
+                    groups={v2Groups.map((g) => ({
+                        color: (g as { color?: string }).color,
+                        colorIndex: (g as { colorIndex?: number }).colorIndex,
+                        id: g.id,
+                        name: g.name,
+                        users: g.users,
+                    }))}
+                    onAdd={() => setIsAddToGroupModalOpen(true)}
+                    onRemove={(g) => handleRemoveFromGroup(g.id, g.name)}
+                    onSync={async (g) => {
+                        try {
+                            await api.syncGroup(g.id);
+                            toast.success(`Synced ${g.name} successfully`);
+                        } catch (err) {
+                            toast.error(readErrorMessage(err, `Failed to sync ${g.name}`));
+                        }
+                    }}
+                />
+            </ArrangeSection>
+        ),
+        gives: (
+            <ArrangeSection
+                arrange={addonArrange}
+                id="gives"
+                meta={`${selectedResources.size} kind${selectedResources.size === 1 ? "" : "s"} · ${v2SelectedCatalogCount} of ${v2CatalogCount} catalogs`}
+                title="What it gives"
+            >
+                <ResourcesV2
+                    names={v2ResourceNames}
+                    onReset={handleResetResources}
+                    onToggle={handleResourceToggle}
+                    saving={isSavingResources}
+                    selected={selectedResources}
+                />
+                <CatalogsV2
+                    activeId={activeCatalogId}
+                    keyOf={getCatalogKey}
+                    onDragEnd={handleDragEnd}
+                    onDragStart={handleDragStart}
+                    onReset={handleResetCatalogs}
+                    onToggle={handleCatalogToggle}
+                    onToggleAll={(which) =>
+                        which === "regular" ? handleToggleAllRegular() : handleToggleAllSearch()
+                    }
+                    regular={orderedRegularCatalogs}
+                    saving={isSavingCatalogs}
+                    search={orderedSearchCatalogs}
+                    selected={selectedCatalogs}
+                    sensors={sensors}
+                />
+            </ArrangeSection>
+        ),
+        health: (
+            <ArrangeSection arrange={addonArrange} id="health" meta={healthMeta} title="Health">
+                <V2Box>
+                    <AddonHealthBackupV2
+                        addon={addon as unknown as V2ChainNode}
+                        addonId={params.id as string}
+                        onSummary={setHealthMeta}
+                        onUpdate={() => fetchAddon(true)}
+                    />
+                </V2Box>
+            </ArrangeSection>
+        ),
+    };
+
+    const v2Page = (
         <>
             {layoutMode !== "nebula" && (
                 <Header
-                    actions={detailActions}
                     title={
                         <Breadcrumbs
                             className="font-semibold text-xl"
@@ -1551,7 +2123,6 @@ export default function AddonDetailPage() {
                     }
                 />
             )}
-
             <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-8"}>
                 <div
                     className={layoutMode === "nebula" ? "mx-auto" : ""}
@@ -1561,983 +2132,1190 @@ export default function AddonDetailPage() {
                             : undefined
                     }
                 >
-                    {layoutMode === "nebula" && (
-                        <DetailToolbar
+                    {layoutMode === "nebula" && <NebulaPageHeading title="Addons" />}
+                    <ArrangeBar arrange={addonArrange} />
+                    {v2Head}
+                    {addonArrange.shown.map((key) => (
+                        <div className="mb-7" key={key}>
+                            {v2Sections[key]}
+                        </div>
+                    ))}
+                    <HiddenTray
+                        arrange={addonArrange}
+                        labelOf={(id) => ADDON_V2_LABELS[id] ?? id}
+                    />
+                </div>
+            </div>
+        </>
+    );
+
+    return (
+        <Wrapper>
+            {v2 ? (
+                v2Page
+            ) : (
+                <>
+                    {layoutMode !== "nebula" && (
+                        <Header
                             actions={detailActions}
-                            backHref="/addons"
-                            backLabel="Addons"
-                            title={addon.name}
+                            title={
+                                <Breadcrumbs
+                                    className="font-semibold text-xl"
+                                    items={[
+                                        { href: "/addons", label: "Addons" },
+                                        { label: addon.name },
+                                    ]}
+                                />
+                            }
                         />
                     )}
-                    {/* Hero Section */}
-                    <PageSection className="mb-8">
-                        <Card className="profile-hero" padding="lg">
-                            <div className="relative">
-                                <div className="profile-hero-layout flex flex-col items-start gap-4 sm:flex-row sm:gap-6">
-                                    {/* Addon Logo - Large and clickable */}
-                                    <motion.div
-                                        animate={{ opacity: 1, scale: 1 }}
-                                        className="profile-hero-avatar relative shrink-0"
-                                        initial={false}
-                                        transition={{ stiffness: 200, type: "spring" }}
-                                    >
-                                        <button
-                                            aria-label="Edit addon appearance"
-                                            className="cursor-pointer transition-transform hover:scale-105"
-                                            onClick={() => {
-                                                setEditForm({
-                                                    customLogo: addon.customLogo || "",
-                                                    description: addon.description || "",
-                                                    name: addon.name,
-                                                });
-                                                setIsEditModalOpen(true);
-                                            }}
-                                            type="button"
-                                        >
-                                            <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded-2xl border-2 border-default bg-surface shadow-lg">
-                                                {addon.logo && !logoError ? (
-                                                    /* biome-ignore lint/a11y/noNoninteractiveElementInteractions: Image load failures choose fallback artwork; this is not a user action. */
-                                                    <img
-                                                        alt={addon.name}
-                                                        className="h-full w-full object-contain p-2"
-                                                        height={96}
-                                                        onError={() => setLogoError(true)}
-                                                        src={addon.logo}
-                                                        width={96}
-                                                    />
-                                                ) : (
-                                                    <PuzzlePieceIcon className="h-12 w-12 text-primary" />
-                                                )}
-                                            </div>
-                                        </button>
-                                    </motion.div>
 
-                                    {/* Info */}
-                                    <div className="min-w-0 flex-1">
-                                        {/* Name with version badge */}
-                                        <div className="mb-1 flex flex-wrap items-center gap-2">
-                                            <InlineEdit
-                                                className="font-bold text-2xl"
-                                                maxLength={50}
-                                                onSave={handleNameUpdate}
-                                                placeholder="Enter addon name..."
-                                                value={addon.name}
-                                            />
-                                            {addon.version && (
-                                                <VersionBadge size="sm" version={addon.version} />
-                                            )}
-                                            {addon.lastHealthCheck && (
-                                                <div
-                                                    className={`h-2.5 w-2.5 rounded-full ${addon.isOnline ? "bg-success" : "bg-error"}`}
-                                                    title={addon.isOnline ? "Online" : "Offline"}
-                                                />
-                                            )}
-                                            {getConfigureUrl(addon) && (
-                                                <button
-                                                    className="rounded-lg p-1.5 transition-colors hover:bg-surface-hover"
-                                                    onClick={() => {
-                                                        const configUrl = getConfigureUrl(addon);
-                                                        if (configUrl) {
-                                                            window.open(
-                                                                configUrl,
-                                                                "_blank",
-                                                                "noopener,noreferrer"
-                                                            );
-                                                        }
-                                                    }}
-                                                    title="Open configure page"
-                                                    type="button"
-                                                >
-                                                    <Cog6ToothIcon className="h-5 w-5 text-muted" />
-                                                </button>
-                                            )}
-                                        </div>
-                                        <div className="mb-4">
-                                            <InlineEdit
-                                                className="profile-description text-muted"
-                                                maxLength={200}
-                                                onSave={handleDescriptionUpdate}
-                                                placeholder="Enter description..."
-                                                value={addon.description || undefined}
-                                            />
-                                        </div>
-
-                                        {/* Quick stats row */}
-                                        <div className="flex flex-wrap items-center gap-6">
-                                            <div className="flex items-center gap-2">
-                                                <UsersIcon className="h-5 w-5 text-secondary" />
-                                                <span className="font-medium text-default">
-                                                    {totalUsers}
-                                                </span>
-                                                <span className="text-muted">
-                                                    user{totalUsers === 1 ? "" : "s"}
-                                                </span>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <FolderIcon className="h-5 w-5 text-secondary" />
-                                                <span className="font-medium text-default">
-                                                    {addon.groups?.length || 0}
-                                                </span>
-                                                <span className="text-muted">
-                                                    group{addon.groups?.length === 1 ? "" : "s"}
-                                                </span>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <PuzzlePieceIcon className="h-5 w-5 text-secondary" />
-                                                <span className="font-medium text-default">
-                                                    {selectedResources.size}
-                                                </span>
-                                                <span className="text-muted">
-                                                    resource
-                                                    {selectedResources.size === 1 ? "" : "s"}
-                                                </span>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <CalendarIcon className="h-5 w-5 text-secondary" />
-                                                <span className="text-muted">
-                                                    Created:{" "}
-                                                    {addon.createdAt
-                                                        ? new Date(
-                                                              addon.createdAt
-                                                          ).toLocaleDateString()
-                                                        : "Unknown"}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </Card>
-                    </PageSection>
-
-                    {/* Manifest URL Section */}
-                    <PageSection className="mb-8" delay={0.1}>
-                        <Card padding="lg">
-                            {sharedPeers.length > 0 && addon && (
-                                <div
-                                    className="mb-4 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-default text-sm"
-                                    style={{
-                                        background:
-                                            "color-mix(in srgb, var(--color-warning) 10%, transparent)",
-                                        borderColor:
-                                            "color-mix(in srgb, var(--color-warning) 45%, transparent)",
-                                    }}
-                                >
-                                    <LinkIcon className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-                                    <p>
-                                        Same{" "}
-                                        {configKindOf(ownUrl, addon.name)
-                                            ? `${configKindOf(ownUrl, addon.name)} `
-                                            : ""}
-                                        configuration as{" "}
-                                        {sharedPeers.map((p, i) => (
-                                            <span key={p.id}>
-                                                {i > 0 &&
-                                                    (i === sharedPeers.length - 1 ? " and " : ", ")}
-                                                <Link
-                                                    className="font-medium text-primary hover:underline"
-                                                    href={`/addons/${p.id}`}
-                                                >
-                                                    {p.name}
-                                                </Link>
-                                            </span>
-                                        ))}
-                                        . Changing its settings changes{" "}
-                                        {sharedPeers.length > 1 ? "all of them" : "both"}. To keep
-                                        them apart, save it as a new configuration and paste the new
-                                        link below.
-                                    </p>
-                                </div>
+                    <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-8"}>
+                        <div
+                            className={layoutMode === "nebula" ? "mx-auto" : ""}
+                            style={
+                                layoutMode === "nebula"
+                                    ? { maxWidth: "min(120rem, 92vw)" }
+                                    : undefined
+                            }
+                        >
+                            {layoutMode === "nebula" && (
+                                <NebulaPageHeading
+                                    actions={detailActions}
+                                    subtitle="Addons"
+                                    title={addon.name}
+                                />
                             )}
-                            <div className="mb-4 flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/20">
-                                        <LinkIcon className="h-5 w-5 text-blue-400" />
+                            {/* Hero Section */}
+                            <PageSection className="mb-8">
+                                <Card padding="lg">
+                                    <div className="relative">
+                                        <div className="flex items-start gap-6">
+                                            {/* Addon Logo - Large and clickable */}
+                                            <motion.div
+                                                animate={{ opacity: 1, scale: 1 }}
+                                                className="relative shrink-0"
+                                                initial={{ opacity: 0, scale: 0.8 }}
+                                                transition={{ stiffness: 200, type: "spring" }}
+                                            >
+                                                <TVWrap
+                                                    isTV={isTV}
+                                                    onEnter={() => {
+                                                        setEditForm({
+                                                            customLogo: addon.customLogo || "",
+                                                            description: addon.description || "",
+                                                            name: addon.name,
+                                                        });
+                                                        setIsEditModalOpen(true);
+                                                    }}
+                                                >
+                                                    <button
+                                                        aria-label="Change addon logo"
+                                                        className="cursor-pointer transition-transform hover:scale-105"
+                                                        onClick={() => {
+                                                            setEditForm({
+                                                                customLogo: addon.customLogo || "",
+                                                                description:
+                                                                    addon.description || "",
+                                                                name: addon.name,
+                                                            });
+                                                            setIsEditModalOpen(true);
+                                                        }}
+                                                        type="button"
+                                                    >
+                                                        <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded-2xl border-2 border-default bg-surface shadow-lg">
+                                                            {addon.logo && !logoError ? (
+                                                                <img
+                                                                    alt={addon.name}
+                                                                    className="h-full w-full object-contain p-2"
+                                                                    height={64}
+                                                                    onErrorCapture={() =>
+                                                                        setLogoError(true)
+                                                                    }
+                                                                    src={addon.logo}
+                                                                    width={64}
+                                                                />
+                                                            ) : (
+                                                                <PuzzlePieceIcon className="h-12 w-12 text-primary" />
+                                                            )}
+                                                        </div>
+                                                    </button>
+                                                </TVWrap>
+                                            </motion.div>
+
+                                            {/* Info */}
+                                            <div className="min-w-0 flex-1">
+                                                {/* Name with version badge */}
+                                                <div className="mb-1 flex flex-wrap items-center gap-2">
+                                                    <InlineEdit
+                                                        className="font-bold text-2xl"
+                                                        maxLength={50}
+                                                        onSave={handleNameUpdate}
+                                                        placeholder="Enter addon name..."
+                                                        value={addon.name}
+                                                    />
+                                                    {addon.version && (
+                                                        <VersionBadge
+                                                            size="sm"
+                                                            version={addon.version}
+                                                        />
+                                                    )}
+                                                    {addon.lastHealthCheck && (
+                                                        <div
+                                                            className={`h-2.5 w-2.5 rounded-full ${addon.isOnline ? "bg-success" : "bg-error"}`}
+                                                            title={
+                                                                addon.isOnline
+                                                                    ? "Online"
+                                                                    : "Offline"
+                                                            }
+                                                        />
+                                                    )}
+                                                    {getConfigureUrl(addon) && (
+                                                        <TVWrap
+                                                            isTV={isTV}
+                                                            onEnter={() => {
+                                                                const u = getConfigureUrl(addon);
+                                                                if (u && /^https?:\/\//i.test(u)) {
+                                                                    window.open(
+                                                                        u,
+                                                                        "_blank",
+                                                                        "noopener,noreferrer"
+                                                                    );
+                                                                }
+                                                            }}
+                                                        >
+                                                            <button
+                                                                className="rounded-lg p-1.5 transition-colors hover:bg-surface-hover"
+                                                                onClick={() => {
+                                                                    const configUrl =
+                                                                        getConfigureUrl(addon);
+                                                                    if (
+                                                                        configUrl &&
+                                                                        /^https?:\/\//i.test(
+                                                                            configUrl
+                                                                        )
+                                                                    ) {
+                                                                        window.open(
+                                                                            configUrl,
+                                                                            "_blank",
+                                                                            "noopener,noreferrer"
+                                                                        );
+                                                                    }
+                                                                }}
+                                                                title="Open configure page"
+                                                                type="button"
+                                                            >
+                                                                <Cog6ToothIcon className="h-5 w-5 text-muted" />
+                                                            </button>
+                                                        </TVWrap>
+                                                    )}
+                                                </div>
+                                                <div className="mb-4">
+                                                    <InlineEdit
+                                                        className="text-muted"
+                                                        maxLength={200}
+                                                        onSave={handleDescriptionUpdate}
+                                                        placeholder="Enter description..."
+                                                        value={addon.description || undefined}
+                                                    />
+                                                </div>
+
+                                                {/* Quick stats row */}
+                                                <div className="flex flex-wrap items-center gap-6">
+                                                    <div className="flex items-center gap-2">
+                                                        <UsersIcon className="h-5 w-5 text-secondary" />
+                                                        <span className="font-medium text-default">
+                                                            {totalUsers}
+                                                        </span>
+                                                        <span className="text-muted">
+                                                            user{totalUsers === 1 ? "" : "s"}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <FolderIcon className="h-5 w-5 text-secondary" />
+                                                        <span className="font-medium text-default">
+                                                            {addon.groups?.length || 0}
+                                                        </span>
+                                                        <span className="text-muted">
+                                                            group
+                                                            {addon.groups?.length === 1 ? "" : "s"}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <PuzzlePieceIcon className="h-5 w-5 text-secondary" />
+                                                        <span className="font-medium text-default">
+                                                            {selectedResources.size}
+                                                        </span>
+                                                        <span className="text-muted">
+                                                            resource
+                                                            {selectedResources.size === 1
+                                                                ? ""
+                                                                : "s"}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <CalendarIcon className="h-5 w-5 text-secondary" />
+                                                        <span className="text-muted">
+                                                            Created:{" "}
+                                                            {addon.createdAt
+                                                                ? new Date(
+                                                                      addon.createdAt
+                                                                  ).toLocaleDateString()
+                                                                : "Unknown"}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
                                     </div>
-                                    <div>
-                                        <h3 className="font-semibold text-default text-lg">
-                                            Manifest URL
-                                        </h3>
-                                        <p className="text-muted text-sm">
-                                            The source URL for this addon
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    {loadingManifest && (
-                                        <div className="flex items-center gap-2 text-subtle text-xs">
-                                            <div className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
-                                            Loading manifest...
+                                </Card>
+                            </PageSection>
+
+                            {/* Manifest URL Section */}
+                            <PageSection className="mb-8" delay={0.1}>
+                                <Card padding="lg">
+                                    {sharedPeers.length > 0 && addon && (
+                                        <div
+                                            className="mb-4 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-default text-sm"
+                                            style={{
+                                                background:
+                                                    "color-mix(in srgb, var(--color-warning) 10%, transparent)",
+                                                borderColor:
+                                                    "color-mix(in srgb, var(--color-warning) 45%, transparent)",
+                                            }}
+                                        >
+                                            <LinkIcon className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                                            <p>
+                                                Same{" "}
+                                                {configKindOf(ownUrl, addon.name)
+                                                    ? `${configKindOf(ownUrl, addon.name)} `
+                                                    : ""}
+                                                configuration as{" "}
+                                                {sharedPeers.map((p, i) => (
+                                                    <span key={p.id}>
+                                                        {i > 0 &&
+                                                            (i === sharedPeers.length - 1
+                                                                ? " and "
+                                                                : ", ")}
+                                                        <TVLink
+                                                            className="font-medium text-primary hover:underline"
+                                                            href={`/addons/${p.id}`}
+                                                        >
+                                                            {p.name}
+                                                        </TVLink>
+                                                    </span>
+                                                ))}
+                                                . Changing its settings changes{" "}
+                                                {sharedPeers.length > 1 ? "all of them" : "both"}.
+                                                To keep them apart, save it as a new configuration
+                                                and paste the new link below.
+                                            </p>
                                         </div>
                                     )}
-                                </div>
-                            </div>
+                                    <div className="mb-4 flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/20">
+                                                <LinkIcon className="h-5 w-5 text-blue-400" />
+                                            </div>
+                                            <div>
+                                                <h3 className="font-semibold text-default text-lg">
+                                                    Manifest URL
+                                                </h3>
+                                                <p className="text-muted text-sm">
+                                                    The source URL for this addon
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            {loadingManifest && (
+                                                <div className="flex items-center gap-2 text-subtle text-xs">
+                                                    <div className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
+                                                    Loading manifest...
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
 
-                            <div className="flex items-center gap-2">
-                                <ManifestUrlInput
-                                    onSave={handleManifestUrlSave}
-                                    value={addon.url || addon.manifestUrl || ""}
-                                />
-                                <Button
-                                    aria-label="Copy manifest URL"
-                                    onClick={async () => {
-                                        const url = addon.url || addon.manifestUrl;
-                                        if (url) {
-                                            try {
-                                                await copyToClipboard(url);
-                                                toast.success("Copied to clipboard");
-                                            } catch {
-                                                toast.error("Failed to copy to clipboard");
-                                            }
-                                        } else {
-                                            toast.error("No URL available to copy");
-                                        }
-                                    }}
-                                    size="sm"
-                                    variant="ghost"
-                                >
-                                    <DocumentDuplicateIcon className="h-4 w-4" />
-                                </Button>
-                                {/* Only rendered when the URL's config actually decodes into
+                                    <div className="flex items-center gap-2">
+                                        <ManifestUrlInput
+                                            onSave={handleManifestUrlSave}
+                                            value={addon.url || addon.manifestUrl || ""}
+                                        />
+                                        <TVWrap isTV={isTV} onEnter={handleCopyManifestUrl}>
+                                            <Button
+                                                onClick={async () => {
+                                                    const url = addon.url || addon.manifestUrl;
+                                                    if (url) {
+                                                        try {
+                                                            await copyToClipboard(url);
+                                                            toast.success("Copied to clipboard");
+                                                        } catch {
+                                                            toast.error(
+                                                                "Failed to copy to clipboard"
+                                                            );
+                                                        }
+                                                    } else {
+                                                        toast.error("No URL available to copy");
+                                                    }
+                                                }}
+                                                size="sm"
+                                                variant="ghost"
+                                            >
+                                                <DocumentDuplicateIcon className="h-4 w-4" />
+                                            </Button>
+                                        </TVWrap>
+                                        {/* Only rendered when the URL's config actually decodes into
                   editable fields. Opaque/encrypted configs (AIOStreams,
                   UUID-style hosted configs) get NO button here - the page's
                   existing top Configure action already opens the addon's
                   own external configure page, and duplicating that link
                   here was confirmed redundant. */}
-                                {(() => {
-                                    const u =
-                                        (addon as unknown as { url?: string }).url ||
-                                        addon.manifestUrl ||
-                                        "";
-                                    return decodeAddonConfig(u) ? (
-                                        <Button
-                                            onClick={() => setShowConfigEditor(true)}
-                                            size="sm"
-                                            title="Edit the settings stored inside this addon's install URL"
-                                            variant="secondary"
-                                        >
-                                            <AdjustmentsHorizontalIcon className="mr-1.5 h-4 w-4" />
-                                            Edit config
-                                        </Button>
-                                    ) : null;
-                                })()}
-                            </div>
-                            {/* key: remount on every open so the field state always starts
+                                        {(() => {
+                                            const u =
+                                                (addon as unknown as { url?: string }).url ||
+                                                addon.manifestUrl ||
+                                                "";
+                                            return decodeAddonConfig(u) ? (
+                                                <TVWrap
+                                                    isTV={isTV}
+                                                    onEnter={() => setShowConfigEditor(true)}
+                                                >
+                                                    <Button
+                                                        onClick={() => setShowConfigEditor(true)}
+                                                        size="sm"
+                                                        title="Edit the settings stored inside this addon's install URL"
+                                                        variant="secondary"
+                                                    >
+                                                        <AdjustmentsHorizontalIcon className="mr-1.5 h-4 w-4" />
+                                                        Edit config
+                                                    </Button>
+                                                </TVWrap>
+                                            ) : null;
+                                        })()}
+                                    </div>
+                                    {/* key: remount on every open so the field state always starts
                 from the CURRENT manifest URL, including right after a save.
                 Runtime addon objects carry both `url` and `manifestUrl`
                 (the server returns both for compatibility) - same
                 either-field read the rest of this page does, minus the
                 bare `any` casts. */}
-                            {showConfigEditor &&
-                                (() => {
-                                    const currentManifestUrl =
-                                        (addon as unknown as { url?: string }).url ||
-                                        addon.manifestUrl ||
-                                        "";
-                                    return (
-                                        <AddonConfigModal
-                                            addonName={addon.name}
-                                            isOpen={showConfigEditor}
-                                            key={currentManifestUrl}
-                                            manifestUrl={currentManifestUrl}
-                                            onClose={() => setShowConfigEditor(false)}
-                                            onSave={handleManifestUrlSave}
-                                        />
-                                    );
-                                })()}
-                        </Card>
-                    </PageSection>
-
-                    {/* Manifest Diff Section */}
-                    {(originalManifestData || manifestData) && (
-                        <PageSection className="mb-8" delay={0.15}>
-                            <Card padding="lg">
-                                <button
-                                    aria-expanded={isManifestExpanded}
-                                    className="flex w-full items-center justify-between gap-3"
-                                    onClick={() => setIsManifestExpanded((prev: boolean) => !prev)}
-                                    type="button"
-                                >
-                                    <div className="flex items-center gap-3">
-                                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/20">
-                                            <CodeBracketIcon className="h-5 w-5 text-amber-400" />
-                                        </div>
-                                        <div className="text-left">
-                                            <h3 className="font-semibold text-default text-lg">
-                                                Manifest
-                                            </h3>
-                                            <p className="text-muted text-sm">
-                                                {originalManifestData && currentManifest
-                                                    ? "Diff between original and current"
-                                                    : "Manifest JSON"}
-                                            </p>
-                                        </div>
-                                    </div>
-                                    <ChevronDownIcon
-                                        className={`h-5 w-5 text-muted transition-transform duration-200 ${isManifestExpanded ? "rotate-180" : ""}`}
-                                    />
-                                </button>
-
-                                <AnimatePresence>
-                                    {isManifestExpanded && (
-                                        <motion.div
-                                            animate={{ height: "auto", opacity: 1 }}
-                                            className="overflow-hidden"
-                                            exit={{ height: 0, opacity: 0 }}
-                                            initial={{ height: 0, opacity: 0 }}
-                                            transition={{ duration: 0.2 }}
-                                        >
-                                            <div className="mt-4">
-                                                {(() => {
-                                                    if (originalManifestData && currentManifest) {
-                                                        const lines = buildManifestUnifiedDiff(
-                                                            originalManifestData,
-                                                            currentManifest
-                                                        );
-                                                        const hasDiff = lines.some(
-                                                            (l) => l.type !== "same"
-                                                        );
-                                                        return (
-                                                            <>
-                                                                {!hasDiff && (
-                                                                    <p className="mb-2 text-subtle text-xs italic">
-                                                                        No differences — manifests
-                                                                        are identical.
-                                                                    </p>
-                                                                )}
-                                                                <pre className="max-h-[32rem] overflow-auto rounded-xl border border-default bg-surface p-4 font-mono text-xs leading-5">
-                                                                    {lines.map((line, i) => (
-                                                                        <span
-                                                                            className={`block ${
-                                                                                line.type === "del"
-                                                                                    ? "bg-red-500/10 text-red-400"
-                                                                                    : line.type ===
-                                                                                        "add"
-                                                                                      ? "bg-green-500/10 text-green-400"
-                                                                                      : "text-subtle"
-                                                                            }`}
-                                                                            key={i}
-                                                                        >
-                                                                            {line.type === "del"
-                                                                                ? "- "
-                                                                                : line.type ===
-                                                                                    "add"
-                                                                                  ? "+ "
-                                                                                  : "  "}
-                                                                            {line.text}
-                                                                        </span>
-                                                                    ))}
-                                                                </pre>
-                                                            </>
-                                                        );
-                                                    }
-
-                                                    // Only one available — show plain JSON
-                                                    const json = JSON.stringify(
-                                                        originalManifestData ?? manifestData,
-                                                        null,
-                                                        2
-                                                    );
-                                                    return (
-                                                        <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap break-all rounded-xl border border-default bg-surface p-4 font-mono text-subtle text-xs">
-                                                            {json}
-                                                        </pre>
-                                                    );
-                                                })()}
-                                            </div>
-                                        </motion.div>
-                                    )}
-                                </AnimatePresence>
-                            </Card>
-                        </PageSection>
-                    )}
-
-                    {/* Resources Section */}
-                    <PageSection className="mb-8" delay={0.2}>
-                        <Card padding="lg">
-                            <div className="detail-section-header mb-6 flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/20">
-                                        <CubeIcon className="h-5 w-5 text-purple-400" />
-                                    </div>
-                                    <div>
-                                        <h3 className="font-semibold text-default text-lg">
-                                            Resources
-                                        </h3>
-                                        <p className="text-muted text-sm">
-                                            Choose which resources this addon exposes
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="flex h-9 flex-shrink-0 items-center gap-2">
-                                    {isSavingResources && (
-                                        <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent text-muted" />
-                                    )}
-                                    <Button
-                                        leftIcon={<ArrowUturnLeftIcon className="h-4 w-4" />}
-                                        onClick={() => {
-                                            const manifest = originalManifestData || manifestData;
-                                            const manifestResources = manifest?.resources || [];
-                                            const resourceNames = manifestResources
-                                                .map((r: StremioResource) =>
-                                                    typeof r === "string" ? r : r.name
-                                                )
-                                                .filter(Boolean);
-
-                                            const hasSearch = (manifest?.catalogs || []).some((c) =>
-                                                c.extra?.some((e) => e.name === "search")
+                                    {showConfigEditor &&
+                                        (() => {
+                                            const currentManifestUrl =
+                                                (addon as unknown as { url?: string }).url ||
+                                                addon.manifestUrl ||
+                                                "";
+                                            return (
+                                                <AddonConfigModal
+                                                    addonName={addon.name}
+                                                    isOpen={showConfigEditor}
+                                                    key={currentManifestUrl}
+                                                    manifestUrl={currentManifestUrl}
+                                                    onClose={() => setShowConfigEditor(false)}
+                                                    onSave={handleManifestUrlSave}
+                                                />
                                             );
-                                            if (hasSearch && !resourceNames.includes("search")) {
-                                                resourceNames.push("search");
+                                        })()}
+                                </Card>
+                            </PageSection>
+
+                            {/* Manifest Diff Section */}
+                            {(originalManifestData || manifestData) && (
+                                <PageSection className="mb-8" delay={0.15}>
+                                    <Card padding="lg">
+                                        <TVWrap
+                                            isTV={isTV}
+                                            onEnter={() =>
+                                                setIsManifestExpanded((prev: boolean) => !prev)
                                             }
-
-                                            const newSet = new Set<string>(resourceNames);
-                                            setSelectedResources(newSet);
-                                            autoSaveResources(newSet);
-                                            showToast.info("Resources reset to manifest defaults");
-                                        }}
-                                        size="sm"
-                                        variant="ghost"
-                                    >
-                                        Reset
-                                    </Button>
-                                </div>
-                            </div>
-
-                            {allResources.length > 0 ? (
-                                <div className="flex flex-wrap gap-2">
-                                    {allResources.map((resource, index: number) => {
-                                        const name =
-                                            typeof resource === "string" ? resource : resource.name;
-                                        const isSelected = selectedResources.has(name);
-
-                                        return (
-                                            <motion.button
-                                                animate={{ opacity: 1, y: 0 }}
-                                                className={
-                                                    "group flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg border border-default bg-surface-hover px-3 py-2 transition-all duration-200 hover:border-primary hover:bg-surface"
+                                        >
+                                            <button
+                                                className="flex w-full items-center justify-between gap-3"
+                                                onClick={() =>
+                                                    setIsManifestExpanded((prev: boolean) => !prev)
                                                 }
-                                                initial={{ opacity: 0, y: 10 }}
-                                                key={`${name}-${index}`}
-                                                onClick={() => handleResourceToggle(name)}
-                                                transition={{ delay: index * 0.03 }}
+                                                type="button"
                                             >
-                                                {/* Content */}
-                                                <span
-                                                    className={`font-medium ${isSelected ? "text-default" : "text-subtle group-hover:text-default"}`}
-                                                >
-                                                    {name}
-                                                </span>
-
-                                                {/* Selection indicator circle */}
-                                                <div
-                                                    className={`flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full border-2 transition-all duration-200 ${
-                                                        isSelected
-                                                            ? "border-primary bg-primary"
-                                                            : "border-default group-hover:border-primary/50"
-                                                    }`}
-                                                >
-                                                    {isSelected && (
-                                                        <motion.div
-                                                            animate={{ scale: 1 }}
-                                                            className="h-1.5 w-1.5 rounded-full bg-white"
-                                                            initial={{ scale: 0 }}
-                                                        />
-                                                    )}
-                                                </div>
-                                            </motion.button>
-                                        );
-                                    })}
-                                </div>
-                            ) : (
-                                <p className="text-sm text-subtle">No resources available</p>
-                            )}
-                        </Card>
-                    </PageSection>
-
-                    {/* Catalogs Section */}
-                    <PageSection className="mb-8" delay={0.3}>
-                        <Card padding="lg">
-                            <div className="detail-section-header mb-6 flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-green-500/20">
-                                        <BookOpenIcon className="h-5 w-5 text-green-400" />
-                                    </div>
-                                    <div>
-                                        <h3 className="font-semibold text-default text-lg">
-                                            Catalogs
-                                        </h3>
-                                        <p className="text-muted text-sm">
-                                            Select and reorder catalogs
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="flex h-9 flex-shrink-0 items-center gap-2">
-                                    {isSavingCatalogs && (
-                                        <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent text-muted" />
-                                    )}
-                                    <Button
-                                        leftIcon={<ArrowUturnLeftIcon className="h-4 w-4" />}
-                                        onClick={() => {
-                                            const manifest = originalManifestData || manifestData;
-                                            const catalogs = manifest?.catalogs || [];
-
-                                            const regularCatalogs = catalogs.filter((c) => {
-                                                if (!c || typeof c !== "object") {
-                                                    return true;
-                                                }
-                                                return !catalogHasSearch(c);
-                                            });
-                                            const searchCatalogs = catalogs.filter((c) => {
-                                                if (!c || typeof c !== "object") {
-                                                    return false;
-                                                }
-                                                return catalogHasSearch(c);
-                                            });
-
-                                            setOrderedRegularCatalogs(regularCatalogs);
-                                            setOrderedSearchCatalogs(searchCatalogs);
-
-                                            const allKeys = new Set<string>(
-                                                catalogs
-                                                    .map((c) => getCatalogKey(c))
-                                                    .filter(Boolean)
-                                            );
-                                            setSelectedCatalogs(allKeys);
-                                            autoSaveCatalogs(
-                                                allKeys,
-                                                regularCatalogs,
-                                                searchCatalogs
-                                            );
-                                            showToast.info("Catalogs reset to manifest defaults");
-                                        }}
-                                        size="sm"
-                                        variant="ghost"
-                                    >
-                                        Reset
-                                    </Button>
-                                </div>
-                            </div>
-
-                            <DndContext
-                                collisionDetection={closestCenter}
-                                onDragEnd={handleDragEnd}
-                                onDragStart={handleDragStart}
-                                sensors={sensors}
-                            >
-                                <div
-                                    className="grid grid-cols-1 gap-6 md:grid-cols-2"
-                                    style={{ userSelect: "none" }}
-                                >
-                                    {/* Regular Catalogs */}
-                                    {orderedRegularCatalogs.length > 0 && (
-                                        <div>
-                                            <div className="mb-4 flex items-center justify-between">
-                                                <div className="flex items-center gap-2">
-                                                    <div className="h-1.5 w-1.5 rounded-full bg-green-400" />
-                                                    <p className="font-semibold text-default text-xs uppercase tracking-wider">
-                                                        Catalogs
-                                                    </p>
-                                                </div>
-                                                <button
-                                                    className="rounded-lg px-2 py-1 font-medium text-primary text-xs transition-colors hover:bg-primary/10 hover:text-primary-hover"
-                                                    onClick={handleToggleAllRegular}
-                                                    type="button"
-                                                >
-                                                    {allRegularSelected
-                                                        ? "Deselect All"
-                                                        : "Select All"}
-                                                </button>
-                                            </div>
-                                            <SortableContext
-                                                items={orderedRegularCatalogs.map(
-                                                    (c) => getCatalogKey(c) || ""
-                                                )}
-                                                strategy={verticalListSortingStrategy}
-                                            >
-                                                <div className="space-y-2">
-                                                    {orderedRegularCatalogs.map((catalog) => (
-                                                        <SortableCatalogItem
-                                                            catalog={catalog}
-                                                            isSelected={selectedCatalogs.has(
-                                                                getCatalogKey(catalog) || ""
-                                                            )}
-                                                            key={getCatalogKey(catalog)}
-                                                            onToggle={() =>
-                                                                handleCatalogToggle(
-                                                                    getCatalogKey(catalog) || ""
-                                                                )
-                                                            }
-                                                        />
-                                                    ))}
-                                                </div>
-                                            </SortableContext>
-                                        </div>
-                                    )}
-
-                                    {/* Search Catalogs */}
-                                    {orderedSearchCatalogs.length > 0 && (
-                                        <div>
-                                            <div className="mb-4 flex items-center justify-between">
-                                                <div className="flex items-center gap-2">
-                                                    <div className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                                                    <p className="font-semibold text-default text-xs uppercase tracking-wider">
-                                                        Search Catalogs
-                                                    </p>
-                                                </div>
-                                                <button
-                                                    className="rounded-lg px-2 py-1 font-medium text-primary text-xs transition-colors hover:bg-primary/10 hover:text-primary-hover"
-                                                    onClick={handleToggleAllSearch}
-                                                    type="button"
-                                                >
-                                                    {allSearchSelected
-                                                        ? "Deselect All"
-                                                        : "Select All"}
-                                                </button>
-                                            </div>
-                                            <SortableContext
-                                                items={orderedSearchCatalogs.map(
-                                                    (c) => getCatalogKey(c) || ""
-                                                )}
-                                                strategy={verticalListSortingStrategy}
-                                            >
-                                                <div className="space-y-2">
-                                                    {orderedSearchCatalogs.map((catalog) => (
-                                                        <SortableCatalogItem
-                                                            catalog={catalog}
-                                                            isSelected={selectedCatalogs.has(
-                                                                getCatalogKey(catalog) || ""
-                                                            )}
-                                                            key={getCatalogKey(catalog)}
-                                                            onToggle={() =>
-                                                                handleCatalogToggle(
-                                                                    getCatalogKey(catalog) || ""
-                                                                )
-                                                            }
-                                                        />
-                                                    ))}
-                                                </div>
-                                            </SortableContext>
-                                        </div>
-                                    )}
-
-                                    {orderedRegularCatalogs.length === 0 &&
-                                        orderedSearchCatalogs.length === 0 && (
-                                            <p className="col-span-2 text-sm text-subtle">
-                                                No catalogs available
-                                            </p>
-                                        )}
-                                </div>
-                                <DragOverlay>
-                                    {(() => {
-                                        if (!activeCatalogId) {
-                                            return null;
-                                        }
-                                        const allCatalogs = [
-                                            ...orderedRegularCatalogs,
-                                            ...orderedSearchCatalogs,
-                                        ];
-                                        const activeCatalog = allCatalogs.find(
-                                            (c) => getCatalogKey(c) === activeCatalogId
-                                        );
-                                        if (!activeCatalog) {
-                                            return null;
-                                        }
-                                        return (
-                                            <SortableCatalogItem
-                                                catalog={activeCatalog}
-                                                isSelected={selectedCatalogs.has(
-                                                    getCatalogKey(activeCatalog) || ""
-                                                )}
-                                                onToggle={() =>
-                                                    handleCatalogToggle(
-                                                        getCatalogKey(activeCatalog) || ""
-                                                    )
-                                                }
-                                            />
-                                        );
-                                    })()}
-                                </DragOverlay>
-                            </DndContext>
-                        </Card>
-                    </PageSection>
-
-                    {/* Groups Section */}
-                    <PageSection className="mb-8" delay={0.4}>
-                        <Card padding="lg">
-                            <div className="detail-section-header mb-6 flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/20">
-                                        <UsersIcon className="h-5 w-5 text-blue-400" />
-                                    </div>
-                                    <div>
-                                        <h3 className="font-semibold text-default text-lg">
-                                            Groups
-                                        </h3>
-                                        <p className="text-muted text-sm">
-                                            {addon.groups?.length || 0} group
-                                            {addon.groups?.length === 1 ? "" : "s"} using this addon
-                                        </p>
-                                    </div>
-                                </div>
-                                <Button
-                                    leftIcon={<PlusIcon className="h-4 w-4" />}
-                                    onClick={() => setIsAddToGroupModalOpen(true)}
-                                    size="sm"
-                                    variant="primary"
-                                >
-                                    Add to Group
-                                </Button>
-                            </div>
-
-                            <StaggerContainer className="space-y-3">
-                                {addon.groups && addon.groups.length > 0 ? (
-                                    addon.groups.map((group) => (
-                                        <StaggerItem key={group.id}>
-                                            <Link href={`/groups/${group.id}`}>
-                                                <motion.div
-                                                    className="group flex cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-default bg-surface-hover p-4 transition-all hover:border-primary hover:bg-surface"
-                                                    whileHover={{ x: 4 }}
-                                                >
-                                                    {/* Group colored avatar with first letter */}
-                                                    <div
-                                                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg font-bold text-sm text-white"
-                                                        style={{
-                                                            backgroundColor:
-                                                                group.color || "#7c3aed",
-                                                        }}
-                                                    >
-                                                        {group.name?.[0] || "G"}
+                                                <div className="flex items-center gap-3">
+                                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/20">
+                                                        <CodeBracketIcon className="h-5 w-5 text-amber-400" />
                                                     </div>
-
-                                                    <div className="min-w-0 flex-1">
-                                                        <div className="flex items-center gap-2">
-                                                            <span className="truncate font-medium text-default transition-colors group-hover:text-primary">
-                                                                {group.name}
-                                                            </span>
-                                                        </div>
+                                                    <div className="text-left">
+                                                        <h3 className="font-semibold text-default text-lg">
+                                                            Manifest
+                                                        </h3>
                                                         <p className="text-muted text-sm">
-                                                            {group.users || 0} users •{" "}
-                                                            {group.addons || 0} addons
+                                                            {originalManifestData && currentManifest
+                                                                ? "Diff between original and current"
+                                                                : "Manifest JSON"}
                                                         </p>
                                                     </div>
+                                                </div>
+                                                <ChevronDownIcon
+                                                    className={`h-5 w-5 text-muted transition-transform duration-200 ${isManifestExpanded ? "rotate-180" : ""}`}
+                                                />
+                                            </button>
+                                        </TVWrap>
 
-                                                    {/* Sync Status Badge */}
-                                                    <SyncBadge groupId={group.id} size="sm" />
-
-                                                    <div
-                                                        className="flex items-center gap-2 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100"
-                                                        onClick={(e) => e.preventDefault()}
-                                                        role="none"
-                                                    >
-                                                        <Button
-                                                            aria-label={`Sync ${group.name}`}
-                                                            onClick={async (e) => {
-                                                                e.preventDefault();
-                                                                try {
-                                                                    await api.syncGroup(group.id);
-                                                                    toast.success(
-                                                                        `Synced ${group.name} successfully`
+                                        <AnimatePresence>
+                                            {isManifestExpanded && (
+                                                <motion.div
+                                                    animate={{ height: "auto", opacity: 1 }}
+                                                    className="overflow-hidden"
+                                                    exit={{ height: 0, opacity: 0 }}
+                                                    initial={{ height: 0, opacity: 0 }}
+                                                    transition={{ duration: 0.2 }}
+                                                >
+                                                    <div className="mt-4">
+                                                        {(() => {
+                                                            if (
+                                                                originalManifestData &&
+                                                                currentManifest
+                                                            ) {
+                                                                const lines =
+                                                                    buildManifestUnifiedDiff(
+                                                                        originalManifestData,
+                                                                        currentManifest
                                                                     );
-                                                                } catch (err) {
-                                                                    toast.error(
-                                                                        readErrorMessage(
-                                                                            err,
-                                                                            `Failed to sync ${group.name}`
-                                                                        )
-                                                                    );
-                                                                }
-                                                            }}
-                                                            size="sm"
-                                                            variant="ghost"
-                                                        >
-                                                            <ArrowPathIcon className="h-4 w-4" />
-                                                        </Button>
-                                                        <Button
-                                                            aria-label={`Remove addon from ${group.name}`}
-                                                            className="text-error hover:bg-error-muted"
-                                                            onClick={(e) => {
-                                                                e.preventDefault();
-                                                                handleRemoveFromGroup(
-                                                                    group.id,
-                                                                    group.name
+                                                                const hasDiff = lines.some(
+                                                                    (l) => l.type !== "same"
                                                                 );
-                                                            }}
-                                                            size="sm"
-                                                            variant="ghost"
-                                                        >
-                                                            <XMarkIcon className="h-4 w-4" />
-                                                        </Button>
+                                                                return (
+                                                                    <>
+                                                                        {!hasDiff && (
+                                                                            <p className="mb-2 text-subtle text-xs italic">
+                                                                                No differences —
+                                                                                manifests are
+                                                                                identical.
+                                                                            </p>
+                                                                        )}
+                                                                        <pre className="max-h-[32rem] overflow-auto rounded-xl border border-default bg-surface p-4 font-mono text-xs leading-5">
+                                                                            {lines.map(
+                                                                                (line, i) => (
+                                                                                    <span
+                                                                                        className={`block ${
+                                                                                            line.type ===
+                                                                                            "del"
+                                                                                                ? "bg-red-500/10 text-red-400"
+                                                                                                : line.type ===
+                                                                                                    "add"
+                                                                                                  ? "bg-green-500/10 text-green-400"
+                                                                                                  : "text-subtle"
+                                                                                        }`}
+                                                                                        key={i}
+                                                                                    >
+                                                                                        {line.type ===
+                                                                                        "del"
+                                                                                            ? "- "
+                                                                                            : line.type ===
+                                                                                                "add"
+                                                                                              ? "+ "
+                                                                                              : "  "}
+                                                                                        {line.text}
+                                                                                    </span>
+                                                                                )
+                                                                            )}
+                                                                        </pre>
+                                                                    </>
+                                                                );
+                                                            }
+
+                                                            // Only one available — show plain JSON
+                                                            const json = JSON.stringify(
+                                                                originalManifestData ??
+                                                                    manifestData,
+                                                                null,
+                                                                2
+                                                            );
+                                                            return (
+                                                                <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap break-all rounded-xl border border-default bg-surface p-4 font-mono text-subtle text-xs">
+                                                                    {json}
+                                                                </pre>
+                                                            );
+                                                        })()}
                                                     </div>
                                                 </motion.div>
-                                            </Link>
-                                        </StaggerItem>
-                                    ))
-                                ) : (
-                                    <div className="py-8 text-center">
-                                        <FolderIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
-                                        <p className="mb-4 text-muted">
-                                            Not assigned to any groups
-                                        </p>
-                                        <Button
-                                            leftIcon={<PlusIcon className="h-4 w-4" />}
-                                            onClick={() => setIsAddToGroupModalOpen(true)}
-                                            size="sm"
-                                            variant="secondary"
-                                        >
-                                            Add to First Group
-                                        </Button>
-                                    </div>
-                                )}
-                            </StaggerContainer>
-                        </Card>
-                    </PageSection>
+                                            )}
+                                        </AnimatePresence>
+                                    </Card>
+                                </PageSection>
+                            )}
 
-                    {/* Health History Section */}
-                    <PageSection className="mb-8" delay={0.5}>
-                        <AddonHealthHistorySection addonId={params.id as string} />
-                    </PageSection>
-
-                    {/* Backup Section */}
-                    <AddonBackupSection
-                        addon={addon}
-                        addonId={params.id as string}
-                        onUpdate={fetchAddon}
-                    />
-
-                    {/* Proxy Section */}
-                    <PageSection className="mb-8" delay={0.55}>
-                        <Card padding="lg">
-                            <div className="mb-4 flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/20">
-                                        <ShieldCheckIcon className="h-5 w-5 text-indigo-400" />
-                                    </div>
-                                    <div>
-                                        <h3 className="font-semibold text-default text-lg">
-                                            Proxy
-                                        </h3>
-                                        <p className="text-muted text-sm">
-                                            Hide the original addon URL with a proxied endpoint
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <span className="text-muted text-sm">
-                                        {anyAddon?.proxyEnabled ? "Enabled" : "Disabled"}
-                                    </span>
-                                    <ToggleSwitch
-                                        checked={anyAddon?.proxyEnabled || false}
-                                        disabled={isTogglingProxy}
-                                        onChange={handleToggleProxy}
-                                        title="Proxy streams"
-                                    />
-                                </div>
-                            </div>
-
-                            {/* Vault-injection - the step past proxying: the stored URL
-                itself stops containing the key. */}
-                            <div className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-surface-hover p-3">
-                                <div className="min-w-0">
-                                    <p className="font-medium text-default text-sm">
-                                        Keys stay in the Vault
-                                    </p>
-                                    <p className="mt-0.5 text-muted text-xs">
-                                        {anyAddon?.vaultified
-                                            ? "The stored URL holds a placeholder, not the key. Rotating the Vault entry needs no rewrite and no re-sync - the proxy resolves the current secret on every request."
-                                            : "Replace the key inside the addon URL with a Vault reference. The real key then never appears in the stored URL, synced manifests, or on any device."}
-                                    </p>
-                                </div>
-                                <Button
-                                    isLoading={isVaultifying}
-                                    onClick={handleToggleVaultify}
-                                    size="sm"
-                                    variant={anyAddon?.vaultified ? "ghost" : "secondary"}
-                                >
-                                    {anyAddon?.vaultified ? "Restore plain URL" : "Vault-inject"}
-                                </Button>
-                            </div>
-
-                            {anyAddon?.proxyEnabled && (
-                                <div className="space-y-4">
-                                    <div className="rounded-xl border border-default bg-surface p-4">
-                                        <div className="mb-3 flex items-center gap-3">
-                                            <ShieldCheckIcon className="h-5 w-5 text-success" />
-                                            <span className="font-medium text-default text-sm">
-                                                Proxy URL
-                                            </span>
+                            {/* Resources Section */}
+                            <PageSection className="mb-8" delay={0.2}>
+                                <Card padding="lg">
+                                    <div className="mb-6 flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/20">
+                                                <CubeIcon className="h-5 w-5 text-purple-400" />
+                                            </div>
+                                            <div>
+                                                <h3 className="font-semibold text-default text-lg">
+                                                    Resources
+                                                </h3>
+                                                <p className="text-muted text-sm">
+                                                    Choose which resources this addon exposes
+                                                </p>
+                                            </div>
                                         </div>
-
-                                        {proxyUrlFor(
-                                            anyAddon?.proxyUuid,
-                                            anyAddon?.proxyManifestUrl
-                                        ) ? (
-                                            <div className="flex items-center gap-2">
-                                                <code className="flex-1 break-all rounded-lg bg-surface-hover p-2 font-mono text-subtle text-xs">
-                                                    {proxyUrlFor(
-                                                        anyAddon?.proxyUuid,
-                                                        anyAddon?.proxyManifestUrl
-                                                    )}
-                                                </code>
+                                        <div className="flex h-9 flex-shrink-0 items-center gap-2">
+                                            {isSavingResources && (
+                                                <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent text-muted" />
+                                            )}
+                                            <TVWrap isTV={isTV} onEnter={resetResourcesToManifest}>
                                                 <Button
-                                                    onClick={() => {
-                                                        copyToClipboard(
-                                                            proxyUrlFor(
-                                                                anyAddon?.proxyUuid,
-                                                                anyAddon?.proxyManifestUrl
-                                                            ) || ""
-                                                        );
-                                                        toast.success("Copied to clipboard");
-                                                    }}
+                                                    leftIcon={
+                                                        <ArrowUturnLeftIcon className="h-4 w-4" />
+                                                    }
+                                                    onClick={resetResourcesToManifest}
                                                     size="sm"
                                                     variant="ghost"
                                                 >
-                                                    <DocumentDuplicateIcon className="h-4 w-4" />
+                                                    Reset
                                                 </Button>
-                                            </div>
-                                        ) : (
-                                            <p className="text-sm text-subtle">
-                                                Proxy URL will be generated when enabled
-                                            </p>
-                                        )}
-                                    </div>
-
-                                    <div className="flex items-center justify-between rounded-lg bg-surface-hover p-3">
-                                        <div className="flex items-center gap-2">
-                                            <span className="text-muted text-xs">UUID:</span>
-                                            <code className="font-mono text-subtle text-xs">
-                                                {anyAddon?.proxyUuid || "Not generated"}
-                                            </code>
+                                            </TVWrap>
                                         </div>
-                                        <Button
-                                            disabled={!anyAddon?.proxyEnabled}
-                                            isLoading={isRegeneratingProxy}
-                                            onClick={handleRegenerateProxyUuid}
-                                            size="sm"
-                                            variant="ghost"
-                                        >
-                                            <ArrowPathIcon className="mr-1 h-4 w-4" />
-                                            Regenerate
-                                        </Button>
                                     </div>
 
-                                    <div className="text-subtle text-xs">
-                                        <p className="mb-1">
-                                            When enabled, users access this addon through a proxy
-                                            URL that hides the original addon URL.
+                                    {allResources.length > 0 ? (
+                                        <div className="flex flex-wrap gap-2">
+                                            {allResources.map((resource, index: number) => {
+                                                const name =
+                                                    typeof resource === "string"
+                                                        ? resource
+                                                        : resource.name;
+                                                const isSelected = selectedResources.has(name);
+
+                                                return (
+                                                    <TVWrap
+                                                        isTV={isTV}
+                                                        key={`${name}-${index}`}
+                                                        onEnter={() => handleResourceToggle(name)}
+                                                    >
+                                                        <motion.button
+                                                            animate={{ opacity: 1, y: 0 }}
+                                                            className={
+                                                                "group flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg border border-default bg-surface-hover px-3 py-2 transition-all duration-200 hover:border-primary hover:bg-surface"
+                                                            }
+                                                            initial={{ opacity: 0, y: 10 }}
+                                                            onClick={() =>
+                                                                handleResourceToggle(name)
+                                                            }
+                                                            transition={{ delay: index * 0.03 }}
+                                                        >
+                                                            {/* Content */}
+                                                            <span
+                                                                className={`font-medium ${isSelected ? "text-default" : "text-subtle group-hover:text-default"}`}
+                                                            >
+                                                                {name}
+                                                            </span>
+
+                                                            {/* Selection indicator circle */}
+                                                            <div
+                                                                className={`flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full border-2 transition-all duration-200 ${
+                                                                    isSelected
+                                                                        ? "border-primary-solid bg-primary-solid"
+                                                                        : "border-default group-hover:border-primary/50"
+                                                                }`}
+                                                            >
+                                                                {isSelected && (
+                                                                    <motion.div
+                                                                        animate={{ scale: 1 }}
+                                                                        className="h-1.5 w-1.5 rounded-full bg-white"
+                                                                        initial={{ scale: 0 }}
+                                                                    />
+                                                                )}
+                                                            </div>
+                                                        </motion.button>
+                                                    </TVWrap>
+                                                );
+                                            })}
+                                        </div>
+                                    ) : (
+                                        <p className="text-sm text-subtle">
+                                            No resources available
                                         </p>
-                                        <p>
-                                            The proxy provides an additional layer of security by
-                                            preventing users from seeing or accessing the original
-                                            manifest URL directly.
-                                        </p>
+                                    )}
+                                </Card>
+                            </PageSection>
+
+                            {/* Catalogs Section */}
+                            <PageSection className="mb-8" delay={0.3}>
+                                <Card padding="lg">
+                                    <div className="mb-6 flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-green-500/20">
+                                                <BookOpenIcon className="h-5 w-5 text-green-400" />
+                                            </div>
+                                            <div>
+                                                <h3 className="font-semibold text-default text-lg">
+                                                    Catalogs
+                                                </h3>
+                                                <p className="text-muted text-sm">
+                                                    Select and reorder catalogs
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex h-9 flex-shrink-0 items-center gap-2">
+                                            {isSavingCatalogs && (
+                                                <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent text-muted" />
+                                            )}
+                                            <TVWrap isTV={isTV} onEnter={resetCatalogsToManifest}>
+                                                <Button
+                                                    leftIcon={
+                                                        <ArrowUturnLeftIcon className="h-4 w-4" />
+                                                    }
+                                                    onClick={resetCatalogsToManifest}
+                                                    size="sm"
+                                                    variant="ghost"
+                                                >
+                                                    Reset
+                                                </Button>
+                                            </TVWrap>
+                                        </div>
                                     </div>
-                                </div>
-                            )}
-                        </Card>
-                    </PageSection>
-                </div>
-            </div>
+
+                                    <DndContext
+                                        collisionDetection={closestCenter}
+                                        onDragEnd={handleDragEnd}
+                                        onDragStart={handleDragStart}
+                                        sensors={sensors}
+                                    >
+                                        <div
+                                            className="grid grid-cols-1 gap-6 md:grid-cols-2"
+                                            style={{ userSelect: "none" }}
+                                        >
+                                            {/* Regular Catalogs */}
+                                            {orderedRegularCatalogs.length > 0 && (
+                                                <div>
+                                                    <div className="mb-4 flex items-center justify-between">
+                                                        <div className="flex items-center gap-2">
+                                                            <div className="h-1.5 w-1.5 rounded-full bg-green-400" />
+                                                            <p className="font-semibold text-default text-xs uppercase tracking-wider">
+                                                                Catalogs
+                                                            </p>
+                                                        </div>
+                                                        <TVWrap
+                                                            isTV={isTV}
+                                                            onEnter={handleToggleAllRegular}
+                                                        >
+                                                            <button
+                                                                className="rounded-lg px-2 py-1 font-medium text-primary text-xs transition-colors hover:bg-primary/10 hover:text-primary-hover"
+                                                                onClick={handleToggleAllRegular}
+                                                                type="button"
+                                                            >
+                                                                {allRegularSelected
+                                                                    ? "Deselect All"
+                                                                    : "Select All"}
+                                                            </button>
+                                                        </TVWrap>
+                                                    </div>
+                                                    <SortableContext
+                                                        items={orderedRegularCatalogs.map(
+                                                            (c) => getCatalogKey(c) || ""
+                                                        )}
+                                                        strategy={verticalListSortingStrategy}
+                                                    >
+                                                        <div className="space-y-2">
+                                                            {orderedRegularCatalogs.map(
+                                                                (catalog) => (
+                                                                    <SortableCatalogItem
+                                                                        catalog={catalog}
+                                                                        isSelected={selectedCatalogs.has(
+                                                                            getCatalogKey(
+                                                                                catalog
+                                                                            ) || ""
+                                                                        )}
+                                                                        key={getCatalogKey(catalog)}
+                                                                        onToggle={() =>
+                                                                            handleCatalogToggle(
+                                                                                getCatalogKey(
+                                                                                    catalog
+                                                                                ) || ""
+                                                                            )
+                                                                        }
+                                                                    />
+                                                                )
+                                                            )}
+                                                        </div>
+                                                    </SortableContext>
+                                                </div>
+                                            )}
+
+                                            {/* Search Catalogs */}
+                                            {orderedSearchCatalogs.length > 0 && (
+                                                <div>
+                                                    <div className="mb-4 flex items-center justify-between">
+                                                        <div className="flex items-center gap-2">
+                                                            <div className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                                                            <p className="font-semibold text-default text-xs uppercase tracking-wider">
+                                                                Search Catalogs
+                                                            </p>
+                                                        </div>
+                                                        <TVWrap
+                                                            isTV={isTV}
+                                                            onEnter={handleToggleAllSearch}
+                                                        >
+                                                            <button
+                                                                className="rounded-lg px-2 py-1 font-medium text-primary text-xs transition-colors hover:bg-primary/10 hover:text-primary-hover"
+                                                                onClick={handleToggleAllSearch}
+                                                                type="button"
+                                                            >
+                                                                {allSearchSelected
+                                                                    ? "Deselect All"
+                                                                    : "Select All"}
+                                                            </button>
+                                                        </TVWrap>
+                                                    </div>
+                                                    <SortableContext
+                                                        items={orderedSearchCatalogs.map(
+                                                            (c) => getCatalogKey(c) || ""
+                                                        )}
+                                                        strategy={verticalListSortingStrategy}
+                                                    >
+                                                        <div className="space-y-2">
+                                                            {orderedSearchCatalogs.map(
+                                                                (catalog) => (
+                                                                    <SortableCatalogItem
+                                                                        catalog={catalog}
+                                                                        isSelected={selectedCatalogs.has(
+                                                                            getCatalogKey(
+                                                                                catalog
+                                                                            ) || ""
+                                                                        )}
+                                                                        key={getCatalogKey(catalog)}
+                                                                        onToggle={() =>
+                                                                            handleCatalogToggle(
+                                                                                getCatalogKey(
+                                                                                    catalog
+                                                                                ) || ""
+                                                                            )
+                                                                        }
+                                                                    />
+                                                                )
+                                                            )}
+                                                        </div>
+                                                    </SortableContext>
+                                                </div>
+                                            )}
+
+                                            {orderedRegularCatalogs.length === 0 &&
+                                                orderedSearchCatalogs.length === 0 && (
+                                                    <p className="col-span-2 text-sm text-subtle">
+                                                        No catalogs available
+                                                    </p>
+                                                )}
+                                        </div>
+                                        <DragOverlay>
+                                            {(() => {
+                                                if (!activeCatalogId) {
+                                                    return null;
+                                                }
+                                                const allCatalogs = [
+                                                    ...orderedRegularCatalogs,
+                                                    ...orderedSearchCatalogs,
+                                                ];
+                                                const activeCatalog = allCatalogs.find(
+                                                    (c) => getCatalogKey(c) === activeCatalogId
+                                                );
+                                                if (!activeCatalog) {
+                                                    return null;
+                                                }
+                                                return (
+                                                    <SortableCatalogItem
+                                                        catalog={activeCatalog}
+                                                        isSelected={selectedCatalogs.has(
+                                                            getCatalogKey(activeCatalog) || ""
+                                                        )}
+                                                        onToggle={() =>
+                                                            handleCatalogToggle(
+                                                                getCatalogKey(activeCatalog) || ""
+                                                            )
+                                                        }
+                                                    />
+                                                );
+                                            })()}
+                                        </DragOverlay>
+                                    </DndContext>
+                                </Card>
+                            </PageSection>
+
+                            {/* Groups Section */}
+                            <PageSection className="mb-8" delay={0.4}>
+                                <Card padding="lg">
+                                    <div className="mb-6 flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/20">
+                                                <UsersIcon className="h-5 w-5 text-blue-400" />
+                                            </div>
+                                            <div>
+                                                <h3 className="font-semibold text-default text-lg">
+                                                    Groups
+                                                </h3>
+                                                <p className="text-muted text-sm">
+                                                    {addon.groups?.length || 0} group
+                                                    {addon.groups?.length === 1 ? "" : "s"} using
+                                                    this addon
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <TVWrap
+                                            isTV={isTV}
+                                            onEnter={() => setIsAddToGroupModalOpen(true)}
+                                        >
+                                            <Button
+                                                leftIcon={<PlusIcon className="h-4 w-4" />}
+                                                onClick={() => setIsAddToGroupModalOpen(true)}
+                                                size="sm"
+                                                variant="primary"
+                                            >
+                                                Add to Group
+                                            </Button>
+                                        </TVWrap>
+                                    </div>
+
+                                    <StaggerContainer className="space-y-3">
+                                        {addon.groups && addon.groups.length > 0 ? (
+                                            addon.groups.map((group) => {
+                                                const syncGroupNow = async () => {
+                                                    try {
+                                                        await api.syncGroup(group.id);
+                                                        toast.success(
+                                                            `Synced ${group.name} successfully`
+                                                        );
+                                                    } catch (err) {
+                                                        toast.error(
+                                                            readErrorMessage(
+                                                                err,
+                                                                `Failed to sync ${group.name}`
+                                                            )
+                                                        );
+                                                    }
+                                                };
+                                                const groupInfo = (
+                                                    <>
+                                                        {/* Group colored avatar with first letter */}
+                                                        <div
+                                                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg font-bold text-sm text-white"
+                                                            style={{
+                                                                backgroundColor:
+                                                                    group.color || "#7c3aed",
+                                                            }}
+                                                        >
+                                                            {group.name?.[0] || "G"}
+                                                        </div>
+
+                                                        <div className="min-w-0 flex-1">
+                                                            <div className="flex items-center gap-2">
+                                                                <span className="truncate font-medium text-default transition-colors group-hover:text-primary">
+                                                                    {group.name}
+                                                                </span>
+                                                            </div>
+                                                            <p className="text-muted text-sm">
+                                                                {group.users || 0} users •{" "}
+                                                                {group.addons || 0} addons
+                                                            </p>
+                                                        </div>
+                                                    </>
+                                                );
+                                                const groupButtons = (
+                                                    <div
+                                                        className="hover-reveal flex items-center gap-2 transition-opacity"
+                                                        onClick={(e) => e.preventDefault()}
+                                                        role="none"
+                                                    >
+                                                        <TVWrap isTV={isTV} onEnter={syncGroupNow}>
+                                                            <Button
+                                                                onClick={async (e) => {
+                                                                    e.preventDefault();
+                                                                    await syncGroupNow();
+                                                                }}
+                                                                size="sm"
+                                                                variant="ghost"
+                                                            >
+                                                                <ArrowPathIcon className="h-4 w-4" />
+                                                            </Button>
+                                                        </TVWrap>
+                                                        <TVWrap
+                                                            isTV={isTV}
+                                                            onEnter={() =>
+                                                                handleRemoveFromGroup(
+                                                                    group.id,
+                                                                    group.name
+                                                                )
+                                                            }
+                                                        >
+                                                            <Button
+                                                                className="text-error hover:bg-error-muted"
+                                                                onClick={(e) => {
+                                                                    e.preventDefault();
+                                                                    handleRemoveFromGroup(
+                                                                        group.id,
+                                                                        group.name
+                                                                    );
+                                                                }}
+                                                                size="sm"
+                                                                variant="ghost"
+                                                            >
+                                                                <XMarkIcon className="h-4 w-4" />
+                                                            </Button>
+                                                        </TVWrap>
+                                                    </div>
+                                                );
+                                                return isTV ? (
+                                                    <StaggerItem key={group.id}>
+                                                        <motion.div className="group flex items-center gap-4 overflow-hidden rounded-xl border border-default bg-surface-hover p-4">
+                                                            <TVLink
+                                                                className="flex min-w-0 flex-1 items-center gap-4"
+                                                                focusWrapperClassName="flex-1 min-w-0"
+                                                                href={`/groups/${group.id}`}
+                                                            >
+                                                                {groupInfo}
+                                                            </TVLink>
+                                                            <SyncBadge
+                                                                groupId={group.id}
+                                                                size="sm"
+                                                            />
+                                                            {groupButtons}
+                                                        </motion.div>
+                                                    </StaggerItem>
+                                                ) : (
+                                                    <StaggerItem key={group.id}>
+                                                        <Link href={`/groups/${group.id}`}>
+                                                            <motion.div
+                                                                className="group flex cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-default bg-surface-hover p-4 transition-all hover:border-primary hover:bg-surface"
+                                                                whileHover={{ x: 4 }}
+                                                            >
+                                                                {groupInfo}
+
+                                                                {/* Sync Status Badge */}
+                                                                <SyncBadge
+                                                                    groupId={group.id}
+                                                                    size="sm"
+                                                                />
+
+                                                                {groupButtons}
+                                                            </motion.div>
+                                                        </Link>
+                                                    </StaggerItem>
+                                                );
+                                            })
+                                        ) : (
+                                            <div className="py-8 text-center">
+                                                <FolderIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
+                                                <p className="mb-4 text-muted">
+                                                    Not assigned to any groups
+                                                </p>
+                                                <TVWrap
+                                                    className="inline-block"
+                                                    isTV={isTV}
+                                                    onEnter={() => setIsAddToGroupModalOpen(true)}
+                                                >
+                                                    <Button
+                                                        leftIcon={<PlusIcon className="h-4 w-4" />}
+                                                        onClick={() =>
+                                                            setIsAddToGroupModalOpen(true)
+                                                        }
+                                                        size="sm"
+                                                        variant="secondary"
+                                                    >
+                                                        Add to First Group
+                                                    </Button>
+                                                </TVWrap>
+                                            </div>
+                                        )}
+                                    </StaggerContainer>
+                                </Card>
+                            </PageSection>
+
+                            {/* Health History Section */}
+                            <PageSection className="mb-8" delay={0.5}>
+                                <AddonHealthHistorySection addonId={params.id as string} />
+                            </PageSection>
+
+                            {/* Backup Section */}
+                            <AddonBackupSection
+                                addon={addon}
+                                addonId={params.id as string}
+                                onUpdate={fetchAddon}
+                            />
+
+                            {/* Proxy Section */}
+                            <PageSection className="mb-8" delay={0.55}>
+                                <Card padding="lg">
+                                    <div className="mb-4 flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/20">
+                                                <ShieldCheckIcon className="h-5 w-5 text-indigo-400" />
+                                            </div>
+                                            <div>
+                                                <h3 className="font-semibold text-default text-lg">
+                                                    Proxy
+                                                </h3>
+                                                <p className="text-muted text-sm">
+                                                    Hide the original addon URL with a proxied
+                                                    endpoint
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <TVWrap
+                                            isTV={isTV}
+                                            onEnter={() => {
+                                                if (!isTogglingProxy) {
+                                                    handleToggleProxy();
+                                                }
+                                            }}
+                                        >
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-muted text-sm">
+                                                    {anyAddon?.proxyEnabled
+                                                        ? "Enabled"
+                                                        : "Disabled"}
+                                                </span>
+                                                <ToggleSwitch
+                                                    checked={anyAddon?.proxyEnabled || false}
+                                                    disabled={isTogglingProxy}
+                                                    onChange={handleToggleProxy}
+                                                />
+                                            </div>
+                                        </TVWrap>
+                                    </div>
+
+                                    {/* Vault-injection - the step past proxying: the stored URL
+                itself stops containing the key. */}
+                                    <div className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-surface-hover p-3">
+                                        <div className="min-w-0">
+                                            <p className="font-medium text-default text-sm">
+                                                Keys stay in the Vault
+                                            </p>
+                                            <p className="mt-0.5 text-muted text-xs">
+                                                {anyAddon?.vaultified
+                                                    ? "The stored URL holds a placeholder, not the key. Rotating the Vault entry needs no rewrite and no re-sync - the proxy resolves the current secret on every request."
+                                                    : "Replace the key inside the addon URL with a Vault reference. The real key then never appears in the stored URL, synced manifests, or on any device."}
+                                            </p>
+                                        </div>
+                                        <TVWrap isTV={isTV} onEnter={handleToggleVaultify}>
+                                            <Button
+                                                isLoading={isVaultifying}
+                                                onClick={handleToggleVaultify}
+                                                size="sm"
+                                                variant={
+                                                    anyAddon?.vaultified ? "ghost" : "secondary"
+                                                }
+                                            >
+                                                {anyAddon?.vaultified
+                                                    ? "Restore plain URL"
+                                                    : "Vault-inject"}
+                                            </Button>
+                                        </TVWrap>
+                                    </div>
+
+                                    {anyAddon?.proxyEnabled && (
+                                        <div className="space-y-4">
+                                            <div className="rounded-xl border border-default bg-surface p-4">
+                                                <div className="mb-3 flex items-center gap-3">
+                                                    <ShieldCheckIcon className="h-5 w-5 text-success" />
+                                                    <span className="font-medium text-default text-sm">
+                                                        Proxy URL
+                                                    </span>
+                                                </div>
+
+                                                {proxyUrlFor(
+                                                    anyAddon?.proxyUuid,
+                                                    anyAddon?.proxyManifestUrl
+                                                ) ? (
+                                                    <div className="flex items-center gap-2">
+                                                        <code className="flex-1 break-all rounded-lg bg-surface-hover p-2 font-mono text-subtle text-xs">
+                                                            {proxyUrlFor(
+                                                                anyAddon?.proxyUuid,
+                                                                anyAddon?.proxyManifestUrl
+                                                            )}
+                                                        </code>
+                                                        <TVWrap
+                                                            isTV={isTV}
+                                                            onEnter={() => {
+                                                                copyToClipboard(
+                                                                    proxyUrlFor(
+                                                                        anyAddon?.proxyUuid,
+                                                                        anyAddon?.proxyManifestUrl
+                                                                    ) || ""
+                                                                );
+                                                                toast.success(
+                                                                    "Copied to clipboard"
+                                                                );
+                                                            }}
+                                                        >
+                                                            <Button
+                                                                onClick={() => {
+                                                                    copyToClipboard(
+                                                                        proxyUrlFor(
+                                                                            anyAddon?.proxyUuid,
+                                                                            anyAddon?.proxyManifestUrl
+                                                                        ) || ""
+                                                                    );
+                                                                    toast.success(
+                                                                        "Copied to clipboard"
+                                                                    );
+                                                                }}
+                                                                size="sm"
+                                                                variant="ghost"
+                                                            >
+                                                                <DocumentDuplicateIcon className="h-4 w-4" />
+                                                            </Button>
+                                                        </TVWrap>
+                                                    </div>
+                                                ) : (
+                                                    <p className="text-sm text-subtle">
+                                                        Proxy URL will be generated when enabled
+                                                    </p>
+                                                )}
+                                            </div>
+
+                                            <div className="flex items-center justify-between rounded-lg bg-surface-hover p-3">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-muted text-xs">
+                                                        UUID:
+                                                    </span>
+                                                    <code className="font-mono text-subtle text-xs">
+                                                        {anyAddon?.proxyUuid || "Not generated"}
+                                                    </code>
+                                                </div>
+                                                <TVWrap
+                                                    isTV={isTV}
+                                                    onEnter={handleRegenerateProxyUuid}
+                                                >
+                                                    <Button
+                                                        disabled={!anyAddon?.proxyEnabled}
+                                                        isLoading={isRegeneratingProxy}
+                                                        onClick={handleRegenerateProxyUuid}
+                                                        size="sm"
+                                                        variant="ghost"
+                                                    >
+                                                        <ArrowPathIcon className="mr-1 h-4 w-4" />
+                                                        Regenerate
+                                                    </Button>
+                                                </TVWrap>
+                                            </div>
+
+                                            <div className="text-subtle text-xs">
+                                                <p className="mb-1">
+                                                    When enabled, users access this addon through a
+                                                    proxy URL that hides the original addon URL.
+                                                </p>
+                                                <p>
+                                                    The proxy provides an additional layer of
+                                                    security by preventing users from seeing or
+                                                    accessing the original manifest URL directly.
+                                                </p>
+                                            </div>
+                                        </div>
+                                    )}
+                                </Card>
+                            </PageSection>
+                        </div>
+                    </div>
+                </>
+            )}
 
             {/* Edit Modal */}
             <Modal
@@ -2681,7 +3459,7 @@ export default function AddonDetailPage() {
                     </div>
                 </div>
             </Modal>
-        </>
+        </Wrapper>
     );
 }
 
@@ -2775,6 +3553,7 @@ function BackupAddonPickerModal({
 
             <div
                 className="-mx-1 max-h-[380px] space-y-1.5 overflow-y-auto px-1"
+                data-mh-root=""
                 style={{ scrollbarWidth: "thin" }}
             >
                 {loading ? (
@@ -2814,6 +3593,7 @@ function BackupAddonPickerModal({
                         return (
                             <motion.button
                                 className="group hov-outline-row flex w-full items-center gap-4 rounded-xl p-3.5 text-left transition-all"
+                                data-mh-item=""
                                 key={addon.id}
                                 onClick={() => {
                                     onSelect(addon.id);
@@ -2907,6 +3687,7 @@ function AddonBackupSection({
     addon: Addon;
     onUpdate: () => void;
 }) {
+    const isTV = useIsTV();
     const [loading, setLoading] = useState(false);
     const [isPickerOpen, setIsPickerOpen] = useState(false);
     const [isRemoveModalOpen, setIsRemoveModalOpen] = useState(false);
@@ -2972,7 +3753,7 @@ function AddonBackupSection({
             toast.success("Backup addon linked successfully");
             onUpdate();
         } catch (error) {
-            toast.error(readErrorMessage(error, "Failed to link backup"));
+            toast.error(errorText(error, "Failed to link backup"));
         } finally {
             setLoading(false);
             setIsPickerOpen(false);
@@ -2987,7 +3768,7 @@ function AddonBackupSection({
             setIsRemoveModalOpen(false);
             onUpdate();
         } catch (error) {
-            toast.error(readErrorMessage(error, "Failed to unlink backup"));
+            toast.error(errorText(error, "Failed to unlink backup"));
         } finally {
             setLoading(false);
         }
@@ -3197,16 +3978,18 @@ function AddonBackupSection({
                                             </span>
                                         )}
                                 </div>
-                                <motion.button
-                                    className="rounded-lg p-1 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100"
-                                    onClick={() => setIsRemoveModalOpen(true)}
-                                    style={{ color: "var(--color-error)" }}
-                                    title="Remove backup chain"
-                                    whileHover={{ scale: 1.1 }}
-                                    whileTap={{ scale: 0.9 }}
-                                >
-                                    <XMarkIcon className="h-4 w-4" />
-                                </motion.button>
+                                <TVWrap isTV={isTV} onEnter={() => setIsRemoveModalOpen(true)}>
+                                    <motion.button
+                                        className="hover-reveal rounded-lg p-1 transition-opacity"
+                                        onClick={() => setIsRemoveModalOpen(true)}
+                                        style={{ color: "var(--color-error)" }}
+                                        title="Remove backup chain"
+                                        whileHover={{ scale: 1.1 }}
+                                        whileTap={{ scale: 0.9 }}
+                                    >
+                                        <XMarkIcon className="h-4 w-4" />
+                                    </motion.button>
+                                </TVWrap>
                             </div>
 
                             <div className="flex items-center gap-3">
@@ -3234,13 +4017,13 @@ function AddonBackupSection({
                                 </div>
                                 <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-2">
-                                        <Link
+                                        <TVLink
                                             className="truncate font-medium text-sm hover:underline"
                                             href={`/addons/${backup.id}`}
                                             style={{ color: "var(--color-text)" }}
                                         >
                                             {backup.name || "Unnamed Addon"}
-                                        </Link>
+                                        </TVLink>
                                         {backup.version && (
                                             <span
                                                 className="shrink-0 rounded-full px-1.5 py-0.5 font-medium text-[10px]"
@@ -3300,30 +4083,39 @@ function AddonBackupSection({
                     ])}
 
                     {/* Add Backup Button - Always at the end */}
-                    <motion.button
-                        className="group hov-amber-add flex w-full items-center justify-center gap-3 rounded-xl border-2 border-dashed p-4 transition-all"
-                        disabled={loading}
-                        onClick={() => openPickerForAddon(lastAddonInChain.id)}
-                        style={{ minHeight: backupChain.length === 0 ? "96px" : "64px" }}
-                        whileHover={{ scale: 1.01 }}
-                        whileTap={{ scale: 0.99 }}
+                    <TVWrap
+                        isTV={isTV}
+                        onEnter={() => {
+                            if (!loading) {
+                                openPickerForAddon(lastAddonInChain.id);
+                            }
+                        }}
                     >
-                        <div
-                            className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors"
-                            style={{ background: "var(--color-surface-hover)" }}
+                        <motion.button
+                            className="group hov-amber-add flex w-full items-center justify-center gap-3 rounded-xl border-2 border-dashed p-4 transition-all"
+                            disabled={loading}
+                            onClick={() => openPickerForAddon(lastAddonInChain.id)}
+                            style={{ minHeight: backupChain.length === 0 ? "96px" : "64px" }}
+                            whileHover={{ scale: 1.01 }}
+                            whileTap={{ scale: 0.99 }}
                         >
-                            <PlusIcon
-                                className="h-5 w-5"
-                                style={{ color: "var(--color-text-subtle)" }}
-                            />
-                        </div>
-                        <span
-                            className="font-medium text-xs"
-                            style={{ color: "var(--color-text-muted)" }}
-                        >
-                            {backupChain.length === 0 ? "Add Backup" : "Add Another Backup"}
-                        </span>
-                    </motion.button>
+                            <div
+                                className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors"
+                                style={{ background: "var(--color-surface-hover)" }}
+                            >
+                                <PlusIcon
+                                    className="h-5 w-5"
+                                    style={{ color: "var(--color-text-subtle)" }}
+                                />
+                            </div>
+                            <span
+                                className="font-medium text-xs"
+                                style={{ color: "var(--color-text-muted)" }}
+                            >
+                                {backupChain.length === 0 ? "Add Backup" : "Add Another Backup"}
+                            </span>
+                        </motion.button>
+                    </TVWrap>
                 </div>
 
                 {/* Info text */}
@@ -3385,6 +4177,7 @@ function AddonBackupSection({
 
 // Addon Health History Section Component
 function AddonHealthHistorySection({ addonId }: { addonId: string }) {
+    const isTV = useIsTV();
     const [history, setHistory] = useState<
         Array<{
             id: string;
@@ -3409,7 +4202,7 @@ function AddonHealthHistorySection({ addonId }: { addonId: string }) {
             const data = await api.getAddonHealthHistory(addonId, 50);
             setHistory(data.history);
         } catch (err) {
-            setError(readErrorMessage(err, "Failed to load health history"));
+            setError(errorText(err, "Failed to load health history"));
         } finally {
             setLoading(false);
         }
@@ -3434,7 +4227,7 @@ function AddonHealthHistorySection({ addonId }: { addonId: string }) {
                 .catch(() => undefined);
             toast.success("Health check complete");
         } catch (err) {
-            toast.error(readErrorMessage(err, "Health check failed"));
+            toast.error(errorText(err, "Health check failed"));
         } finally {
             setIsChecking(false);
         }
@@ -3504,7 +4297,8 @@ function AddonHealthHistorySection({ addonId }: { addonId: string }) {
 
     return (
         <Card padding="lg">
-            <div className="detail-section-header mb-6 flex items-center justify-between">
+            <WorkLine on={isChecking} />
+            <div className="mb-6 flex items-center justify-between">
                 <div className="flex items-center gap-3">
                     <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/20">
                         <HeartIcon className="h-5 w-5 text-rose-400" />
@@ -3516,17 +4310,21 @@ function AddonHealthHistorySection({ addonId }: { addonId: string }) {
                         </p>
                     </div>
                 </div>
-                <Button
-                    isLoading={isChecking}
-                    leftIcon={
-                        <ArrowPathIcon className={`h-4 w-4 ${isChecking ? "animate-spin" : ""}`} />
-                    }
-                    onClick={handleCheckNow}
-                    size="sm"
-                    variant="glass"
-                >
-                    Check Now
-                </Button>
+                <TVWrap isTV={isTV} onEnter={handleCheckNow}>
+                    <Button
+                        isLoading={isChecking}
+                        leftIcon={
+                            <ArrowPathIcon
+                                className={`h-4 w-4 ${isChecking ? "animate-spin" : ""}`}
+                            />
+                        }
+                        onClick={handleCheckNow}
+                        size="sm"
+                        variant="glass"
+                    >
+                        Check Now
+                    </Button>
+                </TVWrap>
             </div>
 
             {aiSummary && (
@@ -3612,5 +4410,198 @@ function AddonHealthHistorySection({ addonId }: { addonId: string }) {
                 </div>
             )}
         </Card>
+    );
+}
+
+// v2 Health section: the strip of recent checks with Check now, the backup
+// chain, and how "offline" is decided - the same calls the Classic sections make.
+interface V2ChainNode {
+    backupAddon?: V2ChainNode | null;
+    id: string;
+    isOnline?: boolean;
+    name?: string;
+    version?: string;
+}
+const errorText = (e: unknown, fallback: string) =>
+    e instanceof Error && e.message ? e.message : fallback;
+
+function AddonHealthBackupV2({
+    addonId,
+    addon,
+    onUpdate,
+    onSummary,
+}: {
+    addonId: string;
+    addon: V2ChainNode;
+    onUpdate: () => void;
+    onSummary: (text: string) => void;
+}) {
+    const [history, setHistory] = useState<V2HealthCheck[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [isChecking, setIsChecking] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [aiSummary, setAiSummary] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [isPickerOpen, setIsPickerOpen] = useState(false);
+    const [isRemoveOpen, setIsRemoveOpen] = useState(false);
+    const [targetAddonId, setTargetAddonId] = useState<string>(addonId);
+    const [activeInfo, setActiveInfo] = useState<{
+        activeAddon: { id: string };
+        message: string;
+        totalChainLength: number;
+    } | null>(null);
+
+    const fetchHistory = useCallback(async () => {
+        try {
+            setLoading(true);
+            const data = await api.getAddonHealthHistory(addonId, 50);
+            setHistory(data.history);
+            setError(null);
+        } catch (err) {
+            setError(readErrorMessage(err, "Failed to load health history"));
+        } finally {
+            setLoading(false);
+        }
+    }, [addonId]);
+
+    useEffect(() => {
+        fetchHistory();
+        api.getAddonHealthSummary(addonId)
+            .then((r) => setAiSummary(r.summary))
+            .catch(() => setAiSummary(null));
+    }, [fetchHistory, addonId]);
+
+    useEffect(() => {
+        api.getAddonBackupActive(addonId)
+            .then((info) => setActiveInfo(info as unknown as typeof activeInfo))
+            .catch(() => undefined);
+    }, [addonId, addon]);
+
+    useEffect(() => {
+        onSummary(healthSummary(history));
+    }, [history, onSummary]);
+
+    const handleCheckNow = async () => {
+        setIsChecking(true);
+        try {
+            await api.runAddonHealthCheckNow();
+            await new Promise((resolve) => setTimeout(resolve, 2500));
+            await fetchHistory();
+            api.getAddonHealthSummary(addonId)
+                .then((r) => setAiSummary(r.summary))
+                .catch(() => undefined);
+            toast.success("Health check complete");
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Health check failed"));
+        } finally {
+            setIsChecking(false);
+        }
+    };
+
+    const chain: V2ChainNode[] = [];
+    const walk = (a: V2ChainNode | null | undefined) => {
+        if (a?.backupAddon) {
+            chain.push(a.backupAddon);
+            walk(a.backupAddon);
+        }
+    };
+    walk(addon);
+    const lastInChain = chain.at(-1) ?? addon;
+
+    const handleSelectBackup = async (backupId: string) => {
+        setBusy(true);
+        try {
+            await api.setAddonBackup(targetAddonId, backupId);
+            toast.success("Backup addon linked successfully");
+            onUpdate();
+        } catch (requestError) {
+            toast.error(readErrorMessage(requestError, "Failed to link backup"));
+        } finally {
+            setBusy(false);
+            setIsPickerOpen(false);
+        }
+    };
+
+    const handleRemoveBackup = async () => {
+        setBusy(true);
+        try {
+            await api.deleteAddonBackup(addonId);
+            toast.success("Backup addon unlinked");
+            setIsRemoveOpen(false);
+            onUpdate();
+        } catch (requestError) {
+            toast.error(readErrorMessage(requestError, "Failed to unlink backup"));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <>
+            <AddonBlock>
+                <HealthStripV2
+                    aiSummary={aiSummary}
+                    error={error}
+                    history={history}
+                    isChecking={isChecking}
+                    loading={loading}
+                    onCheck={handleCheckNow}
+                />
+            </AddonBlock>
+            <AddonBlock>
+                <BackupChainV2
+                    activeId={activeInfo?.activeAddon?.id}
+                    busy={busy}
+                    chain={chain.map((b) => ({
+                        id: b.id,
+                        isOnline: b.isOnline,
+                        name: b.name || "Addon",
+                        version: b.version,
+                    }))}
+                    message={
+                        activeInfo
+                            ? `${activeInfo.message} • Chain depth: ${activeInfo.totalChainLength} addons`
+                            : undefined
+                    }
+                    onAdd={() => {
+                        setTargetAddonId(lastInChain.id);
+                        setIsPickerOpen(true);
+                    }}
+                    onRemove={() => setIsRemoveOpen(true)}
+                />
+                <AddonHealthSettings
+                    addonId={addonId}
+                    addonName={addon.name || "Addon"}
+                    healthConfig={
+                        (
+                            addon as unknown as {
+                                healthConfig?: import("@/lib/api").AddonHealthConfig | null;
+                            }
+                        ).healthConfig
+                    }
+                    onSaved={() => {
+                        /* server state updated; next health cycle uses it */
+                    }}
+                />
+            </AddonBlock>
+
+            <BackupAddonPickerModal
+                currentAddonId={addonId}
+                excludeIds={chain.map((b) => b.id)}
+                isOpen={isPickerOpen}
+                onClose={() => setIsPickerOpen(false)}
+                onSelect={handleSelectBackup}
+            />
+            <ConfirmModal
+                confirmText="Remove"
+                description="This will unlink the entire backup chain. The backup addons themselves won't be deleted."
+                isLoading={busy}
+                isOpen={isRemoveOpen}
+                onClose={() => setIsRemoveOpen(false)}
+                onConfirm={handleRemoveBackup}
+                title="Remove Backup Chain"
+                variant="danger"
+            />
+        </>
     );
 }

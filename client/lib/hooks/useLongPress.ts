@@ -1,4 +1,5 @@
 import { useCallback, useRef } from "react";
+import { fxBuzz } from "@/lib/effects";
 
 interface UseLongPressOptions {
     delay?: number;
@@ -49,6 +50,8 @@ export function useLongPress({
             }
             startPosRef.current = { x: t.clientX, y: t.clientY };
             timerRef.current = setTimeout(() => {
+                // Effects → Vibrate on Android phones: every press-and-hold answers with a tiny buzz.
+                fxBuzz();
                 onLongPress(e, t.clientX, t.clientY);
                 timerRef.current = null;
             }, delay);
@@ -75,6 +78,8 @@ export function useLongPress({
     );
 
     return {
+        // Effects → Press-and-hold ring (watchHoldRing) draws its ring on what carries this.
+        "data-hold": "",
         onTouchCancel: clear,
         onTouchEnd: clear,
         onTouchMove,

@@ -8,6 +8,8 @@ import type { JellyfinSignInApi } from "@/components/jellyfin/JellyfinSignIn";
 
 // Types for the invite flow
 export interface InvitationCheck {
+    /** Approves a sign-in at once, so there is no wait for a yes. */
+    autoApprove?: boolean;
     currentUses: number;
     expiresAt: string | null;
     groupName?: string;

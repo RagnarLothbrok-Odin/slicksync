@@ -1,24 +1,5 @@
 "use client";
 
-import {
-    ArchiveBoxIcon,
-    ArrowPathIcon,
-    CalendarIcon,
-    CheckCircleIcon,
-    ClockIcon,
-    EnvelopeIcon,
-    ExclamationTriangleIcon,
-    FilmIcon,
-    FolderIcon,
-    PauseIcon,
-    PlayIcon,
-    PuzzlePieceIcon,
-    ShieldCheckIcon,
-    TvIcon,
-    UserIcon,
-    UsersIcon,
-    XMarkIcon,
-} from "@heroicons/react/24/outline";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -42,15 +23,7 @@ import {
 } from "@/components/activity/ActivityFilterBar";
 import { DroppedShowsPanel } from "@/components/activity/DroppedShowsPanel";
 import { Header } from "@/components/layout/Header";
-import {
-    NEBULA_GLASS_CLASS,
-    NebulaGlassStripe,
-    NebulaPageHeading,
-    nebulaGlassStyle,
-} from "@/components/layout/NebulaTopbar";
-import { PageSection, StaggerContainer, StaggerItem } from "@/components/layout/PageContainer";
 import { TVFocusable } from "@/components/tv/TVFocusable";
-import { TVLink } from "@/components/tv/TVLink";
 import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Badge,
@@ -61,21 +34,81 @@ import {
     SearchInput,
     UserAvatar,
 } from "@/components/ui";
+import { LoadError } from "@/components/ui/LoadState";
 import { MetricStrip } from "@/components/ui/MetricStrip";
-import { PlaybackFreshness } from "@/components/ui/PlaybackFreshness";
+import { Freshness, PlaybackFreshnessLine } from "@/components/ui/PlaybackFreshness";
 import { toast } from "@/components/ui/Toast";
 import { showDeletedWithUndo } from "@/components/ui/undoToast";
-import { startAdaptivePoll } from "@/lib/adaptivePoll";
-import type { Addon, ProxyRequestLog } from "@/lib/api";
-import { api, type Group, type Invitation, type MetricsData } from "@/lib/api";
+import type { Addon } from "@/lib/api";
 import { useIsTV } from "@/lib/hooks/useIsTV";
-import { useLastKnown } from "@/lib/hooks/useLastKnown";
-import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
-import { useLayoutMode } from "@/lib/layout-mode";
 import { playbackPresentation } from "@/lib/playback";
-import { posterSrcSet, posterUrl } from "@/lib/posterUrl";
 import { useTheme } from "@/lib/theme";
+
+// Apps whose sign-in is a household of profiles.
+const HOUSEHOLD_SOURCES = new Set(["aiostreams", "aiometadata"]);
+const MAIN_PREFIX = "main:";
+const mainProfileKey = (userId: string) => `${MAIN_PREFIX}${userId}`;
+
+import {
+    NEBULA_GLASS_CLASS,
+    NebulaGlassStripe,
+    NebulaPageHeading,
+    nebulaGlassStyle,
+} from "@/components/layout/NebulaTopbar";
+import { PageSection, StaggerContainer, StaggerItem } from "@/components/layout/PageContainer";
+import {
+    ArrangeBar,
+    ArrangeButton,
+    ArrangeControls,
+    ArrangeSection,
+    HiddenTray,
+} from "@/components/ui/Arrange";
+import { ResetSaved } from "@/components/ui/ResetSaved";
+import { CardsSkeleton } from "@/components/ui/Skeleton";
+import { NowPlayingV2, StatusRow } from "@/components/v2/DashboardV2";
+import { V2Button } from "@/components/v2/V2Bits";
+import { V2Numbers } from "@/components/v2/V2Detail";
+import { startAdaptivePoll } from "@/lib/adaptivePoll";
+import { api, type Group, type Invitation, type InviteRequest, type MetricsData } from "@/lib/api";
+import { type PageArrange, usePageArrangement, usePageDesign, useSavedFilter } from "@/lib/arrange";
+import { useLastKnown } from "@/lib/hooks/useLastKnown";
+import { useLayoutMode } from "@/lib/layout-mode";
 import { useDefaultViewMode } from "@/lib/viewMode";
+
+// Activity's tabs, in their default order. The account can reorder and hide
+// them (Arrange); the page opens on the first one it kept.
+const ACTIVITY_TABS = ["watch", "dropped", "tasks", "invites", "proxy"] as const;
+const ACTIVITY_TAB_LABELS: Record<string, string> = {
+    dropped: "Graveyard",
+    invites: "Invites",
+    proxy: "Proxy",
+    tasks: "Tasks",
+    watch: "Watched",
+};
+
+import {
+    ArchiveBoxIcon,
+    ArrowPathIcon,
+    CalendarIcon,
+    CheckCircleIcon,
+    ClockIcon,
+    EnvelopeIcon,
+    ExclamationTriangleIcon,
+    EyeIcon,
+    EyeSlashIcon,
+    FilmIcon,
+    FolderIcon,
+    PauseIcon,
+    PlayIcon,
+    PuzzlePieceIcon,
+    ShieldCheckIcon,
+    TvIcon,
+    UserIcon,
+    UsersIcon,
+    XMarkIcon,
+} from "@heroicons/react/24/outline";
+import { usePersonalFeatures } from "@/lib/hooks/usePersonalFeatures";
+import { posterSrcSet, posterUrl } from "@/lib/posterUrl";
 
 // Activity types
 type ActivityType = "watch" | "pause" | "complete" | "sync";
@@ -119,7 +152,7 @@ interface ActivityItem {
     isActive?: boolean; // True if still watching
     isSynthetic?: boolean;
     poster?: string;
-    profileLabel?: string; // Nuvio profile name this was watched under, if known
+    profileLabel?: string; // Nuvio or Stremio profile name this was watched under, if known
     progress?: number;
     requestCount?: number; // Number of individual requests merged into this session (from AIOStreams proxy stats)
     rewatchCount?: number; // movies only: times watched to the end again after first completion (0 = first watch)
@@ -235,7 +268,17 @@ function transformMetricsToActivity(metrics: MetricsData | null): ActivityItem[]
             // videoId is part of the key, not just item.id: for a series item.id is
             // the SHOW, so two episodes watched the same day would otherwise collide
             // and the second would be silently dropped.
-            const key = `${entry.user.id}:${entry.item.id}:${entry.videoId || ""}:${dayKeyOf(new Date(entry.watchedAt))}`;
+            // An earlier day of a title carries the date alone: placed on that
+            // date here, wherever the viewer is, never shifted by a timezone.
+            const dayOnly = (entry as { dateOnly?: boolean; day?: string }).dateOnly
+                ? (entry as { day?: string }).day
+                : undefined;
+            const dayParts = dayOnly ? dayOnly.split("-").map(Number) : null;
+            const entryTime =
+                dayParts && dayParts.length === 3 && dayParts.every(Number.isFinite)
+                    ? new Date(dayParts[0], dayParts[1] - 1, dayParts[2], 12)
+                    : new Date(entry.watchedAt);
+            const key = `${entry.user.id}:${entry.item.id}:${entry.videoId || ""}:${dayKeyOf(entryTime)}`;
             if (seenUserItemKeys.has(key)) {
                 // Same viewing, already on the page from its session - but a session
                 // only holds its latest sitting, while this entry carries the whole
@@ -263,7 +306,7 @@ function transformMetricsToActivity(metrics: MetricsData | null): ActivityItem[]
                     entry.durationSeconds && entry.durationSeconds > 0
                         ? entry.durationSeconds
                         : undefined,
-                endTime: new Date(entry.watchedAt),
+                endTime: entryTime,
                 episode: entry.item.episode ?? undefined,
                 episodeName: entry.episodeName ?? undefined,
                 id: `activity-${entry.user.id}-${entry.item.id}-${entry.videoId || "movie"}-${entry.watchedAtTimestamp}`,
@@ -273,7 +316,7 @@ function transformMetricsToActivity(metrics: MetricsData | null): ActivityItem[]
                 profileLabel: entry.profileLabel ?? undefined,
                 rewatchCount: entry.rewatchCount ?? 0,
                 season: entry.item.season ?? undefined,
-                timestamp: new Date(entry.watchedAt),
+                timestamp: entryTime,
                 type: "complete" as ActivityType,
                 userAvatarUrl: entry.user.useGravatar ? null : (entry.user.avatarUrl ?? null),
                 userColorIndex: entry.user.colorIndex,
@@ -322,23 +365,15 @@ function formatDuration(seconds: number): string {
     if (seconds < 60) {
         return `${seconds}s`;
     }
-    if (seconds < 3600) {
-        return `${Math.round(seconds / 60)}m`;
+    // Whole minutes first, then hours: rounding the leftover minutes on their
+    // own turned 1h 59m 51s into "1h 60m".
+    const total = Math.round(seconds / 60);
+    if (total < 60) {
+        return `${total}m`;
     }
-    const hours = Math.floor(seconds / 3600);
-    const mins = Math.round((seconds % 3600) / 60);
+    const hours = Math.floor(total / 60);
+    const mins = total % 60;
     return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-}
-
-// Clock-style H:MM:SS / M:SS - for the "resume here" position display, where
-// the whole point is showing the exact spot to seek to, not a rounded estimate.
-function formatClock(seconds: number): string {
-    const total = Math.max(0, Math.round(seconds));
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
 // Format fractional hours in a human-readable way (Xh Xm)
@@ -346,8 +381,9 @@ function formatHours(hours: number): string {
     if (hours === 0) {
         return "0h";
     }
-    const h = Math.floor(hours);
-    const m = Math.round((hours - h) * 60);
+    const total = Math.round(hours * 60);
+    const h = Math.floor(total / 60);
+    const m = total % 60;
 
     if (h === 0) {
         return `${m}m`;
@@ -729,11 +765,12 @@ const ActivityCard = memo(function ActivityCardLocal({
                                 : "<1m"}
                         </span>
                     )}
-                    {!activity.isSynthetic && activity.durationSeconds !== undefined && (
-                        <span className="mx-1">•</span>
-                    )}
-                    <span>{formatTime(activity.timestamp)}</span>
-                    {activity.endTime && !activity.isSynthetic && (
+                    {!activity.isSynthetic &&
+                        activity.durationSeconds !== undefined &&
+                        !activity.dateOnly && <span className="mx-1">•</span>}
+                    {/* An earlier day's card knows the day only: no time to show. */}
+                    {!activity.dateOnly && <span>{formatTime(activity.timestamp)}</span>}
+                    {activity.endTime && !activity.isSynthetic && !activity.dateOnly && (
                         <>
                             <span className="mx-1">→</span>
                             <span>{formatTime(activity.endTime)}</span>
@@ -937,8 +974,7 @@ const ActivityCardGrid = memo(function ActivityCardGridLocal({
                     // absolute-anchored-to-a-32px-avatar dropdown could run off the
                     // top/side of a narrow phone screen), reverting to the original
                     // avatar-anchored dropdown at `sm` and up where it already worked.
-                    const popoverClass =
-                        "fixed z-[9999] w-48 rounded-lg bg-slate-900/95 backdrop-blur-sm border border-default shadow-xl p-1.5";
+                    const popoverClass = "popup-panel fixed z-[9999] w-48 rounded-lg p-1.5";
                     return (
                         <div className="absolute top-2 right-2 z-20">
                             {count > 1 ? (
@@ -976,7 +1012,7 @@ const ActivityCardGrid = memo(function ActivityCardGridLocal({
                                         useGravatar={activity.userUseGravatar}
                                         userId={activity.userId}
                                     />
-                                    <span className="absolute -right-1 -bottom-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-bold text-[10px] text-white ring-2 ring-slate-900">
+                                    <span className="absolute -right-1 -bottom-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-solid px-1 font-bold text-[10px] text-white ring-2 ring-[var(--color-bg-subtle)]">
                                         {count}
                                     </span>
                                 </button>
@@ -1074,12 +1110,13 @@ const ActivityCardGrid = memo(function ActivityCardGridLocal({
                     activity.durationSeconds !== undefined &&
                     activity.durationSeconds > 0 && (
                         <div className="absolute top-2 left-2">
-                            {/* Always a dark pill with white text, whatever the poster
+                            {/* Always a solid pill with the theme's own text, whatever the poster
                 behind it. The tinted translucent style the list view uses
                 disappeared against bright artwork (unreadable on a red
                 poster) - a badge over an image cannot borrow its colour
-                from the type, it has to carry its own contrast. */}
-                            <div className="rounded-md bg-black/75 px-2 py-1 font-semibold text-white text-xs tabular-nums shadow-lg ring-1 ring-white/15 backdrop-blur-sm">
+                from the type, it has to carry its own contrast. Solid theme
+                surface (.art-badge), no blur. */}
+                            <div className="art-badge rounded-md px-2 py-1 font-semibold text-xs tabular-nums">
                                 {formatDuration(activity.durationSeconds)}
                             </div>
                         </div>
@@ -1096,7 +1133,7 @@ const ActivityCardGrid = memo(function ActivityCardGridLocal({
                     activity.requestCount !== undefined &&
                     activity.requestCount > 0 && (
                         <div className="absolute right-2 bottom-2">
-                            <div className="rounded-md bg-slate-900/80 px-2 py-0.5 font-medium text-[10px] text-slate-200 shadow-lg backdrop-blur-sm">
+                            <div className="art-badge rounded-md px-2 py-0.5 font-medium text-[10px]">
                                 {activity.requestCount}{" "}
                                 {activity.requestCount === 1 ? "req" : "reqs"}
                             </div>
@@ -1115,7 +1152,7 @@ const ActivityCardGrid = memo(function ActivityCardGridLocal({
                     onClick={() => onFilterByContent?.(activity.contentName)}
                     type="button"
                 >
-                    <h4 className="line-clamp-2 font-semibold text-slate-500 text-sm leading-tight">
+                    <h4 className="line-clamp-3 break-words font-semibold text-slate-500 text-sm leading-tight">
                         {activity.contentName}
                     </h4>
                 </button>
@@ -1142,8 +1179,8 @@ const ActivityCardGrid = memo(function ActivityCardGridLocal({
                                 month: "short",
                                 year: "numeric",
                             })
-                            .replace(/ /g, " ")}{" "}
-                        {formatTime(activity.timestamp)}
+                            .replace(/ /g, " ")}
+                        {activity.dateOnly ? "" : ` ${formatTime(activity.timestamp)}`}
                     </span>
                 </div>
 
@@ -1164,6 +1201,158 @@ const ActivityCardGrid = memo(function ActivityCardGridLocal({
         return cardElement;
     }
     return <TVFocusable onEnterPress={() => onOpenDetails?.(activity)}>{cardElement}</TVFocusable>;
+});
+
+// Page design v2: one viewing as a row - the poster (opens the title), who
+// watched, what and when, and one chip saying whether they finished it. Press
+// and hold (or right-click) opens the same menu the posters have.
+const ActivityRowV2 = memo(function ActivityRowV2View({
+    activity,
+    onFilterByContent,
+    onOpenDetails,
+    onMenu,
+}: {
+    activity: ActivityItem;
+    onFilterByContent?: (name: string) => void;
+    onOpenDetails?: (activity: ActivityItem) => void;
+    onMenu?: (activity: ActivityItem, x: number, y: number) => void;
+}) {
+    const [imageError, setImageError] = useState(false);
+    const { rpdbEnabled } = usePersonalFeatures();
+    const press = useCardMenuPress((x, y) => onMenu?.(activity, x, y));
+    const episode =
+        activity.contentType === "series" && activity.episode !== undefined && activity.episode > 0
+            ? `${activity.season !== undefined && activity.season > 0 ? `S${String(activity.season).padStart(2, "0")}E` : "E"}${String(activity.episode).padStart(2, "0")}`
+            : null;
+    const when = activity.dateOnly
+        ? activity.timestamp.toLocaleDateString(undefined, {
+              day: "numeric",
+              month: "short",
+              year: "numeric",
+          })
+        : formatTime(activity.timestamp) +
+          (activity.endTime && !activity.isSynthetic ? ` → ${formatTime(activity.endTime)}` : "");
+    const bits = [
+        when,
+        activity.profileLabel || null,
+        !activity.isSynthetic && activity.durationSeconds !== undefined
+            ? activity.durationSeconds > 0
+                ? formatDuration(activity.durationSeconds)
+                : "<1m"
+            : null,
+        activity.requestCount
+            ? `${activity.requestCount} ${activity.requestCount === 1 ? "request" : "requests"}`
+            : null,
+        activity.debridService
+            ? `Proxied · ${DEBRID_SERVICE_LABELS[activity.debridService] || activity.debridService}`
+            : null,
+    ].filter(Boolean);
+    const chip =
+        activity.completed === true
+            ? "Done"
+            : activity.completed === false
+              ? "Stopped early"
+              : null;
+    return (
+        <div {...(onMenu ? press.handlers : {})} className="v2-row">
+            {activity.poster && !imageError ? (
+                <button
+                    aria-label={`Open ${activity.contentName}`}
+                    className="tap-card h-14 w-10 shrink-0 overflow-hidden rounded-lg border border-default bg-surface"
+                    onClick={() => {
+                        if (press.suppressClick()) {
+                            return;
+                        }
+                        onOpenDetails?.(activity);
+                    }}
+                    type="button"
+                >
+                    <img
+                        alt=""
+                        className="h-full w-full object-cover"
+                        decoding="async"
+                        height={300}
+                        loading="lazy"
+                        onErrorCapture={() => setImageError(true)}
+                        sizes="40px"
+                        src={posterUrl(
+                            { id: activity.contentId, poster: activity.poster },
+                            rpdbEnabled
+                        )}
+                        srcSet={posterSrcSet(
+                            { id: activity.contentId, poster: activity.poster },
+                            rpdbEnabled
+                        )}
+                        width={200}
+                    />
+                </button>
+            ) : (
+                <button
+                    aria-label={`Open ${activity.contentName}`}
+                    className="flex h-14 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-hover"
+                    onClick={() => onOpenDetails?.(activity)}
+                    type="button"
+                >
+                    {activity.contentType === "movie" ? (
+                        <FilmIcon className="h-5 w-5 text-muted" />
+                    ) : (
+                        <TvIcon className="h-5 w-5 text-muted" />
+                    )}
+                </button>
+            )}
+            <Link
+                aria-label={`Open ${activity.userName}’s profile`}
+                className="shrink-0 rounded-full"
+                href={`/users/${activity.userId}`}
+            >
+                <UserAvatar
+                    email={activity.userEmail}
+                    name={activity.userName}
+                    size="sm"
+                    src={activity.userAvatarUrl ?? undefined}
+                    useGravatar={activity.userUseGravatar}
+                    userId={activity.userId}
+                />
+            </Link>
+            <div className="min-w-0 flex-1">
+                <p className="text-[14px] leading-snug">
+                    <Link
+                        className="font-semibold text-default transition-colors hover:text-primary"
+                        href={`/users/${activity.userId}`}
+                    >
+                        {activity.userName}
+                    </Link>{" "}
+                    <span className="text-muted">{getActivityText(activity)}</span>{" "}
+                    <button
+                        className="text-left font-semibold text-default transition-colors hover:text-primary"
+                        onClick={() => onFilterByContent?.(activity.contentName)}
+                        type="button"
+                    >
+                        {activity.contentName}
+                    </button>
+                    {episode && (
+                        <span className="text-muted">
+                            {" "}
+                            {episode}
+                            {activity.episodeName ? ` - ${activity.episodeName}` : ""}
+                        </span>
+                    )}
+                </p>
+                <p className="truncate text-[12px] text-muted">{bits.join(" · ")}</p>
+            </div>
+            <div className="flex shrink-0 flex-col items-end gap-1 text-right">
+                {chip && <span className="v2-chip text-muted">{chip}</span>}
+                {!!activity.rewatchCount && activity.rewatchCount > 0 && (
+                    <span className="font-medium text-[11px] text-primary">
+                        ↻ {activity.rewatchCount + 1}×
+                    </span>
+                )}
+                <span className="hidden text-subtle text-xs sm:block">
+                    {activity.dateOnly ? "" : formatTimestamp(activity.timestamp)}
+                </span>
+            </div>
+        </div>
+    );
 });
 
 // Task history helper functions
@@ -1324,10 +1513,40 @@ const TaskHistoryCard = memo(function TaskHistoryCardLocal({ task }: { task: Tas
 // Sarah". A claim is permanent until removed and beats every guess, so
 // history, taste profiles and watch-ahead all land on the right person even
 // when the whole household shares one login.
-function DeviceClaimsPanel() {
+function DeviceClaimsPanel({ v2 = false }: { v2?: boolean } = {}) {
     const [data, setData] = useState<Awaited<ReturnType<typeof api.getDeviceClaims>> | null>(null);
     const [busyIp, setBusyIp] = useState<string | null>(null);
     const { hideSensitive } = useTheme();
+    const isTV = useIsTV();
+    // Private mode: addresses someone chose to show, one device at a time.
+    const [shownIps, setShownIps] = useState<Set<string>>(() => new Set());
+    const ipText = (ip: string) => (hideSensitive && !shownIps.has(ip) ? "•••.•••.•••.•••" : ip);
+    const ipEye = (ip: string) =>
+        hideSensitive && !isTV ? (
+            <button
+                aria-label={shownIps.has(ip) ? "Hide address" : "Show address"}
+                className="-m-0.5 ml-1.5 inline-flex rounded p-0.5 align-middle text-subtle transition-colors hover:text-default"
+                onClick={() =>
+                    setShownIps((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(ip)) {
+                            next.delete(ip);
+                        } else {
+                            next.add(ip);
+                        }
+                        return next;
+                    })
+                }
+                title={shownIps.has(ip) ? "Hide address" : "Show address"}
+                type="button"
+            >
+                {shownIps.has(ip) ? (
+                    <EyeSlashIcon className="h-4 w-4" />
+                ) : (
+                    <EyeIcon className="h-4 w-4" />
+                )}
+            </button>
+        ) : null;
 
     const load = useCallback(() => {
         api.getDeviceClaims()
@@ -1338,8 +1557,15 @@ function DeviceClaimsPanel() {
         load();
     }, [load]);
 
-    if (!data || data.devices.length === 0) {
+    if (!data) {
         return null;
+    }
+    if (data.devices.length === 0) {
+        return v2 ? (
+            <p className="text-[13.5px] text-muted">
+                No device has streamed through the proxy in the last 30 days.
+            </p>
+        ) : null;
     }
 
     const claimTo = async (clientIp: string, userId: string) => {
@@ -1347,11 +1573,11 @@ function DeviceClaimsPanel() {
         try {
             if (userId === "") {
                 await api.deleteDeviceClaim(clientIp);
-                toast.success("Claim removed - attribution goes back to guessing");
+                toast.success("Claim removed", { line: "Attribution goes back to guessing." });
             } else {
                 await api.saveDeviceClaim(clientIp, userId);
                 const name = data.users.find((u) => u.id === userId)?.username || "that user";
-                toast.success(`Device claimed - streams from it now count as ${name}`);
+                toast.success("Device claimed", { line: `Streams from it now count as ${name}.` });
             }
             load();
         } catch (e) {
@@ -1360,6 +1586,61 @@ function DeviceClaimsPanel() {
             setBusyIp(null);
         }
     };
+
+    if (v2) {
+        return (
+            <div>
+                <p className="mb-3 text-[13.5px] text-muted">
+                    Devices seen streaming through the proxy in the last 30 days. Claim one for a
+                    person and every stream from it counts as theirs - no more guessing on a shared
+                    login.
+                </p>
+                <div className="v2-list">
+                    {data.devices.map((d) => (
+                        <div className="v2-row flex-wrap" key={d.clientIp}>
+                            <div className="min-w-0 flex-1" style={{ flexBasis: "14rem" }}>
+                                <p className="font-semibold text-[14.5px]">
+                                    {ipText(d.clientIp)}
+                                    {ipEye(d.clientIp)}
+                                    {d.claim?.label && (
+                                        <span className="font-normal text-muted">
+                                            {" "}
+                                            · {d.claim.label}
+                                        </span>
+                                    )}
+                                </p>
+                                <p className="mt-0.5 text-muted text-xs">
+                                    {d.lastSeenAt
+                                        ? `Last seen ${new Date(d.lastSeenAt).toLocaleString()}`
+                                        : "Not seen recently"}
+                                    {d.lastTitle ? ` · ${d.lastTitle}` : ""}
+                                    {!d.claim && d.guess?.username
+                                        ? ` · best guess: ${d.guess.username}`
+                                        : ""}
+                                </p>
+                            </div>
+                            <select
+                                aria-label="Who this device belongs to"
+                                className="rounded-lg border border-default bg-surface px-3 py-1.5 text-default text-sm"
+                                disabled={busyIp === d.clientIp}
+                                onChange={(e) => claimTo(d.clientIp, e.target.value)}
+                                value={d.claim?.userId || ""}
+                            >
+                                <option value="">
+                                    {d.claim ? "Remove claim" : "Unclaimed - guessing"}
+                                </option>
+                                {data.users.map((u) => (
+                                    <option key={u.id} value={u.id}>
+                                        {u.username}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    ))}
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="mb-6">
@@ -1383,7 +1664,8 @@ function DeviceClaimsPanel() {
                     >
                         <div className="min-w-0 flex-1">
                             <p className="font-medium text-default text-sm">
-                                {hideSensitive ? "•••.•••.•••.•••" : d.clientIp}
+                                {ipText(d.clientIp)}
+                                {ipEye(d.clientIp)}
                                 {d.claim?.label && (
                                     <span className="font-normal text-muted">
                                         {" "}
@@ -1423,8 +1705,10 @@ function DeviceClaimsPanel() {
     );
 }
 
-function ProxyHistoryView() {
-    const [proxyLogs, setProxyLogs] = useState<ProxyRequestLog[]>([]);
+function ProxyHistoryView({ v2Arrange }: { v2Arrange?: PageArrange } = {}) {
+    const [proxyLogs, setProxyLogs] = useState<
+        Awaited<ReturnType<typeof api.getAllProxyLogs>>["logs"]
+    >([]);
     const [isLoading, setIsLoading] = useState(true);
     const [selectedAddon, setSelectedAddon] = useState<string | null>(null);
     const [addons, setAddons] = useState<Addon[]>([]);
@@ -1480,9 +1764,13 @@ function ProxyHistoryView() {
             </div>
 
             {isLoading ? (
-                <div className="flex items-center justify-center py-12">
-                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-                </div>
+                <CardsSkeleton
+                    count={4}
+                    kind="people"
+                    label="Loading requests"
+                    v2={false}
+                    view="list"
+                />
             ) : proxyLogs.length === 0 ? (
                 <div className="py-12 text-center">
                     <ShieldCheckIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
@@ -1590,6 +1878,171 @@ function ProxyHistoryView() {
         </>
     );
 
+    // Page design v2: the numbers, who owns which device, and the latest
+    // requests as sections the account can move, fold and hide.
+    if (v2Arrange) {
+        const cached = proxyLogs.filter((l) => l.cacheHit).length;
+        const failed = proxyLogs.filter((l) => (l.statusCode ?? 0) >= 400).length;
+        const addonSelect = (
+            <select
+                aria-label="Show requests for one addon"
+                className="rounded-lg border border-default bg-surface px-3 py-1.5 text-default text-sm"
+                onChange={(e) => setSelectedAddon(e.target.value || null)}
+                value={selectedAddon || ""}
+            >
+                <option value="">All addons</option>
+                {addons.map((addon) => (
+                    <option key={addon.id} value={addon.id}>
+                        {addon.name}
+                    </option>
+                ))}
+            </select>
+        );
+        return (
+            <div className="flex flex-col">
+                {v2Arrange.shown.map((id) => {
+                    if (id === "numbers") {
+                        return (
+                            <ArrangeSection arrange={v2Arrange} id={id} key={id} title="Proxy">
+                                <V2Numbers
+                                    items={[
+                                        {
+                                            label: "Requests shown",
+                                            value: isLoading ? "…" : proxyLogs.length,
+                                        },
+                                        {
+                                            label: "Served from cache",
+                                            value: isLoading ? "…" : cached,
+                                        },
+                                        {
+                                            label: "Refused or failed",
+                                            value: isLoading ? "…" : failed,
+                                        },
+                                    ]}
+                                />
+                            </ArrangeSection>
+                        );
+                    }
+                    if (id === "claims") {
+                        return (
+                            <ArrangeSection
+                                arrange={v2Arrange}
+                                id={id}
+                                key={id}
+                                title="Device claims"
+                            >
+                                <DeviceClaimsPanel v2 />
+                            </ArrangeSection>
+                        );
+                    }
+                    if (id === "latest") {
+                        return (
+                            <ArrangeSection
+                                actions={addonSelect}
+                                arrange={v2Arrange}
+                                id={id}
+                                key={id}
+                                meta={isLoading ? undefined : `${proxyLogs.length}`}
+                                title="Latest requests"
+                            >
+                                {isLoading ? (
+                                    <CardsSkeleton
+                                        count={4}
+                                        kind="people"
+                                        label="Loading requests"
+                                        v2
+                                        view="list"
+                                    />
+                                ) : proxyLogs.length === 0 ? (
+                                    <div className="v2-box v2-box-pad py-10 text-center">
+                                        <ShieldCheckIcon className="mx-auto mb-3 h-10 w-10 text-muted opacity-50" />
+                                        <p className="text-muted">
+                                            {selectedAddon
+                                                ? "No proxy requests yet for this addon"
+                                                : "No proxy requests yet"}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div className="v2-list">
+                                        {proxyLogs.map((log, index) => {
+                                            const bad =
+                                                typeof log.statusCode === "number" &&
+                                                log.statusCode >= 400;
+                                            return (
+                                                <StatusRow
+                                                    actions={
+                                                        log.upstreamUrl ? (
+                                                            <a
+                                                                className="v2-btn"
+                                                                href={log.upstreamUrl}
+                                                                rel="noopener noreferrer"
+                                                                target="_blank"
+                                                                title={log.upstreamUrl}
+                                                            >
+                                                                Original
+                                                            </a>
+                                                        ) : undefined
+                                                    }
+                                                    key={index}
+                                                    line={[
+                                                        !selectedAddon && log.addonName
+                                                            ? log.addonName
+                                                            : null,
+                                                        new Date(log.timestamp).toLocaleString(),
+                                                        `${log.responseTimeMs}ms`,
+                                                        log.statusCode
+                                                            ? String(log.statusCode)
+                                                            : null,
+                                                        log.ip || null,
+                                                    ]
+                                                        .filter(Boolean)
+                                                        .join(" · ")}
+                                                    title={
+                                                        <span className="inline-flex min-w-0 max-w-full items-center gap-2">
+                                                            <code className="shrink-0 font-mono text-subtle text-xs">
+                                                                {log.method}
+                                                            </code>
+                                                            {log.url ? (
+                                                                <a
+                                                                    className="truncate underline underline-offset-2 hover:text-primary"
+                                                                    href={log.url}
+                                                                    rel="noopener noreferrer"
+                                                                    target="_blank"
+                                                                    title={log.url}
+                                                                >
+                                                                    {log.path}
+                                                                </a>
+                                                            ) : (
+                                                                <span className="truncate">
+                                                                    {log.path}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                    }
+                                                    tone={
+                                                        bad ? "bad" : log.cacheHit ? "live" : "ok"
+                                                    }
+                                                    words={
+                                                        bad
+                                                            ? "Refused"
+                                                            : log.cacheHit
+                                                              ? "From cache"
+                                                              : "Passed on"
+                                                    }
+                                                />
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </ArrangeSection>
+                        );
+                    }
+                    return null;
+                })}
+            </div>
+        );
+    }
+
     return (
         <PageSection delay={0.1}>
             {layoutMode === "nebula" ? (
@@ -1628,131 +2081,185 @@ function NowPlayingHeader({ count }: { count: number }) {
     );
 }
 
-// Now Playing card body (poster, user, title, live duration) - identical in
-// both Current and Nebula, just extracted so this carefully-tuned
-// session-matching/duration logic (see the inline comments) only exists
-// once instead of being duplicated per layout branch, which would risk the
-// two copies drifting apart on the next bug fix.
-function NowPlayingItemBody({
+// The "Watching for ..." line under a Now Playing banner. This carefully-tuned
+// session-matching/duration logic (see the inline comments) only exists once,
+// shared by both layouts, so the two cannot drift apart on the next bug fix.
+function WatchingForLine({
+    metricsData,
+    nowTick,
     np,
 }: {
     np: NonNullable<MetricsData["nowPlaying"]>[number];
     metricsData: MetricsData;
     nowTick: number;
 }) {
-    const { rpdbEnabled } = usePersonalFeatures();
     return (
         <>
-            {/* Poster */}
-            {np.item.poster ? (
-                <div className="h-14 w-10 shrink-0 overflow-hidden rounded-lg bg-surface-hover">
-                    <img
-                        alt={np.item.name}
-                        className="h-full w-full object-cover"
-                        decoding="async"
-                        height={56}
-                        sizes="40px"
-                        src={posterUrl(np.item, rpdbEnabled)}
-                        srcSet={posterSrcSet(np.item, rpdbEnabled)}
-                        width={40}
-                    />
-                </div>
-            ) : (
-                <div className="flex h-14 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-hover">
-                    {np.item.type === "movie" ? (
-                        <FilmIcon className="h-5 w-5 text-muted" />
-                    ) : (
-                        <TvIcon className="h-5 w-5 text-muted" />
-                    )}
-                </div>
-            )}
-            <div className="min-w-0 flex-1">
-                <TVLink className="mb-1 flex items-center gap-2" href={`/users/${np.user.id}`}>
-                    <UserAvatar
-                        email={np.user.email}
-                        name={np.user.username}
-                        size="sm"
-                        src={np.user.useGravatar ? undefined : (np.user.avatarUrl ?? undefined)}
-                        useGravatar={np.user.useGravatar}
-                        userId={np.user.id}
-                    />
-                    <span className="truncate font-medium text-default text-sm transition-colors hover:text-primary">
-                        {np.user.username}
-                    </span>
-                </TVLink>
-                <p className="truncate text-muted text-sm">
-                    {np.item.name}
-                    {np.item.type === "series" &&
-                        np.item.episode !== undefined &&
-                        np.item.episode > 0 && (
-                            <span className="ml-1">
-                                {np.item.season !== undefined && np.item.season > 0
-                                    ? `S${String(np.item.season).padStart(2, "0")}E`
-                                    : "E"}
-                                {String(np.item.episode).padStart(2, "0")}
-                            </span>
-                        )}
-                </p>
-                {np.device && (np.device.name || np.device.client) && (
-                    <p className="truncate text-subtle text-xs">
-                        on {[np.device.name, np.device.client].filter(Boolean).join(" · ")}
+            {/* Live duration for now playing: now - session start.
+            Only shown when we have a proper WatchSession (so it doesn't reset on each sync). */}
+            {(() => {
+                let session: NonNullable<typeof metricsData.watchSessions>[0] | undefined;
+                let startMs: number | null = null;
+                const isProxySourced = np.source === "aiostreams-proxy";
+
+                // Proxy-sourced entries carry their own real connection-start
+                // timestamp (np.watchedAtTimestamp) and must never borrow a native
+                // WatchSession's startTime for it - sessionTracker.js can close and
+                // reopen a WatchSession after a native polling gap even while the
+                // proxy connection has stayed open the whole time, which reset this
+                // display to "Watching for 1s" mid-stream (confirmed live 2026-08-19)
+                // despite the proxy itself never having dropped. The session-match
+                // below is still used for its own durationSeconds fallback on
+                // non-proxy (native-only, e.g. usenet) entries, which have no proxy
+                // signal to fall back on.
+                if (isProxySourced && np.watchedAtTimestamp) {
+                    const watchedAtMs =
+                        typeof np.watchedAtTimestamp === "number"
+                            ? np.watchedAtTimestamp
+                            : new Date(np.watchedAt).getTime();
+                    if (!Number.isNaN(watchedAtMs)) {
+                        startMs = watchedAtMs;
+                    }
+                }
+
+                // Find matching active session from watchSessions
+                // Match by: userId + itemId + videoId (for series) or userId + itemId (for movies)
+                if (
+                    !isProxySourced &&
+                    metricsData?.watchSessions &&
+                    metricsData.watchSessions.length > 0
+                ) {
+                    const matchingSessions = metricsData.watchSessions.filter((s) => {
+                        // Must be active and match user + item
+                        if (!s.isActive || s.user.id !== np.user.id || s.item.id !== np.item.id) {
+                            return false;
+                        }
+
+                        // For series: match by videoId if available (most reliable)
+                        if (np.item.type === "series") {
+                            const npVideoId = np.videoId || null;
+                            const sVideoId = s.videoId || null;
+
+                            // If both have videoId, they must match
+                            if (npVideoId && sVideoId) {
+                                return npVideoId === sVideoId;
+                            }
+
+                            // If only one has videoId, don't match (prevents wrong episode)
+                            if ((npVideoId && !sVideoId) || (!npVideoId && sVideoId)) {
+                                return false;
+                            }
+
+                            // If neither has videoId, fall back to season/episode matching
+                            const npSeason = np.item.season ?? null;
+                            const npEpisode = np.item.episode ?? null;
+                            const sSeason = s.item.season ?? null;
+                            const sEpisode = s.item.episode ?? null;
+
+                            // Both must have season/episode and they must match
+                            if (
+                                npSeason !== null &&
+                                npEpisode !== null &&
+                                sSeason !== null &&
+                                sEpisode !== null
+                            ) {
+                                return npSeason === sSeason && npEpisode === sEpisode;
+                            }
+
+                            // If Now Playing has season/episode but session doesn't, don't match
+                            if (
+                                (npSeason !== null || npEpisode !== null) &&
+                                sSeason === null &&
+                                sEpisode === null
+                            ) {
+                                return false;
+                            }
+
+                            // If both missing season/episode, match by item ID only (fallback)
+                        }
+
+                        // For movies: match by item ID only (no videoId)
+                        return true;
+                    });
+
+                    // If multiple matches, use the one with EARLIEST startTime (oldest session)
+                    // This prevents resets when new sessions are created
+                    if (matchingSessions.length > 0) {
+                        session = matchingSessions.reduce((oldest, current) => {
+                            const oldestTime = new Date(oldest.startTime).getTime();
+                            const currentTime = new Date(current.startTime).getTime();
+                            return currentTime < oldestTime ? current : oldest;
+                        });
+
+                        startMs = new Date(session.startTime).getTime();
+                        if (Number.isNaN(startMs)) {
+                            startMs = null;
+                        }
+                    }
+                }
+
+                // Fallback for native entries with no matched session: use
+                // watchedAtTimestamp, but only if recent (within 5 minutes) - those
+                // watchedAt values can be stale (last checkpoint, not "now"), and
+                // the cap prevents showing an inflated/resetting duration before a
+                // real session row exists. Proxy-sourced entries already had their
+                // startMs set above and never reach this branch.
+                if (!startMs && np.watchedAtTimestamp) {
+                    const watchedAtMs =
+                        typeof np.watchedAtTimestamp === "number"
+                            ? np.watchedAtTimestamp
+                            : new Date(np.watchedAt).getTime();
+                    const ageMs = nowTick - watchedAtMs;
+                    if (ageMs >= 0 && ageMs <= 300_000) {
+                        startMs = watchedAtMs;
+                    }
+                }
+
+                // Prefer the backend's durationSeconds when a matched session exists -
+                // that value now reflects real watched-content progress (position
+                // delta since the session started), refreshed once per poll cycle.
+                // A pure client-side "now - startTime" tick looked "live" but climbed
+                // every second regardless of whether the provider's position had
+                // actually advanced at all, which overstated progress whenever the
+                // provider went a while between checkpoints (common - see the
+                // freshness-window notes in sessionTracker.js). A proxy-only entry
+                // (no matched native session) uses the backend's elapsedSeconds
+                // instead of ticking off nowTick directly - that value is frozen
+                // once proxy traffic goes quiet, rather than climbing forever off
+                // raw wall-clock even after the stream was actually exited
+                // (confirmed real case: a proxy connection AIOStreams still listed
+                // as open kept "Watching for" climbing well past 45+ minutes after
+                // the user had already stopped watching - see proxyNowPlaying.js).
+                // A proxy-only entry ticks live off nowTick (like the native
+                // fallback below) as long as the backend hasn't marked it frozen -
+                // elapsedFrozen is exactly the signal for "the proxy is still
+                // reconfirming this connection right now" (see proxyNowPlaying.js),
+                // so it's safe to keep counting between polls instead of sitting on
+                // a stale number until the next 30s fetch lands. Once frozen, fall
+                // back to the backend's own (correctly stopped) value - never tick
+                // past what it can no longer vouch for.
+                const elapsedSeconds =
+                    session && typeof session.durationSeconds === "number"
+                        ? Math.max(0, session.durationSeconds)
+                        : np.source === "aiostreams-proxy" && typeof np.elapsedSeconds === "number"
+                          ? !np.elapsedFrozen && startMs && !Number.isNaN(startMs)
+                              ? Math.max(0, Math.floor((nowTick - startMs) / 1000))
+                              : np.elapsedSeconds
+                          : startMs && !Number.isNaN(startMs)
+                            ? Math.max(0, Math.floor((nowTick - startMs) / 1000))
+                            : null;
+
+                // Only show duration if we have something to show (from session or recent fallback)
+                if (elapsedSeconds === null) {
+                    return null;
+                }
+
+                return (
+                    <p className="mt-0.5 text-subtle text-xs">
+                        Watching for {elapsedSeconds > 0 ? formatDuration(elapsedSeconds) : "<1m"}
                     </p>
-                )}
-                <p className="mt-0.5 text-muted text-xs">
-                    {playbackPresentation(np.playback).status}
-                </p>
-                <PlaybackFreshness playback={np.playback} />
-                {/* "Resume here" - jumps to the right title/episode on whatever
-            device you tap this from, with the exact position shown so you
-            know where to seek to. Neither Stremio's nor Nuvio's deep-link
-            scheme can carry a playback position (confirmed reading both -
-            see appLinks.ts/appLinks.js), so this can't auto-seek - showing
-            the real number beats leaving you to guess. Position comes from
-            native tracking (WatchSession.lastPosition/totalDuration), not
-            the proxy - the proxy has no concept of playback position, only
-            connection/byte-range activity. */}
-                {typeof np.lastPosition === "number" &&
-                    typeof np.totalDuration === "number" &&
-                    np.totalDuration > 0 && (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                            <span className="text-subtle text-xs">
-                                {playbackPresentation(np.playback).positionLabel}{" "}
-                                {formatClock(np.lastPosition / 1000)} of{" "}
-                                {formatClock(np.totalDuration / 1000)} (
-                                {Math.round((np.lastPosition / np.totalDuration) * 100)}%)
-                            </span>
-                            {np.stremioAppUrl && (
-                                <a
-                                    className="flex items-center gap-1 rounded-md px-2 py-0.5 font-medium text-xs transition-colors"
-                                    href={np.stremioAppUrl}
-                                    style={{
-                                        background: "rgba(167, 139, 250, 0.15)",
-                                        border: "1px solid rgba(167, 139, 250, 0.25)",
-                                        color: "rgb(196, 181, 253)",
-                                    }}
-                                >
-                                    <PlayIcon className="h-3 w-3" />
-                                    Resume in Stremio
-                                </a>
-                            )}
-                            {np.nuvioAppUrl && (
-                                <a
-                                    className="flex items-center gap-1 rounded-md px-2 py-0.5 font-medium text-xs transition-colors"
-                                    href={np.nuvioAppUrl}
-                                    style={{
-                                        background:
-                                            "linear-gradient(115deg, rgba(56, 89, 158, 0.22) 0%, rgba(56, 89, 158, 0.22) 50%, rgba(255, 152, 0, 0.10) 50%, rgba(255, 152, 0, 0.10) 100%)",
-                                        border: "1px solid rgba(255, 152, 0, 0.18)",
-                                        color: "rgb(186, 208, 240)",
-                                    }}
-                                >
-                                    <PlayIcon className="h-3 w-3" />
-                                    Resume in Nuvio
-                                </a>
-                            )}
-                        </div>
-                    )}
-            </div>
+                );
+            })()}
         </>
     );
 }
@@ -1821,6 +2328,8 @@ function InviteHistoryRow({ invite }: { invite: InviteHistoryItem }) {
 function ActivityPageContent() {
     const { layoutMode } = useLayoutMode();
     const isTV = useIsTV();
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
     const Wrapper = isTV ? TVPageProvider : Fragment;
     const searchParams = useSearchParams();
     const userParam = searchParams.get("user");
@@ -1864,8 +2373,21 @@ function ActivityPageContent() {
     const handleFilterByEpisode = useCallback((act: ActivityItem) => {
         setEpisodeFilter({ episode: act.episode, name: act.contentName, season: act.season });
     }, []);
-    const [viewMode, setViewMode] = useState<"watch" | "tasks" | "invites" | "proxy" | "dropped">(
-        "watch"
+    // ?view=graveyard opens the Graveyard (the Dashboard's removal pop-up links here).
+    // Which tab is open is kept between visits (Themes -> Layout -> Keep each page's filter).
+    // A link that names the Graveyard (?view=graveyard) wins over what was kept.
+    type ActivityTab = "watch" | "tasks" | "invites" | "proxy" | "dropped";
+    const [savedTab, setSavedTab] = useSavedFilter<ActivityTab>("activity", "watch", ACTIVITY_TABS);
+    const [linkedTab, setLinkedTab] = useState<ActivityTab | null>(() =>
+        searchParams.get("view") === "graveyard" ? "dropped" : null
+    );
+    const viewMode: ActivityTab = linkedTab ?? savedTab;
+    const setViewMode = useCallback(
+        (next: ActivityTab) => {
+            setLinkedTab(null);
+            setSavedTab(next);
+        },
+        [setSavedTab]
     );
     const { viewMode: watchActivityViewMode, setViewMode: _setWatchActivityViewMode } =
         useDefaultViewMode();
@@ -1889,6 +2411,8 @@ function ActivityPageContent() {
     // rest of the history is fetched once and the list simply grows.
     const [loadingOlder, setLoadingOlder] = useState(false);
     const [olderLoaded, setOlderLoaded] = useState(false);
+    // Which deep step the feed holds (0 = the ordinary capped read).
+    const olderStepRef = useRef(0);
     const [invitations, setInvitations] = useState<Invitation[]>([]);
     const [groups, setGroups] = useState<Group[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -1905,7 +2429,7 @@ function ActivityPageContent() {
     const [_isSyncing, _setIsSyncing] = useState(false);
 
     // Auto-refresh interval for Now Playing section (30 seconds)
-    const [_lastRefresh, setLastRefresh] = useState<Date>(new Date());
+    const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
 
     // Ticking "now" for live Now Playing durations - using state to trigger UI updates
     const [nowTick, setNowTick] = useState<number>(Date.now());
@@ -1928,6 +2452,10 @@ function ActivityPageContent() {
     // exists.
     const shownCountRef = useRef(0);
 
+    // The feed build the page holds, and when it was last fetched whole.
+    const stampRef = useRef<number | null>(null);
+    const lastFullRef = useRef(0);
+
     const fetchData = async (showLoading = true) => {
         if (showLoading) {
             setIsLoading(true);
@@ -1948,6 +2476,8 @@ function ActivityPageContent() {
             });
 
             setMetricsData(metrics);
+            stampRef.current = metrics.buildStamp ?? null;
+            lastFullRef.current = Date.now();
             setInvitations(invs);
             setGroups(grps);
 
@@ -1959,17 +2489,61 @@ function ActivityPageContent() {
         }
     };
 
+    // Now Playing alone: the whole feed is fetched only when its own build has
+    // changed (or by the slow poll below), not for every stream starting.
+    const refreshNowPlaying = async () => {
+        try {
+            const light = await api.getNowPlaying("all");
+            if (
+                light.buildStamp != null &&
+                stampRef.current != null &&
+                light.buildStamp !== stampRef.current
+            ) {
+                await fetchData(false);
+                return;
+            }
+            setMetricsData((prev) => (prev ? { ...prev, nowPlaying: light.nowPlaying } : prev));
+        } catch {
+            /* the next refresh tries again */
+        }
+    };
+
     useEffect(() => {
         fetchData();
 
         // Keeps Now Playing current: every 30s on its own, every 3 minutes
         // while the live stream is connected (a stream starting or stopping is
-        // pushed and refetches right away, below), never while the tab is hidden.
-        const stopPoll = startAdaptivePoll(() => fetchData(false), 30_000, 180_000);
-        const onLive = () => fetchData(false);
+        // pushed and refreshes right away, below), never while the tab is hidden.
+        // The whole feed is fetched at the slow rate; in between only who is
+        // watching is asked for.
+        const stopPoll = startAdaptivePoll(
+            () => {
+                if (Date.now() - lastFullRef.current >= 170_000) {
+                    fetchData(false);
+                } else {
+                    refreshNowPlaying();
+                }
+            },
+            30_000,
+            180_000
+        );
+        // Several devices starting at once send a burst: one refresh for it.
+        let liveTimer: ReturnType<typeof setTimeout> | null = null;
+        const onLive = () => {
+            if (liveTimer) {
+                clearTimeout(liveTimer);
+            }
+            liveTimer = setTimeout(() => {
+                liveTimer = null;
+                refreshNowPlaying();
+            }, 1500);
+        };
         window.addEventListener("slicksync:live-nowplaying", onLive);
         return () => {
             stopPoll();
+            if (liveTimer) {
+                clearTimeout(liveTimer);
+            }
             window.removeEventListener("slicksync:live-nowplaying", onLive);
         };
     }, []);
@@ -1999,10 +2573,28 @@ function ActivityPageContent() {
         }, 15_000);
         return () => clearInterval(id);
     }, [hasLivePlayback]);
+    // Same as the dashboard: while someone is watching, Now Playing asks again
+    // often enough not to count far past what the server knows.
+    useEffect(() => {
+        if (!hasLivePlayback) {
+            return;
+        }
+        const id = setInterval(() => {
+            if (document.visibilityState === "visible") {
+                refreshNowPlaying();
+            }
+        }, 20_000);
+        return () => clearInterval(id);
+    }, [hasLivePlayback]);
 
     // Transform API data to activity items
     // Activity feed shows ALL history - Now Playing is handled separately by the backend
-    const activityData = useMemo(() => transformMetricsToActivity(metricsData), [metricsData]);
+    const activityData = useMemo(
+        () => transformMetricsToActivity(metricsData),
+        // The feed is built from the sessions alone; Now Playing refreshes leave them as they were.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [metricsData?.watchSessions]
+    );
 
     // Sum of today's already-recorded entries. Deliberately separate from the
     // live memo below so a once-a-second tick cannot trigger a full pass over
@@ -2037,6 +2629,37 @@ function ActivityPageContent() {
             }
         }
 
+        // Add elapsed time from all active "Now Playing" sessions - the
+        // household's own; an unknown device on their login isn't their watch time.
+        if (metricsData.nowPlaying && metricsData.nowPlaying.length > 0) {
+            metricsData.nowPlaying
+                .filter((np) => !np.unknownDevice)
+                .forEach((np) => {
+                    let startMs: number | null = null;
+
+                    // Find session to get accurate start time
+                    if (metricsData.watchSessions) {
+                        const session = metricsData.watchSessions.find(
+                            (s) =>
+                                s.isActive && s.user.id === np.user.id && s.item.id === np.item.id
+                        );
+                        if (session) {
+                            startMs = new Date(session.startTime).getTime();
+                        }
+                    }
+
+                    // Fallback to watchedAtTimestamp
+                    if (!startMs && np.watchedAtTimestamp) {
+                        startMs = np.watchedAtTimestamp;
+                    }
+
+                    if (startMs) {
+                        const elapsed = Math.max(0, (nowTick - startMs) / 1000);
+                        totalSeconds += elapsed;
+                    }
+                });
+        }
+
         // Floor against today's individual watch entries (same durationSeconds
         // shown on the "Today" poster cards below). WatchActivity needs two
         // overallTimeWatched observations to produce a delta (see docs/runtime-behavior.md), so
@@ -2061,12 +2684,18 @@ function ActivityPageContent() {
         }
 
         // Already showing everything that arrived, and the server said it capped
-        // the feed: ask once for the whole history rather than stopping here.
+        // the feed: ask for the next step further back rather than stopping here.
+        // Steps, not the whole history at once - that one answer was ~110MB on a
+        // long household history and held the server for seconds.
         const shownEverything = visibleCount >= shownCountRef.current;
         if (shownEverything && metricsData?.activityTruncated && !olderLoaded) {
             setLoadingOlder(true);
-            api.getMetrics("all", { deep: true })
+            const step = olderStepRef.current + 1;
+            let more = false;
+            api.getMetrics("all", { deep: step })
                 .then((full) => {
+                    olderStepRef.current = step;
+                    more = !!full.activityTruncated && !full.activityDeepLast;
                     setMetricsData(full);
                     setVisibleCount((prev) => prev + 50);
                 })
@@ -2075,7 +2704,7 @@ function ActivityPageContent() {
                     // keeps whatever it already had rather than emptying itself.
                 })
                 .finally(() => {
-                    setOlderLoaded(true);
+                    setOlderLoaded(!more);
                     setLoadingOlder(false);
                 });
             return;
@@ -2174,14 +2803,34 @@ function ActivityPageContent() {
         const sources = new Set<string>();
         const profiles = new Set<string>();
         const profileApps: Record<string, string> = {};
+        const profileSources: Record<string, string[]> = {};
+        const mainNames: Record<string, string> = {};
         for (const a of activityData) {
             people.set(a.userId, a.userName);
-            sources.add(sourceOf(a.profileLabel, a.userProvider));
-            if (a.profileLabel && !SOURCE_LABELS[a.profileLabel]) {
-                profiles.add(a.profileLabel);
+            const source = sourceOf(a.profileLabel, a.userProvider);
+            sources.add(source);
+            // An AIOStreams or AIOMetadata household's main profile records no
+            // profile name; it is offered as "<person> (main)" beside the others.
+            const label =
+                a.profileLabel && !SOURCE_LABELS[a.profileLabel]
+                    ? a.profileLabel
+                    : HOUSEHOLD_SOURCES.has(a.userProvider || "")
+                      ? mainProfileKey(a.userId)
+                      : null;
+            if (label) {
+                profiles.add(label);
+                if (label.startsWith(MAIN_PREFIX)) {
+                    mainNames[label] = `${a.userName} (main)`;
+                }
                 // A profile belongs to the app of the person whose viewing carries it.
                 if (a.userProvider) {
-                    profileApps[a.profileLabel] = a.userProvider;
+                    profileApps[label] = a.userProvider;
+                }
+                // ...and is offered only under the apps its viewing came from.
+                profileSources[label] ||= [];
+                const seen = profileSources[label];
+                if (!seen.includes(source)) {
+                    seen.push(source);
                 }
             }
         }
@@ -2190,7 +2839,11 @@ function ActivityPageContent() {
                 .map(([value, label]) => ({ label, value }))
                 .sort((a, b) => a.label.localeCompare(b.label)),
             profileApps,
-            profiles: [...profiles].sort((a, b) => a.localeCompare(b)),
+            profileNames: mainNames,
+            profileSources,
+            profiles: [...profiles].sort((a, b) =>
+                (mainNames[a] || a).localeCompare(mainNames[b] || b)
+            ),
             sources: SOURCE_ORDER.filter((s) => sources.has(s)),
         };
     }, [activityData]);
@@ -2233,8 +2886,16 @@ function ActivityPageContent() {
         ) {
             return false;
         }
-        if (filters.profile && activity.profileLabel !== filters.profile) {
-            return false;
+        if (filters.profile) {
+            const main = filters.profile.startsWith(MAIN_PREFIX);
+            if (
+                main
+                    ? activity.userId !== filters.profile.slice(MAIN_PREFIX.length) ||
+                      (activity.profileLabel && !SOURCE_LABELS[activity.profileLabel])
+                    : activity.profileLabel !== filters.profile
+            ) {
+                return false;
+            }
         }
         if (filters.kind && activity.contentType !== filters.kind) {
             return false;
@@ -2354,17 +3015,589 @@ function ActivityPageContent() {
     // nowPlaying entry, e.g. the same title under both their Stremio and Nuvio
     // profiles).
     const activeUsersCount = metricsData?.nowPlaying
-        ? new Set(
-              metricsData.nowPlaying
-                  .filter((np) => playbackPresentation(np.playback).playing)
-                  .map((np) => np.user.id)
-          ).size
+        ? new Set(metricsData.nowPlaying.filter((np) => !np.unknownDevice).map((np) => np.user.id))
+              .size
         : 0;
 
     // Group task history by time periods (TODO: fetch from API)
     const todayTasks: TaskHistoryItem[] = [];
     const yesterdayTasks: TaskHistoryItem[] = [];
     const olderTasks: TaskHistoryItem[] = [];
+
+    const tabArrange = usePageArrangement("activity", ACTIVITY_TABS as unknown as string[]);
+    // A hidden tab can't stay open: move to the first one kept - unless a
+    // link asked for it by name (the Dashboard's Open Graveyard).
+    const firstTab = tabArrange.shown[0];
+    const askedForTab = searchParams.get("view");
+    // Undo or Cancel bringing back the tab that was open (while arranging) returns to it.
+    const bumpedTab = useRef<typeof viewMode | null>(null);
+    useEffect(() => {
+        if (askedForTab) {
+            return;
+        }
+        const back = bumpedTab.current;
+        if (back && tabArrange.shown.includes(back)) {
+            bumpedTab.current = null;
+            if (back !== viewMode) {
+                setViewMode(back);
+            }
+            return;
+        }
+        if (!tabArrange.arranging) {
+            bumpedTab.current = null;
+        }
+        if (firstTab && !tabArrange.shown.includes(viewMode)) {
+            if (tabArrange.arranging) {
+                bumpedTab.current = viewMode;
+            }
+            setViewMode(firstTab as typeof viewMode);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tabArrange.shown.join(","), viewMode, tabArrange.arranging]);
+
+    // Page design v2: each tab's own sections can be moved, folded and hidden
+    // too. They share the Arrange button with the tabs, and one Reset.
+    const hasNowPlayingRows = (metricsData?.nowPlaying?.length ?? 0) > 0;
+    const watchArrange = usePageArrangement(
+        "activity-watch",
+        hasNowPlayingRows ? ["nowPlaying", "numbers", "feed"] : ["numbers", "feed"]
+    );
+    const graveArrange = usePageArrangement("activity-dropped", ["unfinished", "graveyard"]);
+    const tasksArrange = usePageArrangement("activity-tasks", ["numbers", "recent"]);
+    const invitesArrange = usePageArrangement("activity-invites", ["waiting", "recent"]);
+    const proxyArrange = usePageArrangement("activity-proxy", ["numbers", "claims", "latest"]);
+    const tabSections: Record<string, PageArrange> = {
+        dropped: graveArrange,
+        invites: invitesArrange,
+        proxy: proxyArrange,
+        tasks: tasksArrange,
+        watch: watchArrange,
+    };
+    const everyArrange = [tabArrange, ...Object.values(tabSections)];
+    const follow = (a: PageArrange): PageArrange => ({
+        ...a,
+        arranging: tabArrange.arranging,
+        setArranging: tabArrange.setArranging,
+    });
+    const pageArrange: PageArrange = v2
+        ? {
+              ...tabArrange,
+              isDefault: everyArrange.every((a) => a.isDefault),
+              reset: () =>
+                  everyArrange.forEach((a) => {
+                      a.reset();
+                  }),
+          }
+        : tabArrange;
+    const SECTION_LABELS: Record<string, string> = {
+        claims: "Device claims",
+        feed: "Watched",
+        graveyard: "The Graveyard",
+        latest: "Latest requests",
+        nowPlaying: "Now Playing",
+        numbers: "Numbers",
+        recent: "Recent",
+        unfinished: "Unfinished",
+        waiting: "Waiting for you",
+    };
+    const [answering, setAnswering] = useState<string | null>(null);
+    const [showAllInvites, setShowAllInvites] = useState(false);
+    // Which app each person is in, for the Now Playing banners.
+    const providerByUser = useMemo(() => {
+        const m = new Map<string, string>();
+        for (const a of metricsData?.recentActivity || []) {
+            if (a.user.providerType) {
+                m.set(a.user.id, a.user.providerType);
+            }
+        }
+        return m;
+    }, [metricsData]);
+    // Classic: the same banners as a person's Home, with the live-updated time
+    // and how long they have watched under each.
+    const classicNowPlaying = metricsData?.nowPlaying?.length ? (
+        <NowPlayingV2
+            detail={(np) => (
+                <>
+                    <WatchingForLine metricsData={metricsData} nowTick={nowTick} np={np} />
+                    <PlaybackFreshnessLine row={np} />
+                </>
+            )}
+            max={6}
+            moreHref="/activity"
+            providerByUser={providerByUser}
+            rows={metricsData.nowPlaying}
+        />
+    ) : null;
+    const answerRequest = async (r: InviteRequest, accept: boolean) => {
+        setAnswering(r.id);
+        try {
+            if (accept) {
+                await api.acceptInviteRequest(r.id);
+            } else {
+                await api.rejectInviteRequest(r.id);
+            }
+            toast.success(
+                accept ? `Approved ${r.username || r.email}` : `Declined ${r.username || r.email}`
+            );
+            await fetchData(false);
+        } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Couldn’t answer that request");
+        } finally {
+            setAnswering(null);
+        }
+    };
+
+    const feedExtras = (
+        <>
+            {(visibleCount < filteredActivities.length ||
+                (metricsData?.activityTruncated && !olderLoaded)) && (
+                <div className="mt-6 text-center" ref={loadMoreRef}>
+                    {isLoadingMore || loadingOlder ? (
+                        <div className="flex items-center justify-center gap-2 py-4 text-muted text-sm">
+                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                            <span>
+                                {loadingOlder ? "Loading your older history…" : "Loading more..."}
+                            </span>
+                        </div>
+                    ) : (
+                        <V2Button onClick={loadMore}>
+                            {visibleCount >= filteredActivities.length
+                                ? "Load older history"
+                                : "Load more activity"}
+                        </V2Button>
+                    )}
+                </div>
+            )}
+        </>
+    );
+
+    const v2Watched = (() => {
+        const arr = follow(watchArrange);
+        return (
+            <div className="flex flex-col">
+                {arr.shown.map((id) => {
+                    if (id === "nowPlaying" && metricsData?.nowPlaying?.length) {
+                        return (
+                            <ArrangeSection
+                                arrange={arr}
+                                id={id}
+                                key={id}
+                                meta={`${metricsData.nowPlaying.length} watching`}
+                                title="Now Playing"
+                            >
+                                <NowPlayingV2
+                                    max={12}
+                                    providerByUser={providerByUser}
+                                    rows={metricsData.nowPlaying}
+                                />
+                            </ArrangeSection>
+                        );
+                    }
+                    if (id === "numbers") {
+                        return (
+                            <ArrangeSection arrange={arr} id={id} key={id} title="Today">
+                                <V2Numbers
+                                    items={[
+                                        {
+                                            label: "Watching now",
+                                            value: isLoading ? "…" : currentlyWatchingCount,
+                                        },
+                                        {
+                                            label: "Watched today",
+                                            value: isLoading ? "…" : completedTodayCount,
+                                        },
+                                        {
+                                            label: "Watch time today",
+                                            value: isLoading
+                                                ? "…"
+                                                : formatHours(liveWatchTimeTodayHours),
+                                        },
+                                        {
+                                            label: "Active people",
+                                            value: isLoading ? "…" : activeUsersCount,
+                                        },
+                                    ]}
+                                />
+                            </ArrangeSection>
+                        );
+                    }
+                    if (id === "feed") {
+                        return (
+                            <ArrangeSection
+                                arrange={arr}
+                                id={id}
+                                key={id}
+                                meta={isLoading ? undefined : `${filteredActivities.length}`}
+                                title="Watched"
+                            >
+                                <div className="mb-3 flex flex-wrap items-center gap-3">
+                                    <SearchInput
+                                        className="w-64"
+                                        onChange={(e) => setSearchQuery(e.target.value)}
+                                        placeholder="Search users or content..."
+                                        recentKey="activity"
+                                        size="sm"
+                                        value={searchQuery}
+                                    />
+                                    {selectedGroup && (
+                                        <Badge
+                                            className="flex items-center gap-2 py-1 pr-1 pl-3"
+                                            variant="secondary"
+                                        >
+                                            <FolderIcon className="h-3.5 w-3.5" />
+                                            <span>
+                                                {groups.find((g) => g.id === selectedGroup)?.name ||
+                                                    "Group"}
+                                            </span>
+                                            <button
+                                                aria-label="Show every group"
+                                                className="rounded-md p-0.5 transition-colors hover:bg-white/20"
+                                                onClick={() => setSelectedGroup(null)}
+                                                type="button"
+                                            >
+                                                <XMarkIcon className="h-3.5 w-3.5" />
+                                            </button>
+                                        </Badge>
+                                    )}
+                                </div>
+                                <div className="mb-5">
+                                    <ActivityFilterBar
+                                        onChange={setFilters}
+                                        people={filterOptions.people}
+                                        profileApps={filterOptions.profileApps}
+                                        profileNames={filterOptions.profileNames}
+                                        profileSources={filterOptions.profileSources}
+                                        profiles={filterOptions.profiles}
+                                        sources={filterOptions.sources}
+                                        value={filters}
+                                    />
+                                </div>
+                                {isLoading && filteredActivities.length === 0 && (
+                                    <CardsSkeleton
+                                        count={watchActivityViewMode === "list" ? 6 : 14}
+                                        kind="posters"
+                                        label="Loading what was watched"
+                                        v2
+                                        view={watchActivityViewMode === "list" ? "list" : "grid"}
+                                    />
+                                )}
+                                {groupedActivities.map((group) => (
+                                    <div className="mb-6" key={group.dateKey}>
+                                        <div className="mb-2.5 flex items-baseline gap-2">
+                                            <h3 className="font-semibold text-[15px] text-default">
+                                                {group.label}
+                                            </h3>
+                                            <span className="text-muted text-sm">
+                                                {group.activities.length} ·{" "}
+                                                {formatHours(group.totalDuration / 3600)}
+                                            </span>
+                                        </div>
+                                        {watchActivityViewMode === "grid" ? (
+                                            <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8">
+                                                {group.gridActivities.map((activity) => (
+                                                    <ActivityCardGrid
+                                                        activity={activity}
+                                                        key={activity.id}
+                                                        onFilterByContent={handleFilterByContent}
+                                                        onMenu={handleMenu}
+                                                        onOpenDetails={setDetailModalItem}
+                                                    />
+                                                ))}
+                                            </div>
+                                        ) : (
+                                            <div className="v2-list">
+                                                {group.activities.map((activity) => (
+                                                    <ActivityRowV2
+                                                        activity={activity}
+                                                        key={activity.id}
+                                                        onFilterByContent={handleFilterByContent}
+                                                        onMenu={handleMenu}
+                                                        onOpenDetails={setDetailModalItem}
+                                                    />
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                                {!isLoading && filteredActivities.length === 0 && (
+                                    <div className="v2-box v2-box-pad py-12 text-center">
+                                        <ClockIcon className="mx-auto mb-3 h-9 w-9 text-subtle" />
+                                        <h3 className="mb-1 font-semibold text-default text-lg">
+                                            No activity found
+                                        </h3>
+                                        <p
+                                            className="mx-auto mb-4 text-muted"
+                                            style={{ maxWidth: "448px" }}
+                                        >
+                                            {searchQuery
+                                                ? `Nothing matches “${searchQuery}”. Try a different search.`
+                                                : "Nothing matches your filters. Try changing them."}
+                                        </p>
+                                        <V2Button
+                                            onClick={() => {
+                                                setSearchQuery("");
+                                                setFilters(EMPTY_FILTERS);
+                                                setEpisodeFilter(null);
+                                            }}
+                                        >
+                                            Clear filters
+                                        </V2Button>
+                                    </div>
+                                )}
+                                {feedExtras}
+                            </ArrangeSection>
+                        );
+                    }
+                    return null;
+                })}
+            </div>
+        );
+    })();
+
+    const v2Tasks = (() => {
+        const arr = follow(tasksArrange);
+        const wordsOf = (t: TaskHistoryItem) =>
+            t.status === "success" ? "Worked" : t.status === "partial" ? "Partly" : "Failed";
+        const toneOf = (t: TaskHistoryItem) =>
+            t.status === "success"
+                ? ("live" as const)
+                : t.status === "partial"
+                  ? ("warn" as const)
+                  : ("bad" as const);
+        return (
+            <div className="flex flex-col">
+                {arr.shown.map((id) =>
+                    id === "numbers" ? (
+                        <ArrangeSection arrange={arr} id={id} key={id} title="Tasks">
+                            <V2Numbers
+                                items={[
+                                    {
+                                        label: "Worked",
+                                        value: taskHistory.filter((t) => t.status === "success")
+                                            .length,
+                                    },
+                                    {
+                                        label: "Partly",
+                                        value: taskHistory.filter((t) => t.status === "partial")
+                                            .length,
+                                    },
+                                    {
+                                        label: "Failed",
+                                        value: taskHistory.filter((t) => t.status === "failed")
+                                            .length,
+                                    },
+                                    { label: "All tasks", value: taskHistory.length },
+                                ]}
+                            />
+                        </ArrangeSection>
+                    ) : id === "recent" ? (
+                        <ArrangeSection
+                            arrange={arr}
+                            id={id}
+                            key={id}
+                            meta={taskHistory.length}
+                            title="Recent"
+                        >
+                            {taskHistory.length === 0 ? (
+                                <div className="v2-box v2-box-pad py-10 text-center">
+                                    <ClockIcon className="mx-auto mb-3 h-9 w-9 text-subtle" />
+                                    <h3 className="mb-1 font-semibold text-default text-lg">
+                                        No task history yet
+                                    </h3>
+                                    <p className="mx-auto text-muted" style={{ maxWidth: "448px" }}>
+                                        Syncs, backups and imports will show here once they have
+                                        run.
+                                    </p>
+                                </div>
+                            ) : (
+                                <div className="v2-list">
+                                    {taskHistory.map((t) => (
+                                        <StatusRow
+                                            key={t.id}
+                                            line={[
+                                                formatTimestamp(t.timestamp),
+                                                t.details.total === undefined
+                                                    ? null
+                                                    : `${t.details.success}/${t.details.total} worked`,
+                                                t.details.groupName
+                                                    ? `Group: ${t.details.groupName}`
+                                                    : null,
+                                                t.details.filename || null,
+                                                `took ${formatTaskDuration(t.duration)}`,
+                                            ]
+                                                .filter(Boolean)
+                                                .join(" · ")}
+                                            title={getTaskName(t.type)}
+                                            tone={toneOf(t)}
+                                            words={wordsOf(t)}
+                                        />
+                                    ))}
+                                </div>
+                            )}
+                        </ArrangeSection>
+                    ) : null
+                )}
+            </div>
+        );
+    })();
+
+    const v2Invites = (() => {
+        const arr = follow(invitesArrange);
+        const waiting = invitations.flatMap((inv) =>
+            (inv.requests || []).filter((r) => r.status === "pending").map((r) => ({ inv, r }))
+        );
+        const wordsOf = (a: InviteHistoryItem["action"]) =>
+            a === "used"
+                ? { tone: "live" as const, words: "Joined" }
+                : a === "created"
+                  ? { tone: "ok" as const, words: "Open" }
+                  : a === "expired"
+                    ? { tone: "bad" as const, words: "Ended" }
+                    : { tone: "off" as const, words: "Removed" };
+        const history = showAllInvites ? inviteHistory : inviteHistory.slice(0, 30);
+        const titleOf = (i: InviteHistoryItem) =>
+            i.action === "used"
+                ? `${i.userName || "Someone"} joined ${i.groupName}`
+                : i.action === "created"
+                  ? `Invite ${i.inviteCode} created`
+                  : i.action === "expired"
+                    ? `${i.inviteCode} ran out of time`
+                    : `Invite ${i.inviteCode} removed`;
+        const state = isLoading ? (
+            <CardsSkeleton count={4} kind="people" label="Loading invitations" v2 view="list" />
+        ) : error ? (
+            <div className="v2-box v2-box-pad">
+                <LoadError error={error} what="the invitation history" />
+            </div>
+        ) : null;
+        return (
+            <div className="flex flex-col">
+                {arr.shown.map((id) => {
+                    if (id === "waiting") {
+                        if (!(isLoading || error) && waiting.length === 0) {
+                            return null;
+                        }
+                        return (
+                            <ArrangeSection
+                                arrange={arr}
+                                id={id}
+                                key={id}
+                                meta={waiting.length}
+                                title="Waiting for you"
+                            >
+                                {state || (
+                                    <div className="v2-list">
+                                        {waiting.map(({ inv, r }) => (
+                                            <StatusRow
+                                                actions={
+                                                    <>
+                                                        <V2Button
+                                                            disabled={answering === r.id}
+                                                            onClick={() => answerRequest(r, false)}
+                                                        >
+                                                            Reject
+                                                        </V2Button>
+                                                        <V2Button
+                                                            disabled={answering === r.id}
+                                                            onClick={() => answerRequest(r, true)}
+                                                            primary
+                                                        >
+                                                            Approve
+                                                        </V2Button>
+                                                    </>
+                                                }
+                                                key={r.id}
+                                                line={`${formatTimestamp(new Date(r.createdAt))} · ${inv.inviteCode || inv.code || ""}`}
+                                                title={`${r.username || r.email} asked to join ${inv.groupName || "your household"}`}
+                                                tone="warn"
+                                                words="Waiting"
+                                            />
+                                        ))}
+                                    </div>
+                                )}
+                            </ArrangeSection>
+                        );
+                    }
+                    if (id === "recent") {
+                        return (
+                            <ArrangeSection
+                                arrange={arr}
+                                id={id}
+                                key={id}
+                                meta={isLoading ? undefined : inviteHistory.length}
+                                title="Recent"
+                            >
+                                {state ||
+                                    (inviteHistory.length === 0 ? (
+                                        <div className="v2-box v2-box-pad py-10 text-center">
+                                            <EnvelopeIcon className="mx-auto mb-3 h-9 w-9 text-subtle" />
+                                            <h3 className="mb-1 font-semibold text-default text-lg">
+                                                No invitation history
+                                            </h3>
+                                            <p
+                                                className="mx-auto text-muted"
+                                                style={{ maxWidth: "448px" }}
+                                            >
+                                                It appears here when invitations are created, used
+                                                or run out.
+                                            </p>
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <div className="v2-list">
+                                                {history.map((i) => {
+                                                    const w = wordsOf(i.action);
+                                                    return (
+                                                        <StatusRow
+                                                            key={i.id}
+                                                            line={`${formatTimestamp(i.timestamp)} · ${i.groupName}${i.inviteCode ? ` · ${i.inviteCode}` : ""}`}
+                                                            title={titleOf(i)}
+                                                            tone={w.tone}
+                                                            words={w.words}
+                                                        />
+                                                    );
+                                                })}
+                                            </div>
+                                            {inviteHistory.length > history.length && (
+                                                <div className="mt-4 text-center">
+                                                    <V2Button
+                                                        onClick={() => setShowAllInvites(true)}
+                                                    >
+                                                        Show all {inviteHistory.length}
+                                                    </V2Button>
+                                                </div>
+                                            )}
+                                        </>
+                                    ))}
+                            </ArrangeSection>
+                        );
+                    }
+                    return null;
+                })}
+            </div>
+        );
+    })();
+
+    const v2Body = v2 ? (
+        <>
+            {viewMode === "watch" ? (
+                v2Watched
+            ) : viewMode === "dropped" ? (
+                <DroppedShowsPanel v2Arrange={follow(graveArrange)} />
+            ) : viewMode === "invites" ? (
+                v2Invites
+            ) : viewMode === "proxy" ? (
+                <ProxyHistoryView v2Arrange={follow(proxyArrange)} />
+            ) : (
+                v2Tasks
+            )}
+            <HiddenTray
+                arrange={follow(tabSections[viewMode] || watchArrange)}
+                labelOf={(k) => SECTION_LABELS[k] || k}
+                note="Hidden only here. Tap one to bring it back."
+            />
+        </>
+    ) : null;
 
     const groupFilterSelect = (
         <select
@@ -2392,8 +3625,18 @@ function ActivityPageContent() {
         <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
-                    actions={<div className="flex items-center gap-3">{groupFilterSelect}</div>}
-                    subtitle="Track watch history and sync operations across your SlickSync instance"
+                    actions={
+                        <div className="flex flex-wrap items-center gap-3">
+                            <Freshness at={lastRefresh ? lastRefresh.getTime() : null} />
+                            <ArrangeButton arrange={pageArrange} />
+                            {groupFilterSelect}
+                        </div>
+                    }
+                    subtitle={
+                        v2
+                            ? "Everything watched and every sync, newest first"
+                            : "Track watch history and sync operations across your SlickSync instance"
+                    }
                     title="Activity"
                 />
             )}
@@ -2419,9 +3662,45 @@ function ActivityPageContent() {
                 >
                     {layoutMode === "nebula" && (
                         <NebulaPageHeading
-                            actions={groupFilterSelect}
-                            subtitle="Track watch history and sync operations across your SlickSync instance"
+                            actions={
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <Freshness at={lastRefresh ? lastRefresh.getTime() : null} />
+                                    <ArrangeButton arrange={pageArrange} />
+                                    {groupFilterSelect}
+                                </div>
+                            }
+                            subtitle={
+                                v2
+                                    ? "Everything watched and every sync, newest first"
+                                    : "Track watch history and sync operations across your SlickSync instance"
+                            }
                             title="Activity"
+                        />
+                    )}
+                    {/* Arranging: the tabs as a list to move and hide. */}
+                    <ArrangeBar arrange={pageArrange} />
+                    {tabArrange.arranging && (
+                        <div className="v2-list mb-4">
+                            {tabArrange.shown.map((k) => (
+                                <div className="v2-row" key={k}>
+                                    <span className="flex-1 font-medium text-default text-sm">
+                                        {ACTIVITY_TAB_LABELS[k]}
+                                    </span>
+                                    <ArrangeControls
+                                        arrange={tabArrange}
+                                        hideLabel="Hide the tab"
+                                        id={k}
+                                        label={ACTIVITY_TAB_LABELS[k]}
+                                    />
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                    {tabArrange.arranging && (
+                        <HiddenTray
+                            arrange={tabArrange}
+                            labelOf={(k) => ACTIVITY_TAB_LABELS[k] || k}
+                            note="Hidden tabs only leave the row; nothing in them is lost. Tap one to bring it back."
                         />
                     )}
                     {/* Primary Tabs - Centered */}
@@ -2430,42 +3709,60 @@ function ActivityPageContent() {
                         filterTabs={{
                             activeKey: viewMode,
                             layoutId: "activity-primary-tabs",
-                            onChange: (key) =>
+                            onChange: (key) => {
+                                bumpedTab.current = null;
                                 setViewMode(
                                     key as "watch" | "tasks" | "invites" | "proxy" | "dropped"
-                                ),
-                            options: [
-                                {
-                                    icon: <PlayIcon className="h-4 w-4" />,
-                                    key: "watch",
-                                    label: "Watched",
-                                },
-                                // Shows started and then dropped - see getAbandonedShows.
-                                {
-                                    icon: <ArchiveBoxIcon className="h-4 w-4" />,
-                                    key: "dropped",
-                                    label: "Graveyard",
-                                },
-                                {
-                                    icon: <ClockIcon className="h-4 w-4" />,
-                                    key: "tasks",
-                                    label: "Tasks",
-                                },
-                                {
-                                    icon: <EnvelopeIcon className="h-4 w-4" />,
-                                    key: "invites",
-                                    label: "Invites",
-                                },
-                                {
-                                    icon: <ShieldCheckIcon className="h-4 w-4" />,
-                                    key: "proxy",
-                                    label: "Proxy",
-                                },
-                            ],
+                                );
+                            },
+                            options: (() => {
+                                const all = [
+                                    {
+                                        icon: <PlayIcon className="h-4 w-4" />,
+                                        key: "watch",
+                                        label: "Watched",
+                                    },
+                                    // Shows started and then dropped - see getAbandonedShows.
+                                    {
+                                        icon: <ArchiveBoxIcon className="h-4 w-4" />,
+                                        key: "dropped",
+                                        label: "Graveyard",
+                                    },
+                                    {
+                                        icon: <ClockIcon className="h-4 w-4" />,
+                                        key: "tasks",
+                                        label: "Tasks",
+                                    },
+                                    {
+                                        icon: <EnvelopeIcon className="h-4 w-4" />,
+                                        key: "invites",
+                                        label: "Invites",
+                                    },
+                                    {
+                                        icon: <ShieldCheckIcon className="h-4 w-4" />,
+                                        key: "proxy",
+                                        label: "Proxy",
+                                    },
+                                ];
+                                // The open tab stays in the row even if hidden (a link asked for it).
+                                return tabArrange.shown
+                                    .concat(tabArrange.shown.includes(viewMode) ? [] : [viewMode])
+                                    .map((k) => all.find((o) => o.key === k))
+                                    .filter((o): o is (typeof all)[number] => !!o);
+                            })(),
                         }}
+                        rightActions={
+                            <ResetSaved
+                                atDefault={viewMode === "watch"}
+                                ids={["activity"]}
+                                onReset={() => setViewMode("watch")}
+                            />
+                        }
                     />
 
-                    {viewMode === "watch" ? (
+                    {v2 ? (
+                        v2Body
+                    ) : viewMode === "watch" ? (
                         <>
                             {/* Activity Stats (from real metrics data) */}
                             <PageSection className="mb-6" delay={0.05}>
@@ -2510,27 +3807,7 @@ function ActivityPageContent() {
                                             <NowPlayingHeader
                                                 count={metricsData.nowPlaying.length}
                                             />
-                                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                                                {metricsData.nowPlaying.map((np) => (
-                                                    <motion.div
-                                                        animate={{ opacity: 1, scale: 1 }}
-                                                        className="flex items-center gap-3 rounded-xl p-3 transition-colors"
-                                                        initial={{ opacity: 0, scale: 0.95 }}
-                                                        key={`now-${np.user.id}-${np.item.id}`}
-                                                        style={{
-                                                            background:
-                                                                "color-mix(in srgb, var(--color-surface) 50%, transparent)",
-                                                            border: "1px solid var(--color-surface-border)",
-                                                        }}
-                                                    >
-                                                        <NowPlayingItemBody
-                                                            metricsData={metricsData}
-                                                            nowTick={nowTick}
-                                                            np={np}
-                                                        />
-                                                    </motion.div>
-                                                ))}
-                                            </div>
+                                            {classicNowPlaying}
                                         </div>
                                     ) : (
                                         <Card
@@ -2540,22 +3817,7 @@ function ActivityPageContent() {
                                             <NowPlayingHeader
                                                 count={metricsData.nowPlaying.length}
                                             />
-                                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                                                {metricsData.nowPlaying.map((np) => (
-                                                    <motion.div
-                                                        animate={{ opacity: 1, scale: 1 }}
-                                                        className="flex items-center gap-3 rounded-xl border border-default bg-surface-hover p-3 transition-colors hover:border-primary/50 hover:bg-surface"
-                                                        initial={{ opacity: 0, scale: 0.95 }}
-                                                        key={`now-${np.user.id}-${np.item.id}`}
-                                                    >
-                                                        <NowPlayingItemBody
-                                                            metricsData={metricsData}
-                                                            nowTick={nowTick}
-                                                            np={np}
-                                                        />
-                                                    </motion.div>
-                                                ))}
-                                            </div>
+                                            {classicNowPlaying}
                                         </Card>
                                     )}
                                 </PageSection>
@@ -2569,6 +3831,7 @@ function ActivityPageContent() {
                                             className="w-64"
                                             onChange={(e) => setSearchQuery(e.target.value)}
                                             placeholder="Search users or content..."
+                                            recentKey="activity"
                                             size="sm"
                                             value={searchQuery}
                                         />
@@ -2599,6 +3862,8 @@ function ActivityPageContent() {
                                         onChange={setFilters}
                                         people={filterOptions.people}
                                         profileApps={filterOptions.profileApps}
+                                        profileNames={filterOptions.profileNames}
+                                        profileSources={filterOptions.profileSources}
                                         profiles={filterOptions.profiles}
                                         sources={filterOptions.sources}
                                         value={filters}
@@ -2618,6 +3883,15 @@ function ActivityPageContent() {
                   virtualize, while this changes nothing structurally.
                   Menus/modals are portaled to <body>, so the paint
                   containment this implies can't clip them (verified). */}
+                                {isLoading && filteredActivities.length === 0 && (
+                                    <CardsSkeleton
+                                        count={watchActivityViewMode === "list" ? 6 : 14}
+                                        kind="posters"
+                                        label="Loading what was watched"
+                                        v2={false}
+                                        view={watchActivityViewMode === "list" ? "list" : "grid"}
+                                    />
+                                )}
                                 {groupedActivities.map((group, groupIndex) => (
                                     <PageSection
                                         className="cv-day-section"
@@ -2705,7 +3979,7 @@ function ActivityPageContent() {
                                 ))}
 
                                 {/* Empty state */}
-                                {filteredActivities.length === 0 ? (
+                                {!isLoading && filteredActivities.length === 0 ? (
                                     <PageSection delay={0.1}>
                                         <Card className="py-16 text-center" padding="lg">
                                             <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-surface-hover">
@@ -2828,25 +4102,21 @@ function ActivityPageContent() {
                             <div className="space-y-6">
                                 {isLoading ? (
                                     <PageSection delay={0.1}>
-                                        <Card className="py-16 text-center" padding="lg">
-                                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-surface-hover">
-                                                <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-                                            </div>
-                                            <h3 className="mb-2 font-semibold text-default text-lg">
-                                                Loading...
-                                            </h3>
-                                        </Card>
+                                        <CardsSkeleton
+                                            count={4}
+                                            kind="people"
+                                            label="Loading invitations"
+                                            v2={false}
+                                            view="list"
+                                        />
                                     </PageSection>
                                 ) : error ? (
                                     <PageSection delay={0.1}>
-                                        <Card className="py-16 text-center" padding="lg">
-                                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-surface-hover">
-                                                <XMarkIcon className="h-8 w-8 text-error" />
-                                            </div>
-                                            <h3 className="mb-2 font-semibold text-default text-lg">
-                                                Error Loading Data
-                                            </h3>
-                                            <p className="text-muted">{error.message}</p>
+                                        <Card padding="lg">
+                                            <LoadError
+                                                error={error}
+                                                what="the invitation history"
+                                            />
                                         </Card>
                                     </PageSection>
                                 ) : inviteHistory.length === 0 ? (

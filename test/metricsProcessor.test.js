@@ -306,6 +306,64 @@ test("processLibraryItem: Jellyfin progress just under a minute is still recorde
     assert.equal(activity.args.data.watchTimeSeconds, 58);
 });
 
+// Nuvio saves a position at a pause, seek, end or exit, each with its time.
+// Skipping the credits moved a film twelve minutes in six: six were watched.
+function nuvioFilm({ positionMs, lastWatched }) {
+    return {
+        _id: "tt7654322",
+        name: "Nuvio Film",
+        state: {
+            duration: 5_583_000,
+            lastWatched,
+            overallTimeWatched: positionMs,
+            savedAtStops: true,
+            timeOffset: positionMs,
+            timeWatched: 0,
+        },
+        type: "movie",
+    };
+}
+
+test("processLibraryItem: a Nuvio skip ahead adds the real time between the two saves, not the jump", async () => {
+    const now = Date.now();
+    const priorSnapshot = {
+        lastWatched: new Date(now - 6 * 60 * 1000),
+        overallTimeWatched: "4852000",
+        timeOffset: "4852000",
+    };
+    const prisma = makeMockPrisma({
+        latestSnapshotForToday: priorSnapshot,
+        mostRecentActivity: null,
+        previousSnapshot: null,
+    });
+    const item = nuvioFilm({ lastWatched: new Date(now).toISOString(), positionMs: 5_583_000 });
+    await processLibraryItem(prisma, "acct-1", "user-1", item, new Date(now));
+    const activity = prisma.calls.transactions[0].find((o) => o.__op === "watchActivity.create");
+    assert.equal(activity.args.data.watchTimeSeconds, 6 * 60 + 60);
+});
+
+test("processLibraryItem: Nuvio viewing at normal speed is counted in full, however long since the last save", async () => {
+    const now = Date.now();
+    // Left yesterday at 59:08; today's first save comes 15 minutes into the sitting.
+    const priorSnapshot = {
+        lastWatched: new Date(now - 23 * 60 * 60 * 1000),
+        overallTimeWatched: "3548000",
+        timeOffset: "3548000",
+    };
+    const prisma = makeMockPrisma({
+        latestSnapshotForToday: priorSnapshot,
+        mostRecentActivity: null,
+        previousSnapshot: null,
+    });
+    const item = nuvioFilm({
+        lastWatched: new Date(now).toISOString(),
+        positionMs: 3_548_000 + 15 * 60 * 1000,
+    });
+    await processLibraryItem(prisma, "acct-1", "user-1", item, new Date(now));
+    const activity = prisma.calls.transactions[0].find((o) => o.__op === "watchActivity.create");
+    assert.equal(activity.args.data.watchTimeSeconds, 15 * 60);
+});
+
 // --- a title seen for the first time ---------------------------------------
 
 function firstSeen(state) {
@@ -393,4 +451,310 @@ test("processLibraryItem: a new title never counts a lifetime figure, an old ent
             `${name}: the baseline is still set`
         );
     }
+});
+
+// --- progress carried over from somewhere else -------------------------------
+
+// The Nov 15 2026 case: Nuvio's Main Profile sat at 7m22s for The Odyssey
+// since September; two minutes after the AIOStreams sign-in reached 1h59m51s,
+// Nuvio showed 1h59m13s, and the 1h52m jump was booked a second time.
+const ODYSSEY = "tt33764258";
+const RUNTIME_MS = 10_355_744;
+
+function nuvioItem(positionMs, { videoId = ODYSSEY, lastWatched = new Date() } = {}) {
+    return {
+        _id: ODYSSEY,
+        name: "The Odyssey",
+        state: {
+            duration: String(RUNTIME_MS),
+            lastWatched: lastWatched.toISOString(),
+            nuvioProfile: "Main Profile",
+            overallTimeWatched: String(positionMs),
+            timeOffset: String(positionMs),
+            timeWatched: 0,
+            video_id: videoId,
+        },
+        type: "movie",
+    };
+}
+
+// The mock's snapshot table: this sign-in's own high-water mark for
+// getMaxSeen, and other sign-ins' rows for the carried-over lookup.
+function withSnapshots(prisma, { own = [], others = [], fail = false } = {}) {
+    prisma.calls.othersLookups = 0;
+    prisma.watchSnapshot.findMany = async (args) => {
+        if (typeof args.where.userId === "string") {
+            return own;
+        }
+        prisma.calls.othersLookups++;
+        if (fail) {
+            throw new Error("database unavailable");
+        }
+        return others.filter((r) => r.userId !== args.where.userId.not);
+    };
+    return prisma;
+}
+
+function booked(prisma) {
+    const activity = prisma.calls.transactions[0]?.find((o) => o.__op === "watchActivity.create");
+    return activity ? activity.args.data.watchTimeSeconds : null;
+}
+
+function nuvioJump(others, { from = 442_280, to = 7_153_280, item, fail } = {}) {
+    const prior = {
+        lastWatched: new Date("2026-09-06T02:31:58Z"),
+        overallTimeWatched: String(from),
+        timeOffset: String(from),
+        videoId: ODYSSEY,
+    };
+    const prisma = withSnapshots(makeMockPrisma({ previousSnapshot: prior }), {
+        fail,
+        others,
+        own: [prior],
+    });
+    return {
+        prisma,
+        run: () =>
+            processLibraryItem(prisma, "acct-1", "nuvio-user", item || nuvioItem(to), new Date()),
+    };
+}
+
+test("processLibraryItem: a jump onto the spot another sign-in just reached is not counted again", async () => {
+    const aio = {
+        overallTimeWatched: "7191758",
+        timeOffset: "7191758",
+        timeWatched: null,
+        userId: "aio-user",
+        videoId: ODYSSEY,
+    };
+    const { prisma, run } = nuvioJump([aio]);
+    await run();
+    assert.equal(booked(prisma), null, "the carried-over 1h52m books nothing");
+    assert.ok(
+        prisma.calls.transactions[0].some((o) => o.__op === "watchSnapshot.upsert"),
+        "the baseline moves to the carried spot"
+    );
+});
+
+test("processLibraryItem: what is played after a carried-over resume point still counts", async () => {
+    // Next pass: Nuvio went on from 1h59m13s to 2h29m21s; the other sign-in stayed put.
+    const aio = {
+        overallTimeWatched: "7191758",
+        timeOffset: "7191758",
+        timeWatched: null,
+        userId: "aio-user",
+        videoId: ODYSSEY,
+    };
+    const { prisma, run } = nuvioJump([aio], { from: 7_153_280, to: 8_961_384 });
+    await run();
+    assert.equal(booked(prisma), 1808);
+});
+
+test("processLibraryItem: a jump is counted when no other sign-in is at that spot", async () => {
+    const cases = {
+        // Another sign-in somewhere else in the film.
+        elsewhere: [
+            {
+                overallTimeWatched: String(7_153_280 - 5 * 60_000),
+                timeOffset: String(7_153_280 - 5 * 60_000),
+                userId: "aio-user",
+                videoId: ODYSSEY,
+            },
+        ],
+        // A Stremio lifetime figure that happens to be close is not a position.
+        lifetime: [
+            {
+                overallTimeWatched: "7153000",
+                timeOffset: "60000",
+                timeWatched: "60000",
+                userId: "stremio-user",
+                videoId: ODYSSEY,
+            },
+        ],
+        nobody: [],
+        // The same spot in another episode.
+        otherVideo: [
+            {
+                overallTimeWatched: "7153280",
+                timeOffset: "7153280",
+                userId: "aio-user",
+                videoId: "tt0000001:1:2",
+            },
+        ],
+        // The sign-in's own older row is not someone else's.
+        own: [
+            {
+                overallTimeWatched: "7153280",
+                timeOffset: "7153280",
+                userId: "nuvio-user",
+                videoId: ODYSSEY,
+            },
+        ],
+    };
+    for (const [name, others] of Object.entries(cases)) {
+        const { prisma, run } = nuvioJump(others);
+        await run();
+        assert.equal(booked(prisma), 6711, name);
+    }
+});
+
+test("processLibraryItem: finishing, short advances and failures are never treated as carried over", async () => {
+    // Two people finishing the same film both end at the runtime.
+    const atEnd = {
+        overallTimeWatched: String(RUNTIME_MS),
+        timeOffset: String(RUNTIME_MS),
+        userId: "aio-user",
+        videoId: ODYSSEY,
+    };
+    let t = nuvioJump([atEnd], { from: 8_966_494, to: RUNTIME_MS });
+    await t.run();
+    assert.equal(booked(t.prisma), 1389, "finishing counts");
+
+    // Under ten minutes: not even looked up.
+    const near = {
+        overallTimeWatched: String(442_280 + 5 * 60_000),
+        timeOffset: String(442_280 + 5 * 60_000),
+        userId: "aio-user",
+        videoId: ODYSSEY,
+    };
+    t = nuvioJump([near], { to: 442_280 + 5 * 60_000 });
+    await t.run();
+    assert.equal(booked(t.prisma), 300);
+    assert.equal(t.prisma.calls.othersLookups, 0);
+
+    // No runtime to tell the end from the middle: counted.
+    const noRuntime = nuvioItem(7_153_280);
+    delete noRuntime.state.duration;
+    t = nuvioJump([{ timeOffset: "7191758", userId: "aio-user", videoId: ODYSSEY }], {
+        item: noRuntime,
+    });
+    await t.run();
+    assert.equal(booked(t.prisma), 6711);
+
+    // The lookup failing reads as "not carried".
+    t = nuvioJump([], { fail: true });
+    await t.run();
+    assert.equal(booked(t.prisma), 6711);
+});
+
+test("processLibraryItem: a first sighting on another sign-in's spot is not counted", async () => {
+    const prisma = withSnapshots(makeMockPrisma(), {
+        others: [
+            {
+                overallTimeWatched: "3600000",
+                timeOffset: "3600000",
+                userId: "aio-user",
+                videoId: null,
+            },
+        ],
+    });
+    const item = nuvioItem(3_600_000 + 20_000);
+    await processLibraryItem(prisma, "acct-1", "nuvio-user", item, new Date());
+    assert.equal(booked(prisma), null);
+    assert.ok(prisma.calls.transactions[0].some((o) => o.__op === "watchSnapshot.upsert"));
+});
+
+test("processLibraryItem: a resume point SlickSync wrote itself is not counted", async () => {
+    const ownWrites = require("../server/utils/ownWrites");
+    const lastWatched = new Date();
+    ownWrites.note("nuvio-user", [
+        { id: ODYSSEY, lastWatched: lastWatched.toISOString(), position: 7_153_280 },
+    ]);
+    try {
+        const { prisma, run } = nuvioJump([], { item: nuvioItem(7_153_280, { lastWatched }) });
+        await run();
+        assert.equal(booked(prisma), null);
+        // Once it is played, the item no longer looks as written and counts again.
+        const later = nuvioJump([], {
+            from: 7_153_280,
+            item: nuvioItem(8_961_384, {
+                lastWatched: new Date(lastWatched.getTime() + 1_800_000),
+            }),
+            to: 8_961_384,
+        });
+        await later.run();
+        assert.equal(booked(later.prisma), 1808);
+    } finally {
+        ownWrites.forget();
+    }
+});
+
+test("processLibraryItem: a copy into a merged person's absorbed login is not counted either", async () => {
+    // AIOSync notes the write under the person; the absorbed login keeps its own baselines.
+    const ownWrites = require("../server/utils/ownWrites");
+    const lastWatched = new Date();
+    ownWrites.note("person-1", [
+        { id: ODYSSEY, lastWatched: lastWatched.toISOString(), position: 7_153_280 },
+    ]);
+    try {
+        const prior = { overallTimeWatched: "442280", timeOffset: "442280", videoId: ODYSSEY };
+        const prisma = withSnapshots(makeMockPrisma({ previousSnapshot: prior }), { own: [prior] });
+        await processLibraryItem(
+            prisma,
+            "acct-1",
+            "absorbed-cred-1",
+            nuvioItem(7_153_280, { lastWatched }),
+            new Date(),
+            [],
+            { recordUserId: "person-1" }
+        );
+        assert.equal(booked(prisma), null);
+    } finally {
+        ownWrites.forget();
+    }
+});
+
+// --- the first save of a sitting, against when its stream opened -----------
+
+test("processLibraryItem: a Nuvio skip before the first save of a sitting counts the time its stream was open", async (t) => {
+    const monitor = require("../server/utils/proxyStreamMonitor");
+    const realFetch = global.fetch;
+    t.after(() => {
+        global.fetch = realFetch;
+        monitor._test.reset();
+    });
+    monitor._test.setMonitored("acct-1");
+    monitor._test.setHistorySource("https://aiostreams.example.com", "session=test");
+    global.fetch = async () =>
+        new Response(JSON.stringify({ data: { entries: [], total: 0 }, success: true }), {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+        });
+
+    const now = Date.now();
+    // Left yesterday at 59:08; opened a minute ago, skipped 21 minutes on, paused.
+    const priorSnapshot = {
+        lastWatched: new Date(now - 23 * 60 * 60 * 1000),
+        overallTimeWatched: "3548000",
+        timeOffset: "3548000",
+    };
+    const prisma = makeMockPrisma({
+        latestSnapshotForToday: priorSnapshot,
+        mostRecentActivity: null,
+        previousSnapshot: null,
+    });
+    prisma.proxyStreamSession = {
+        findMany: async () => [
+            {
+                aiostreamsUser: "sam",
+                displayName: "Nuvio Film (2026)",
+                filename: null,
+                lastSeenAt: new Date(now),
+                metadataName: null,
+                startTime: new Date(now - 60 * 1000),
+                url: "usenet:abc:0:",
+            },
+        ],
+    };
+    const users = [{ email: null, id: "user-1", username: "sam" }];
+    const item = nuvioFilm({
+        lastWatched: new Date(now).toISOString(),
+        positionMs: 3_548_000 + 21 * 60 * 1000,
+    });
+    await processLibraryItem(prisma, "acct-1", "user-1", item, new Date(now), users);
+    const activity = prisma.calls.transactions[0].find((o) => o.__op === "watchActivity.create");
+    assert.ok(
+        activity.args.data.watchTimeSeconds >= 120 && activity.args.data.watchTimeSeconds <= 122,
+        String(activity.args.data.watchTimeSeconds)
+    );
 });

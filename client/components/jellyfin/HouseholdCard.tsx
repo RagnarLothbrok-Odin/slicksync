@@ -18,13 +18,24 @@ import {
     LockClosedIcon,
     PlusIcon,
     QuestionMarkCircleIcon,
+    Squares2X2Icon,
     UserPlusIcon,
 } from "@heroicons/react/24/outline";
 import { motion } from "framer-motion";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type InputHTMLAttributes, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Badge, Button, Card, ConfirmModal, Modal, ToggleSwitch } from "@/components/ui";
+import { useTVModal } from "@/components/tv/useTVModal";
+import {
+    Badge,
+    Button,
+    Card,
+    ConfirmModal,
+    Modal,
+    PasswordToggleButton,
+    ToggleSwitch,
+} from "@/components/ui";
+import { Glide } from "@/components/ui/Glide";
 import { toast } from "@/components/ui/Toast";
 import { LimitsButton } from "@/components/user/LimitsButton";
 import {
@@ -35,7 +46,28 @@ import {
 } from "@/components/user/ProfilesCard";
 import { api, type HouseholdPersonal, type HouseholdProfile, type LimitsSummary } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { avatarThumbUrl } from "@/lib/posterUrl";
+
+// A PIN or password field with the eye to show what was typed.
+function HiddenField(props: InputHTMLAttributes<HTMLInputElement>) {
+    const [visible, setVisible] = useState(false);
+    return (
+        <div className="relative">
+            <input
+                {...props}
+                className="w-full rounded-xl py-3 pr-12 pl-4 text-sm"
+                style={{
+                    background: "var(--color-bg)",
+                    border: "1px solid var(--color-surface-border)",
+                    color: "var(--color-text)",
+                }}
+                type={visible ? "text" : "password"}
+            />
+            <PasswordToggleButton onToggle={() => setVisible((v) => !v)} visible={visible} />
+        </div>
+    );
+}
 
 interface PendingAction {
     /** Where to go back to when it is cancelled. */
@@ -46,6 +78,12 @@ interface PendingAction {
     title: string;
     variant?: "default" | "warning" | "danger";
 }
+
+const MAIN_ID = "__main";
+// The chip under a tile names who it counts as; when that is the tile's own
+// name (the main profile, a separated one) it would only say it twice.
+const sameName = (a: string | null | undefined, b: string | null | undefined) =>
+    (a || "").trim().toLowerCase() === (b || "").trim().toLowerCase();
 
 const STATUS_TEXT: Record<HouseholdProfile["status"], string> = {
     "needs-pin": "Needs its PIN to be tracked",
@@ -138,6 +176,15 @@ export function HouseholdCard({
     const [canManage, setCanManage] = useState(false);
     const [canPin, setCanPin] = useState(false);
     const [serverKind, setServerKind] = useState<string | null>(null);
+    // A protected AIOStreams takes new household users, PINs and sign-in
+    // addresses only on its own page: this is that page.
+    const [managedOn, setManagedOn] = useState<string | null>(null);
+    // The configuration's main user, shown first like the Nuvio card's main profile.
+    const [main, setMain] = useState<{
+        name: string;
+        avatarUrl: string | null;
+        limitId: string;
+    } | null>(null);
     const [adding, setAdding] = useState(false);
     const [newName, setNewName] = useState("");
     const [newPin, setNewPin] = useState("");
@@ -154,6 +201,9 @@ export function HouseholdCard({
         setSelected(null);
         setPlacement(null);
     }, []);
+    // TV: the remote stays inside a tile's menu while it is open, OK presses its rows, Back closes it.
+    const isTV = useIsTV();
+    useTVModal(isTV && selected !== null && placement !== null, popoverRef, closeMenu, true);
 
     const load = useCallback(async () => {
         try {
@@ -163,6 +213,8 @@ export function HouseholdCard({
             setCanPin(!!h.canPin);
             setServerKind(h.kind);
             setPersonal(h.personal || {});
+            setManagedOn(h.managedOn || null);
+            setMain(h.main || null);
             return h;
         } catch {
             setProfiles(null);
@@ -186,7 +238,12 @@ export function HouseholdCard({
             if (popoverRef.current?.contains(e.target as Node)) {
                 return;
             }
-            if ((e.target as HTMLElement)?.closest?.("[data-household-tile]")) {
+            // A press on a tile opens or closes its own menu - except on its Limits pill.
+            const target = e.target as HTMLElement;
+            if (
+                target?.closest?.("[data-household-tile]") &&
+                !target.closest("[data-tile-limits]")
+            ) {
                 return;
             }
             closeMenu();
@@ -196,12 +253,14 @@ export function HouseholdCard({
                 closeMenu();
             }
         };
-        window.addEventListener("mousedown", onDown);
+        // Capture: pills (Limits and the rest) stop their presses from going
+        // further, and a press on one still has to close the menu.
+        window.addEventListener("mousedown", onDown, true);
         window.addEventListener("keydown", onKey);
         window.addEventListener("scroll", closeMenu, true);
         window.addEventListener("resize", closeMenu);
         return () => {
-            window.removeEventListener("mousedown", onDown);
+            window.removeEventListener("mousedown", onDown, true);
             window.removeEventListener("keydown", onKey);
             window.removeEventListener("scroll", closeMenu, true);
             window.removeEventListener("resize", closeMenu);
@@ -218,9 +277,8 @@ export function HouseholdCard({
                 tile.querySelector("[data-household-circle]") as HTMLElement | null
             )?.getBoundingClientRect() || tile.getBoundingClientRect();
         setSelected(id);
-        setPlacement(placeUnder(circle, 200));
+        setPlacement(placeUnder(circle, profiles?.find((p) => p.id === id)?.ownRows ? 270 : 200));
     };
-
     const perform = async (
         action: () => Promise<{ profiles: HouseholdProfile[] }>,
         message: string,
@@ -243,6 +301,29 @@ export function HouseholdCard({
         }
     };
 
+    // "Their own rows": the menu stays open so the switch is seen to move. If AIOStreams
+    // can't take it now the choice is kept and SlickSync tries again on its own.
+    const changeOwnRows = async (p: HouseholdProfile, on: boolean) => {
+        setBusy(true);
+        try {
+            const next = await api.setHouseholdOwnRows(p.id, on);
+            setProfiles(next.profiles);
+            if (next.error) {
+                toast.error(next.error);
+            } else {
+                toast.success(
+                    on
+                        ? `${p.name} now gets their own rows`
+                        : `${p.name} sees the shared rows again`
+                );
+            }
+        } catch (e) {
+            toast.error(e instanceof Error && e.message ? e.message : "Could not change that");
+        } finally {
+            setBusy(false);
+        }
+    };
+
     const separate = (p: HouseholdProfile) =>
         setPending({
             confirmText: "Separate",
@@ -255,7 +336,7 @@ export function HouseholdCard({
     const mergeBack = (p: HouseholdProfile) =>
         setPending({
             confirmText: "Merge back",
-            description: `Everything ${p.person?.username || p.name} recorded becomes part of ${personName}'s history again, labelled as the ${p.name} profile, and they leave the Users list. You can separate it again at any time.`,
+            description: `Everything ${p.person?.username || p.name} recorded becomes part of ${personName}'s history again, labeled as the ${p.name} profile, and they leave the Users list. You can separate it again at any time.`,
             run: () =>
                 perform(
                     () => api.mergeHouseholdProfileBack(p.id),
@@ -409,7 +490,7 @@ export function HouseholdCard({
         if (await copyToClipboard(url)) {
             toast.success("Address copied");
         } else {
-            toast.error("Could not copy - select the address and copy it by hand");
+            toast.error("Couldn’t copy the address", { line: "Select it and copy it by hand." });
         }
     };
 
@@ -422,6 +503,9 @@ export function HouseholdCard({
 
     const sel = profiles.find((p) => p.id === selected) || null;
     const tracked = profiles.filter((p) => p.status === "tracked").length;
+    // The main profile counts too, as it does on the Nuvio card.
+    const shownCount = profiles.length + (main ? 1 : 0);
+    const shownTracked = tracked + (main ? 1 : 0);
     const isOpen = embedded || open;
 
     const body = (
@@ -436,8 +520,8 @@ export function HouseholdCard({
                         {kindLabel}
                     </Badge>
                     <span className="text-muted text-xs">
-                        {profiles.length} {profiles.length === 1 ? "profile" : "profiles"} ·{" "}
-                        {tracked} tracked with {personName}
+                        {shownCount} {shownCount === 1 ? "profile" : "profiles"} · {shownTracked}{" "}
+                        tracked with {personName}
                     </span>
                 </div>
             ) : (
@@ -459,7 +543,7 @@ export function HouseholdCard({
                             <p className="mt-0.5 text-muted text-xs">
                                 {open
                                     ? `Everyone else on ${personName}'s ${kindLabel} sign-in counts as ${personName} until you separate them`
-                                    : `${profiles.length} ${profiles.length === 1 ? "profile" : "profiles"} · ${tracked} tracked with ${personName}`}
+                                    : `${shownCount} ${shownCount === 1 ? "profile" : "profiles"} · ${shownTracked} tracked with ${personName}`}
                             </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-3">
@@ -478,10 +562,10 @@ export function HouseholdCard({
                     </button>
                     {open && (
                         <Link
-                            aria-label="How households work"
+                            aria-label="How profiles work"
                             className="shrink-0 text-muted transition-colors hover:text-default"
                             href="/guides/add-jellyfin-account"
-                            title="How households work"
+                            title="How profiles work"
                         >
                             <QuestionMarkCircleIcon className="h-5 w-5" />
                         </Link>
@@ -493,72 +577,179 @@ export function HouseholdCard({
                 <div
                     className={`${embedded ? "mt-3" : "mt-5"} grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6`}
                 >
-                    {profiles.map((p) => {
-                        const isSelected = p.id === selected;
-                        const caption =
-                            p.status === "own"
-                                ? p.person?.username || "Its own person"
-                                : p.status === "tracked"
-                                  ? `With ${personName}`
-                                  : p.status === "untracked"
-                                    ? "Not tracked"
-                                    : p.status === "needs-pin"
-                                      ? "Needs its PIN"
-                                      : "Needs the password";
-                        return (
-                            // The tile, and its Limits pill under it - beside it rather than
-                            // inside, since the tile is a button itself.
+                    {main && (
+                        <div className="flex min-w-0 flex-col items-center pb-2">
                             <div
-                                className="flex min-w-0 flex-col items-center gap-1.5 pb-2"
-                                key={p.id}
+                                className={`group flex w-full min-w-0 cursor-pointer flex-col items-center gap-2 rounded-2xl px-2 pt-4 pb-2 transition-colors ${
+                                    selected === MAIN_ID
+                                        ? "bg-surface-hover ring-1 ring-primary/50"
+                                        : "hover:bg-surface-hover"
+                                }`}
+                                data-action-area=""
+                                data-household-main
+                                data-household-tile
                             >
                                 <button
-                                    aria-expanded={isSelected}
+                                    aria-expanded={selected === MAIN_ID}
                                     aria-haspopup="menu"
-                                    className={`group flex w-full min-w-0 flex-col items-center gap-2 rounded-2xl px-2 pt-4 pb-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                                        isSelected
-                                            ? "bg-surface-hover ring-1 ring-primary/50"
-                                            : "hover:bg-surface-hover"
-                                    }`}
-                                    data-household-tile
-                                    onClick={(e) => openMenu(p.id, e.currentTarget)}
+                                    className="flex min-w-0 max-w-full flex-col items-center gap-2 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                    data-extended-action=""
+                                    onClick={(event) => {
+                                        const tile = event.currentTarget.parentElement;
+                                        if (tile) {
+                                            openMenu(MAIN_ID, tile);
+                                        }
+                                    }}
                                     type="button"
                                 >
                                     <span
                                         className="relative transition-transform group-hover:scale-105"
                                         data-household-circle
                                     >
-                                        <Mark profile={p} size={64} />
-                                        {p.status === "untracked" && (
-                                            <span className="absolute inset-0 flex items-center justify-center">
-                                                <EyeSlashIcon className="h-6 w-6 text-muted" />
-                                            </span>
-                                        )}
-                                        {(p.status === "needs-pin" ||
-                                            p.status === "needs-sign-in") && (
-                                            <span className="absolute inset-0 flex items-center justify-center">
-                                                <KeyIcon className="h-6 w-6 text-muted" />
-                                            </span>
-                                        )}
+                                        <Mark
+                                            profile={{
+                                                avatarUrl: main.avatarUrl,
+                                                id: MAIN_ID,
+                                                name: main.name,
+                                                person: null,
+                                                status: "tracked",
+                                            }}
+                                            size={64}
+                                        />
+                                        <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-primary-solid px-1.5 py-0.5 font-semibold text-[9px] text-white uppercase tracking-wide">
+                                            Main
+                                        </span>
                                     </span>
                                     <span className="max-w-full truncate font-medium text-default text-sm">
-                                        {p.name}
-                                    </span>
-                                    <span className="inline-flex max-w-full items-center truncate rounded-full bg-surface-hover px-2 py-0.5 text-[11px] text-muted">
-                                        {caption}
+                                        {main.name}
                                     </span>
                                 </button>
-                                {p.limitId && (
+                                <span className="inline-flex max-w-full" data-tile-limits>
                                     <LimitsButton
-                                        id={p.limitId}
-                                        name={p.name}
-                                        summary={limits?.[p.limitId] || null}
+                                        id={main.limitId}
+                                        name={personName}
+                                        summary={limits?.[main.limitId] || null}
                                     />
+                                </span>
+                                {!sameName(personName, main.name) && (
+                                    <span className="inline-flex max-w-full items-center truncate rounded-full bg-surface-hover px-2 py-0.5 text-[11px] text-default">
+                                        {personName}
+                                    </span>
                                 )}
+                                <span className="text-[11px] text-subtle">Main profile</span>
+                            </div>
+                        </div>
+                    )}
+                    {profiles.map((p) => {
+                        const isSelected = p.id === selected;
+                        const caption =
+                            p.status === "own"
+                                ? p.person?.username || "Its own person"
+                                : p.status === "tracked"
+                                  ? personName
+                                  : p.status === "untracked"
+                                    ? "Not tracked"
+                                    : p.status === "needs-pin"
+                                      ? "Needs its PIN"
+                                      : "Needs the password";
+                        const subline =
+                            p.status === "own"
+                                ? "Separated"
+                                : p.status === "tracked"
+                                  ? "Merged"
+                                  : null;
+                        return (
+                            // The tile: picture and name, its Limits pill, then who it
+                            // counts as - only when that is someone else - and how. The
+                            // picture and name are the button (keyboard, remote); a press
+                            // anywhere else on the tile opens its menu too, except on Limits.
+                            <div className="flex min-w-0 flex-col items-center pb-2" key={p.id}>
+                                <div
+                                    className={`group flex w-full min-w-0 cursor-pointer flex-col items-center gap-2 rounded-2xl px-2 pt-4 pb-2 transition-colors ${
+                                        isSelected
+                                            ? "bg-surface-hover ring-1 ring-primary/50"
+                                            : "hover:bg-surface-hover"
+                                    }`}
+                                    data-action-area=""
+                                    data-household-tile
+                                >
+                                    <button
+                                        aria-expanded={isSelected}
+                                        aria-haspopup="menu"
+                                        className="flex min-w-0 max-w-full flex-col items-center gap-2 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                        data-extended-action=""
+                                        onClick={(event) => {
+                                            const tile = event.currentTarget.parentElement;
+                                            if (tile) {
+                                                openMenu(p.id, tile);
+                                            }
+                                        }}
+                                        type="button"
+                                    >
+                                        <span
+                                            className="relative transition-transform group-hover:scale-105"
+                                            data-household-circle
+                                        >
+                                            <Mark profile={p} size={64} />
+                                            {p.status === "untracked" && (
+                                                <span className="absolute inset-0 flex items-center justify-center">
+                                                    <EyeSlashIcon className="h-6 w-6 text-muted" />
+                                                </span>
+                                            )}
+                                            {(p.status === "needs-pin" ||
+                                                p.status === "needs-sign-in") && (
+                                                <span className="absolute inset-0 flex items-center justify-center">
+                                                    <KeyIcon className="h-6 w-6 text-muted" />
+                                                </span>
+                                            )}
+                                        </span>
+                                        <span className="max-w-full truncate font-medium text-default text-sm">
+                                            {p.name}
+                                        </span>
+                                    </button>
+                                    {p.limitId && (
+                                        <span className="inline-flex max-w-full" data-tile-limits>
+                                            <LimitsButton
+                                                id={p.limitId}
+                                                name={p.name}
+                                                summary={limits?.[p.limitId] || null}
+                                            />
+                                        </span>
+                                    )}
+                                    {!sameName(caption, p.name) && (
+                                        <span
+                                            className={`inline-flex max-w-full items-center truncate rounded-full bg-surface-hover px-2 py-0.5 text-[11px] ${subline ? "text-default" : "text-muted"}`}
+                                        >
+                                            {caption}
+                                        </span>
+                                    )}
+                                    {subline && (
+                                        <span className="text-[11px] text-subtle">{subline}</span>
+                                    )}
+                                </div>
                             </div>
                         );
                     })}
-                    {canManage && (
+                    {canManage && managedOn && (
+                        <a
+                            className="group flex flex-col items-center gap-2 rounded-2xl px-2 py-4 transition-colors hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                            href={managedOn}
+                            onClick={closeMenu}
+                            rel="noopener noreferrer"
+                            target="_blank"
+                        >
+                            <span className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-default border-dashed text-muted transition-colors group-hover:text-default">
+                                <ArrowTopRightOnSquareIcon className="h-6 w-6" />
+                            </span>
+                            <span className="text-center font-medium text-default text-sm">
+                                Add on {kindLabel}
+                            </span>
+                            <span className="inline-flex items-center rounded-full bg-surface-hover px-2 py-0.5 text-[11px] text-muted">
+                                Profile
+                            </span>
+                        </a>
+                    )}
+                    {canManage && !managedOn && (
                         <button
                             className="group flex flex-col items-center gap-2 rounded-2xl px-2 py-4 transition-colors hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                             onClick={() => {
@@ -572,20 +763,29 @@ export function HouseholdCard({
                             </span>
                             <span className="font-medium text-default text-sm">Add</span>
                             <span className="inline-flex items-center rounded-full bg-surface-hover px-2 py-0.5 text-[11px] text-muted">
-                                Household user
+                                Profile
                             </span>
                         </button>
                     )}
                 </div>
             )}
 
-            {sel &&
+            {isOpen && canManage && managedOn && (
+                <p className="mt-1 text-muted text-xs">
+                    Your {kindLabel} only takes new profiles, PINs and sign-in addresses on its own
+                    page, under <span className="text-default">AIOStreams app → Profiles</span>.
+                    They show up here by themselves.
+                </p>
+            )}
+
+            {selected === MAIN_ID &&
+                main &&
                 placement &&
                 typeof document !== "undefined" &&
                 createPortal(
                     <motion.div
                         animate={{ opacity: 1, scale: 1, y: 0 }}
-                        className="fixed z-[9999] rounded-2xl border border-default bg-surface p-1.5 shadow-2xl backdrop-blur-xl"
+                        className="popup-panel fixed z-[9999] rounded-2xl p-1.5"
                         initial={{ opacity: 0, scale: 0.97, y: placement.above ? 4 : -4 }}
                         ref={popoverRef}
                         role="menu"
@@ -600,7 +800,60 @@ export function HouseholdCard({
                     >
                         <span
                             aria-hidden
-                            className="absolute h-3 w-3 rotate-45 border-default bg-surface"
+                            className="popup-caret absolute h-3 w-3 rotate-45 bg-surface"
+                            style={{
+                                left: placement.arrowX - 6,
+                                ...(placement.above
+                                    ? { borderBottomWidth: 1, borderRightWidth: 1, bottom: -6 }
+                                    : { borderLeftWidth: 1, borderTopWidth: 1, top: -6 }),
+                            }}
+                        />
+                        <div className="mb-1 border-default border-b px-3 pt-2 pb-2">
+                            <p className="truncate font-semibold text-default text-sm">
+                                {main.name}
+                            </p>
+                            <p className="mt-0.5 text-muted text-xs">
+                                {personName}&apos;s main profile
+                            </p>
+                        </div>
+                        <Link
+                            autoFocus
+                            className={MENU_ITEM}
+                            href={`/users/${userId}`}
+                            onClick={closeMenu}
+                        >
+                            <ArrowTopRightOnSquareIcon className="h-4 w-4 text-muted" />{" "}
+                            <span className="truncate">Open {personName}</span>
+                        </Link>
+                        <p className="px-3 py-2 text-subtle text-xs">
+                            The main profile always stays its own person.
+                        </p>
+                    </motion.div>,
+                    document.body
+                )}
+
+            {sel &&
+                placement &&
+                typeof document !== "undefined" &&
+                createPortal(
+                    <motion.div
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        className="popup-panel fixed z-[9999] rounded-2xl p-1.5"
+                        initial={{ opacity: 0, scale: 0.97, y: placement.above ? 4 : -4 }}
+                        ref={popoverRef}
+                        role="menu"
+                        style={{
+                            bottom: placement.bottom,
+                            left: placement.left,
+                            top: placement.top,
+                            transformOrigin: `${placement.arrowX}px ${placement.above ? "100%" : "0%"}`,
+                            width: POPOVER_WIDTH,
+                        }}
+                        transition={{ duration: 0.12 }}
+                    >
+                        <span
+                            aria-hidden
+                            className="popup-caret absolute h-3 w-3 rotate-45 bg-surface"
                             style={{
                                 left: placement.arrowX - 6,
                                 ...(placement.above
@@ -684,7 +937,20 @@ export function HouseholdCard({
                                 <KeyIcon className="h-4 w-4 text-muted" /> Sign in
                             </button>
                         )}
-                        {canPin && (
+                        {canPin && managedOn && (
+                            <a
+                                className={MENU_ITEM}
+                                href={managedOn}
+                                onClick={closeMenu}
+                                rel="noopener noreferrer"
+                                target="_blank"
+                            >
+                                <LockClosedIcon className="h-4 w-4 text-muted" />{" "}
+                                <span className="truncate">Change PIN on {kindLabel}</span>
+                                <ArrowTopRightOnSquareIcon className="ml-auto h-3.5 w-3.5 shrink-0 text-muted" />
+                            </a>
+                        )}
+                        {canPin && !managedOn && (
                             <button
                                 className={MENU_ITEM}
                                 onClick={() => {
@@ -696,7 +962,20 @@ export function HouseholdCard({
                                 <LockClosedIcon className="h-4 w-4 text-muted" /> Change PIN
                             </button>
                         )}
-                        {canSeparate && (
+                        {canSeparate && managedOn && (
+                            <a
+                                className={MENU_ITEM}
+                                href={managedOn}
+                                onClick={closeMenu}
+                                rel="noopener noreferrer"
+                                target="_blank"
+                            >
+                                <LinkIcon className="h-4 w-4 text-muted" />{" "}
+                                <span className="truncate">Own sign-in address on {kindLabel}</span>
+                                <ArrowTopRightOnSquareIcon className="ml-auto h-3.5 w-3.5 shrink-0 text-muted" />
+                            </a>
+                        )}
+                        {canSeparate && !managedOn && (
                             <button
                                 className={MENU_ITEM}
                                 onClick={() => {
@@ -718,6 +997,51 @@ export function HouseholdCard({
                                 {sel.person.username}
                             </Link>
                         )}
+                        {sel.ownRows &&
+                            (() => {
+                                const { available, on, reason } = sel.ownRows;
+                                // A switch that is on can always be turned off, even when it can't be turned on right now.
+                                const locked = !(available || on);
+                                const note = available
+                                    ? "Recommendations and their own lists from AIOMetadata, in Jellyfin apps."
+                                    : reason === "needs-name"
+                                      ? null
+                                      : reason === "protected"
+                                        ? "This AIOStreams only takes this change on its own page."
+                                        : reason === "several"
+                                          ? "There’s more than one AIOMetadata in this AIOStreams."
+                                          : "Recommendations and their own lists from AIOMetadata, in Jellyfin apps.";
+                                return (
+                                    <div className="mt-1 flex items-start gap-3 border-default border-t px-3 pt-2 pb-2">
+                                        <Squares2X2Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
+                                        <div className="min-w-0 flex-1">
+                                            <p
+                                                className={`text-sm ${locked ? "text-muted" : "text-default"}`}
+                                            >
+                                                Their own rows
+                                            </p>
+                                            <p className="mt-0.5 text-muted text-xs">
+                                                {note ?? (
+                                                    <>
+                                                        AIOMetadata doesn’t know “{sel.name}” yet.
+                                                        Add {sel.name} under{" "}
+                                                        <strong>Also known as (AIOStreams)</strong>{" "}
+                                                        in AIOMetadata, then turn this on.
+                                                    </>
+                                                )}
+                                            </p>
+                                        </div>
+                                        <ToggleSwitch
+                                            checked={on}
+                                            className="mt-0.5 shrink-0"
+                                            disabled={busy || locked}
+                                            onChange={() => changeOwnRows(sel, !on)}
+                                            size="sm"
+                                            title="Their own rows"
+                                        />
+                                    </div>
+                                );
+                            })()}
                     </motion.div>,
                     document.body
                 )}
@@ -791,18 +1115,11 @@ export function HouseholdCard({
                                     (optional, 4 to 12 digits)
                                 </span>
                             </label>
-                            <input
+                            <HiddenField
                                 autoComplete="new-password"
-                                className="w-full rounded-xl px-4 py-3 text-sm"
                                 id="household-new-pin"
                                 inputMode="numeric"
                                 onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))}
-                                style={{
-                                    background: "var(--color-bg)",
-                                    border: "1px solid var(--color-surface-border)",
-                                    color: "var(--color-text)",
-                                }}
-                                type="password"
                                 value={newPin}
                             />
                         </div>
@@ -912,18 +1229,11 @@ export function HouseholdCard({
                         >
                             New PIN <span className="font-normal text-muted">(4 to 12 digits)</span>
                         </label>
-                        <input
+                        <HiddenField
                             autoComplete="new-password"
-                            className="w-full rounded-xl px-4 py-3 text-sm"
                             id="household-change-pin"
                             inputMode="numeric"
                             onChange={(e) => setChangedPin(e.target.value.replace(/\D/g, ""))}
-                            style={{
-                                background: "var(--color-bg)",
-                                border: "1px solid var(--color-surface-border)",
-                                color: "var(--color-text)",
-                            }}
-                            type="password"
                             value={changedPin}
                         />
                     </div>
@@ -1101,17 +1411,10 @@ export function HouseholdCard({
                         >
                             Configuration password
                         </label>
-                        <input
+                        <HiddenField
                             autoComplete="current-password"
-                            className="w-full rounded-xl px-4 py-3 text-sm"
                             id="household-password"
                             onChange={(e) => setPassword(e.target.value)}
-                            style={{
-                                background: "var(--color-bg)",
-                                border: "1px solid var(--color-surface-border)",
-                                color: "var(--color-text)",
-                            }}
-                            type="password"
                             value={password}
                         />
                     </div>
@@ -1123,18 +1426,11 @@ export function HouseholdCard({
                             >
                                 {signingIn.name}&apos;s PIN
                             </label>
-                            <input
+                            <HiddenField
                                 autoComplete="off"
-                                className="w-full rounded-xl px-4 py-3 text-sm"
                                 id="household-pin"
                                 inputMode="numeric"
                                 onChange={(e) => setPin(e.target.value)}
-                                style={{
-                                    background: "var(--color-bg)",
-                                    border: "1px solid var(--color-surface-border)",
-                                    color: "var(--color-text)",
-                                }}
-                                type="password"
                                 value={pin}
                             />
                         </div>
@@ -1219,6 +1515,7 @@ export function HouseholdsCard({
         return null;
     }
     const all = withHousehold.flatMap((o) => byOwner[o.id]);
+    // Each of them also has their main profile, the first tile on their card.
 
     return (
         <Card padding="lg">
@@ -1236,7 +1533,7 @@ export function HouseholdsCard({
                         <p className="mt-0.5 truncate text-muted text-xs">
                             {open
                                 ? "Everyone else on an AIOStreams or AIOMetadata sign-in counts as that person until you separate them"
-                                : `${all.length} ${all.length === 1 ? "profile" : "profiles"} · ${withHousehold.length === 1 ? withHousehold[0].name : `${withHousehold.length} people`}`}
+                                : `${all.length + withHousehold.length} ${all.length + withHousehold.length === 1 ? "profile" : "profiles"} · ${withHousehold.length === 1 ? withHousehold[0].name : `${withHousehold.length} people`}`}
                         </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-3">
@@ -1255,16 +1552,16 @@ export function HouseholdsCard({
                 </button>
                 {open && (
                     <Link
-                        aria-label="How households work"
+                        aria-label="How profiles work"
                         className="shrink-0 text-muted transition-colors hover:text-default"
                         href="/guides/add-jellyfin-account"
-                        title="How households work"
+                        title="How profiles work"
                     >
                         <QuestionMarkCircleIcon className="h-5 w-5" />
                     </Link>
                 )}
             </div>
-            {open && (
+            <Glide open={open}>
                 <div className="mt-5 space-y-6">
                     {withHousehold.map((o) => (
                         <HouseholdCard
@@ -1279,7 +1576,7 @@ export function HouseholdsCard({
                         />
                     ))}
                 </div>
-            )}
+            </Glide>
         </Card>
     );
 }

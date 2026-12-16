@@ -204,6 +204,7 @@ export function AvatarColorSwatches({
                         aria-label={c.name}
                         aria-pressed={picked}
                         className={`h-8 w-8 rounded-full transition-transform ${picked ? "swatch-picked" : ""}`}
+                        data-mh-chip=""
                         key={c.index}
                         onClick={() => onChange(c.index)}
                         style={{

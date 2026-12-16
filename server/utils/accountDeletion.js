@@ -23,6 +23,7 @@ const PERSON_TABLES = [
     "proxyUserIpAffinity",
     "streamGateWrap",
     "trackingConnection",
+    "syncLog",
     "userSyncGuardState",
     "watchActivity",
     "watchCopyRun",
@@ -34,6 +35,7 @@ const PERSON_TABLES = [
     "watchSyncSetting",
     "userProviderCredential",
     "personalTitleState",
+    "resumeDismissal",
 ];
 
 // Every table scoped to an account (an accountId column), children first;
@@ -44,6 +46,7 @@ const ACCOUNT_TABLES = [
     "aioConfigSnapshot",
     "automationRun",
     "automationRule",
+    "bellState",
     "customList",
     "dbSizeSample",
     "dismissedContinueWatching",
@@ -71,13 +74,17 @@ const ACCOUNT_TABLES = [
     "proxyStreamSession",
     "proxyUserIpAffinity",
     "pushSubscription",
+    "resumeDismissal",
     "showEpisodeAlertState",
     "streamGateWrap",
     "trackingConnection",
+    "stremioProfile",
+    "syncLog",
     "titleRating",
     "titleReaction",
     "trashItem",
     "userSyncGuardState",
+    "vaultAccessLog",
     "vaultEntry",
     "watchActivity",
     "watchCopyRun",
@@ -121,6 +128,12 @@ async function deleteAccountCascade(prisma, accountId) {
         prisma.user.deleteMany({ where }),
         prisma.appAccount.delete({ where: { id: accountId } }),
     ]);
+    // Its backup files hold its sign-ins; they go with it.
+    try {
+        require("./backup").removeAccountBackups(accountId);
+    } catch {
+        /* best effort */
+    }
     return existing;
 }
 
@@ -145,6 +158,13 @@ async function deleteUserCascade(prisma, userId) {
         err.notFound = true;
         throw err;
     }
+
+    // Their household's own rows come off their AIOStreams while it can still be reached.
+    await require("./aioProfileVariants").forgetOwnRows(
+        prisma,
+        require("./encryption").decrypt,
+        userId
+    );
 
     // Group membership lives as a JSON-string userIds array on Group, not a
     // relational FK - strip this user out of every group in their account
@@ -179,6 +199,7 @@ async function deleteUserCascade(prisma, userId) {
         ]);
     });
     await require("./jellyfinProfiles").forgetPersonHousehold(prisma, userId);
+    await require("./watchTogether").removeUserFromPacts(prisma, existing.accountId, userId);
     return existing;
 }
 

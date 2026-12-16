@@ -9,6 +9,8 @@ import type { StremioManifest } from "./stremio-manifest";
  * All endpoints are under /public-library/* and don't require admin auth.
  */
 
+import type { PushTestResult } from "@/lib/pushDevices";
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 
 // Custom error class for API errors
@@ -60,6 +62,7 @@ async function request<T>(
 // Types
 export interface UserInfo {
     activityVisibility: "public" | "private";
+    /** Their own picture: an address, or /uploads/avatars/<file> for one uploaded here. */
     avatarUrl?: string | null;
     colorIndex?: number;
     createdAt: string;
@@ -122,27 +125,6 @@ export interface StremioAddon {
     };
     transportName?: string;
     transportUrl: string;
-}
-
-export interface Share {
-    createdAt: string;
-    fromUserId: string;
-    fromUsername?: string;
-    id: string;
-    itemId: string;
-    itemName: string;
-    itemType: "movie" | "series";
-    poster?: string;
-    toUserId: string;
-    toUsername?: string;
-    viewedAt?: string;
-}
-
-export interface GroupMember {
-    colorIndex?: number;
-    email: string;
-    id: string;
-    username: string;
 }
 
 // OAuth API
@@ -221,12 +203,14 @@ export const userAuth = {
         success: boolean;
         userId: string;
         userInfo: UserInfo;
+        sessionToken?: string;
         isNewUser?: boolean;
         error?: string;
         errorCode?: string;
     }> {
         const response = await request<{
             success: boolean;
+            sessionToken?: string;
             user?: {
                 id: string;
                 username: string;
@@ -251,6 +235,7 @@ export const userAuth = {
         if (response.success && response.user) {
             return {
                 isNewUser: response.isNewUser,
+                sessionToken: response.sessionToken,
                 success: true,
                 userId: response.user.id,
                 userInfo: {
@@ -529,6 +514,7 @@ export const userAuth = {
             valid?: boolean;
             success?: boolean;
             userId?: string;
+            sessionToken?: string;
             error?: string;
             errorCode?: string;
         }>("/public-library/validate", {
@@ -539,6 +525,7 @@ export const userAuth = {
         return {
             error: response.error,
             errorCode: response.errorCode,
+            sessionToken: response.sessionToken,
             userId: response.userId,
             valid: response.valid ?? response.success ?? false,
         };
@@ -685,7 +672,9 @@ export interface BingeWatch {
 }
 
 export interface NowPlayingItem {
+    durationEstimated?: boolean;
     elapsedFrozen?: boolean;
+
     elapsedSeconds?: number | null;
     item: {
         id: string;
@@ -698,11 +687,33 @@ export interface NowPlayingItem {
         episodeTitle?: string | null;
         season?: number;
         episode?: number;
+        // A proxy stream whose title isn't known yet - name is plain words.
+        titlePending?: boolean;
+        // Their unfinished title, shown while the app hasn't said what's playing.
+        guessed?: boolean;
     };
-    /** Native playback checkpoints and runtime are milliseconds. */
+    // Where playback stands (ms), and when it stood there (live rows), for the
+    // banner's "About 41:12 of 1:06:30".
     lastPosition?: number | null;
+    nuvioAppUrl?: string;
+    paused?: boolean;
+    /** Native playback checkpoints and runtime are milliseconds. */
+
     playback?: PlaybackEvidence | null;
+    playingUntilTimestamp?: number;
+    positionAt?: number | null;
+    // Estimated from when it started and the title's runtime (the app hasn't said).
+    positionEstimated?: boolean;
+    // The Nuvio profile that last played this title, when the server knows it.
+    profileLabel?: string | null;
+    reportedAtTimestamp?: number;
+    // For the freshness line (lib/playbackFreshness.ts): where the row comes
+    // from, when it was last reconfirmed / saved (ms), and a pause the player
+    // itself reported.
+    source?: string;
     startTime: string;
+    // Resume links once it is paused (Stremio and Nuvio).
+    stremioAppUrl?: string;
     totalDuration?: number | null;
     videoId?: string;
 }
@@ -718,13 +729,31 @@ export interface RecentHistoryItem {
     watchedAt: string;
 }
 
+/** One entry of Recently watched: a film, or back-to-back episodes of one show. */
+export interface RecentlyWatchedGroup {
+    count: number;
+    fromEpisode: number | null;
+    id: string;
+    name: string;
+    poster: string | null;
+    season: number | null;
+    toEpisode: number | null;
+    type: "movie" | "series";
+    watchedAt: string;
+}
+
 export interface UserActivityData {
     bingeWatches: BingeWatch[];
     episodeHistory: WatchSession[];
     mostWatched: MostWatchedItem | null;
     mostWatchedItems?: MostWatchedItem[];
+    /** Top five, most watched first. */
+    mostWatchedList?: MostWatchedItem[];
     nowPlaying: NowPlayingItem[];
+    /** The Nuvio (or AIOStreams) profile they watch under, if known. */
+    profileLabel?: string | null;
     recentHistory?: RecentHistoryItem[] | null;
+    recentlyWatched?: RecentlyWatchedGroup[];
     sessions: WatchSession[];
     source?: "trakt" | "simkl" | "mdblist" | "slicksync";
     sourceNote?: string;
@@ -804,7 +833,59 @@ export interface AtRiskStatus {
     userId: string;
 }
 
+/** The state in words, with its reason (server/utils/memberSetup.js). */
+export interface HomeStatus {
+    /** Which ?app= the "Sign in again" link opens: AIOStreams people use jellyfin. */
+    app: "stremio" | "nuvio" | "jellyfin";
+    badge: string;
+    detail: string | null;
+    reason: string | null;
+    signInAgain: boolean;
+    state: "ok" | "signin" | "server" | "sync";
+    tone: "success" | "error";
+}
+
+export interface HomeStatusResponse {
+    /** Set from a few days before the end date. */
+    access: { endsAt: string; daysLeft: number } | null;
+    lastSyncedAt: string | null;
+    messages: { id: string; text: string; kind: string; at: string }[];
+    status: HomeStatus;
+}
+
+export interface SetupCheckResult {
+    adminTold: boolean;
+    checkedAt: string;
+    /** The last answer, because it was asked again within a couple of minutes. */
+    cooled: boolean;
+    ok: boolean;
+    results: { key: string; label: string; ok: boolean; detail: string; action?: "signin" }[];
+    status: HomeStatus;
+}
+
 export const userSync = {
+    /** Check my setup: looks at the sign-in, addons, server and last sync, and syncs. */
+    async checkSetup(userId: string, authKey?: string): Promise<SetupCheckResult> {
+        return request("/public-library/check-setup", {
+            authKey,
+            body: JSON.stringify({ userId }),
+            method: "POST",
+        });
+    },
+
+    /** Put away one of their own notes. */
+    async dismissMessage(
+        userId: string,
+        messageId: string,
+        authKey?: string
+    ): Promise<{ dismissed: boolean }> {
+        return request("/public-library/home-messages/dismiss", {
+            authKey,
+            body: JSON.stringify({ messageId, userId }),
+            method: "POST",
+        });
+    },
+
     /**
      * Get user's at-risk status
      */
@@ -812,6 +893,34 @@ export const userSync = {
         const params = new URLSearchParams({ userId });
         return request(`/public-library/at-risk-status?${params.toString()}`, { authKey });
     },
+
+    /** "Update my rows when catalogs change": offered with SlickTrax on, off to start with. */
+    async getFollowCatalogs(
+        userId: string,
+        authKey: string
+    ): Promise<{ available: boolean; on: boolean }> {
+        return request(`/public-library/trax-follow-catalogs?${new URLSearchParams({ userId })}`, {
+            authKey,
+        });
+    },
+    /** The member home page's status, access line and notes in one call. */
+    async getHomeStatus(userId: string, authKey?: string): Promise<HomeStatusResponse> {
+        const params = new URLSearchParams({ userId });
+        return request(`/public-library/home-status?${params.toString()}`, { authKey });
+    },
+
+    async setFollowCatalogs(
+        userId: string,
+        authKey: string,
+        on: boolean
+    ): Promise<{ available: boolean; on: boolean }> {
+        return request("/public-library/trax-follow-catalogs", {
+            authKey,
+            body: JSON.stringify({ on, userId }),
+            method: "PUT",
+        });
+    },
+
     /**
      * Sync user's addons
      */
@@ -967,6 +1076,332 @@ export const userAddons = {
     },
 };
 
+/**
+ * Notifications on the person's own devices (PersonPushSubscription on the
+ * server) - off until they turn them on, and never the admin's devices.
+ */
+/** Whether this person is paused right now by a daily limit or bedtime. */
+export async function getOwnScreenTime(
+    userId: string,
+    authKey: string
+): Promise<{ paused: { untilLabel: string; reason: "limit" | "bedtime" } | null }> {
+    return request(`/public-library/screen-time?${new URLSearchParams({ userId })}`, { authKey });
+}
+
+export const userPush = {
+    /** Every device that gets this person's alerts. `endpoint` (this browser's own) marks which one is "this device". */
+    async devices(
+        userId: string,
+        authKey: string,
+        endpoint?: string
+    ): Promise<{ devices: PersonPushDevice[] }> {
+        return request("/public-library/push/devices", {
+            authKey,
+            body: JSON.stringify({ endpoint, userId }),
+            method: "POST",
+        });
+    },
+    async removeDevice(userId: string, authKey: string, id: string): Promise<{ success: boolean }> {
+        return request(`/public-library/push/devices/${encodeURIComponent(id)}`, {
+            authKey,
+            body: JSON.stringify({ userId }),
+            method: "DELETE",
+        });
+    },
+    async renameDevice(
+        userId: string,
+        authKey: string,
+        id: string,
+        label: string
+    ): Promise<{ success: boolean }> {
+        return request(`/public-library/push/devices/${encodeURIComponent(id)}`, {
+            authKey,
+            body: JSON.stringify({ label, userId }),
+            method: "PATCH",
+        });
+    },
+    async status(
+        userId: string,
+        authKey: string,
+        endpoint?: string
+    ): Promise<{ enabled: boolean; publicKey: string | null; subscribed: boolean }> {
+        const q = new URLSearchParams({ userId, ...(endpoint ? { endpoint } : {}) });
+        return request(`/public-library/push/status?${q}`, { authKey });
+    },
+    async subscribe(
+        userId: string,
+        authKey: string,
+        subscription: PushSubscriptionJSON
+    ): Promise<{ success: boolean }> {
+        return request("/public-library/push/subscribe", {
+            authKey,
+            body: JSON.stringify({
+                subscription,
+                userAgent: typeof navigator === "undefined" ? null : navigator.userAgent,
+                userId,
+            }),
+            method: "POST",
+        });
+    },
+    /** A real test push to this person's own devices only, answered device by device. */
+    async test(userId: string, authKey: string): Promise<{ results: PushTestResult[] }> {
+        return request("/public-library/push/test", {
+            authKey,
+            body: JSON.stringify({ userId }),
+            method: "POST",
+        });
+    },
+    async unsubscribe(
+        userId: string,
+        authKey: string,
+        endpoint: string
+    ): Promise<{ success: boolean }> {
+        return request("/public-library/push/unsubscribe", {
+            authKey,
+            body: JSON.stringify({ endpoint, userId }),
+            method: "POST",
+        });
+    },
+};
+
+export interface PersonPushDevice {
+    createdAt: string;
+    /** This browser's own registration. */
+    current: boolean;
+    id: string;
+    label: string | null;
+    lastSeenAt: string | null;
+    userAgent: string | null;
+}
+
+/** The person's own picture. */
+export const userAvatar = {
+    /** nuvio.tv's cover gallery - a Nuvio sign-in only. */
+    async nuvioCovers(
+        userId: string,
+        authKey: string,
+        opts: { page?: number; search?: string } = {}
+    ): Promise<NuvioCoversPage> {
+        const q = new URLSearchParams({ limit: "24", sort: "recent", userId });
+        if (opts.page) {
+            q.set("page", String(opts.page));
+        }
+        if (opts.search) {
+            q.set("search", opts.search);
+        }
+        return request(`/public-library/nuvio-covers?${q}`, { authKey });
+    },
+    async update(
+        userId: string,
+        authKey: string,
+        change: { avatarUrl?: string | null; colorIndex?: number }
+    ): Promise<{ success: boolean; avatarUrl: string | null; colorIndex: number }> {
+        return request("/public-library/avatar", {
+            authKey,
+            body: JSON.stringify({ userId, ...change }),
+            method: "PATCH",
+        });
+    },
+    /** Uploads a picture and makes it theirs in one step. */
+    async upload(
+        userId: string,
+        authKey: string,
+        file: File
+    ): Promise<{ success: boolean; avatarUrl: string }> {
+        const form = new FormData();
+        form.append("avatar", file);
+        const response = await fetch(
+            `${API_BASE}/public-library/avatar/upload?${new URLSearchParams({ userId })}`,
+            {
+                body: form,
+                headers: { "x-stremio-auth": authKey },
+                method: "POST",
+            }
+        );
+        if (!response.ok) {
+            const error = await response.json().catch(() => ({ message: "Upload failed" }));
+            throw new UserApiError(error.message || `HTTP ${response.status}`, response.status);
+        }
+        return response.json();
+    },
+};
+
+export interface NuvioCoversPage {
+    items: { id: number; image_url: string; title: string }[];
+    pagination?: { hasNextPage?: boolean };
+}
+
+/** Moving between the profiles of one's own Nuvio login. */
+export interface NuvioProfileTile {
+    avatarUrl: string | null;
+    colorIndex: number;
+    current: boolean;
+    id: string;
+    name: string;
+    needsReconnect: boolean;
+    profileNumber: number;
+}
+export const userNuvioProfiles = {
+    async list(userId: string, authKey: string): Promise<{ profiles: NuvioProfileTile[] }> {
+        return request(`/public-library/nuvio-profiles?${new URLSearchParams({ userId })}`, {
+            authKey,
+        });
+    },
+    async switchTo(
+        userId: string,
+        authKey: string,
+        targetId: string
+    ): Promise<{ userId: string; sessionToken: string; user: Partial<UserInfo> & { id: string } }> {
+        return request("/public-library/switch-nuvio-profile", {
+            authKey,
+            body: JSON.stringify({ targetId, userId }),
+            method: "POST",
+        });
+    },
+};
+
+/** The person's own Continue Watching row. */
+export interface ContinueWatchingCardData {
+    /** Opens their app on the title - Stremio and Nuvio only. */
+    appUrl: string | null;
+    background: string | null;
+    contentType: "series" | "movie";
+    durationMs?: number | null;
+    episode: number | null;
+    episodeTitle: string | null;
+    lastWatchedAt: string;
+    name: string;
+    /** Where they stopped and how long it is (ms), when resuming. */
+    positionMs?: number | null;
+    poster: string | null;
+    /** Nuvio: the profile it is watched under. */
+    profileLabel?: string | null;
+    progressPercent: number | null;
+    providerType: string;
+    remainingMinutes: number | null;
+    resume: boolean;
+    season: number | null;
+    showId: string;
+    thumbnail: string | null;
+    /** The title's page. */
+    webUrl: string | null;
+}
+export interface UpcomingEpisodeItem {
+    airDate: string;
+    episode: number;
+    poster: string | null;
+    season: number;
+    showId: string;
+    showName: string | null;
+    title: string | null;
+}
+export const userUpcoming = {
+    async list(userId: string, authKey: string): Promise<{ items: UpcomingEpisodeItem[] }> {
+        return request(`/public-library/upcoming?${new URLSearchParams({ userId })}`, { authKey });
+    },
+};
+
+/** How this person arranged their own Home (lib/arrange.tsx). */
+export const userHomeArrange = {
+    async get(
+        userId: string,
+        authKey: string
+    ): Promise<{ arrange: import("./arrange-core").Arrangement | null }> {
+        return request(`/public-library/home-arrange?${new URLSearchParams({ userId })}`, {
+            authKey,
+        });
+    },
+    async save(
+        userId: string,
+        authKey: string,
+        arrange: import("./arrange-core").Arrangement | null
+    ): Promise<{ arrange: unknown }> {
+        return request("/public-library/home-arrange", {
+            authKey,
+            body: JSON.stringify({ arrange, userId }),
+            method: "PUT",
+        });
+    },
+};
+
+export const userContinueWatching = {
+    async dismiss(userId: string, authKey: string, showId: string): Promise<{ success: boolean }> {
+        return request("/public-library/continue-watching/dismiss", {
+            authKey,
+            body: JSON.stringify({ showId, userId }),
+            method: "POST",
+        });
+    },
+    async list(userId: string, authKey: string): Promise<{ items: ContinueWatchingCardData[] }> {
+        return request(`/public-library/continue-watching?${new URLSearchParams({ userId })}`, {
+            authKey,
+        });
+    },
+};
+
+/**
+ * "Resume in your app" on a Continue Watching card: the person's own server,
+ * user id and the title's id there (what lib/openWith.ts builds links from),
+ * and - on a real Jellyfin - their own devices to start it on.
+ */
+export const userOpenTargets = {
+    async get(
+        userId: string,
+        authKey: string,
+        id: string,
+        type: "movie" | "series"
+    ): Promise<import("./openWith").OpenTargets> {
+        return request(
+            `/public-library/open-targets?${new URLSearchParams({ id, type, userId })}`,
+            { authKey }
+        );
+    },
+    async playOn(
+        userId: string,
+        authKey: string,
+        body: { sessionId: string; itemId: string }
+    ): Promise<{ success: boolean }> {
+        return request("/public-library/open-targets/play-on", {
+            authKey,
+            body: JSON.stringify({ userId, ...body }),
+            method: "POST",
+        });
+    },
+};
+
+/**
+ * The person's own API key. Their sign-in goes in the header like every other
+ * call here - never the address, which ends up in access logs and history.
+ */
+export async function getUserApiKey(
+    userId: string,
+    authKey: string
+): Promise<{ hasKey: boolean; apiKey: string | null }> {
+    return request(`/public-library/user-api-key?${new URLSearchParams({ userId })}`, { authKey });
+}
+
+// Convenience export
+export interface Share {
+    createdAt: string;
+    fromUserId: string;
+    fromUsername?: string;
+    id: string;
+    itemId: string;
+    itemName: string;
+    itemType: "movie" | "series";
+    poster?: string;
+    toUserId: string;
+    toUsername?: string;
+    viewedAt?: string;
+}
+
+export interface GroupMember {
+    colorIndex?: number;
+    email: string;
+    id: string;
+    username: string;
+}
+
 // Shares API
 export const userShares = {
     /**
@@ -1016,67 +1451,6 @@ export const userShares = {
     },
 };
 
-/**
- * Notifications on the person's own devices (PersonPushSubscription on the
- * server) - off until they turn them on, and never the admin's devices.
- */
-/** Whether this person is paused right now by a daily limit or bedtime. */
-export async function getOwnScreenTime(
-    userId: string,
-    authKey: string
-): Promise<{ paused: { untilLabel: string; reason: "limit" | "bedtime" } | null }> {
-    return request(`/public-library/screen-time?${new URLSearchParams({ userId })}`, { authKey });
-}
-
-export const userPush = {
-    async status(
-        userId: string,
-        authKey: string,
-        endpoint?: string
-    ): Promise<{ enabled: boolean; publicKey: string | null; subscribed: boolean }> {
-        const q = new URLSearchParams({ userId, ...(endpoint ? { endpoint } : {}) });
-        return request(`/public-library/push/status?${q}`, { authKey });
-    },
-    async subscribe(
-        userId: string,
-        authKey: string,
-        subscription: PushSubscriptionJSON
-    ): Promise<{ success: boolean }> {
-        return request("/public-library/push/subscribe", {
-            authKey,
-            body: JSON.stringify({
-                subscription,
-                userAgent: typeof navigator === "undefined" ? null : navigator.userAgent,
-                userId,
-            }),
-            method: "POST",
-        });
-    },
-    async unsubscribe(
-        userId: string,
-        authKey: string,
-        endpoint: string
-    ): Promise<{ success: boolean }> {
-        return request("/public-library/push/unsubscribe", {
-            authKey,
-            body: JSON.stringify({ endpoint, userId }),
-            method: "POST",
-        });
-    },
-};
-
-/**
- * The person's own API key. Their sign-in goes in the header like every other
- * call here - never the address, which ends up in access logs and history.
- */
-export async function getUserApiKey(
-    userId: string,
-    authKey: string
-): Promise<{ hasKey: boolean; apiKey: string | null }> {
-    return request(`/public-library/user-api-key?${new URLSearchParams({ userId })}`, { authKey });
-}
-
-// Convenience export
 export const userApi = {
     activity: userActivity,
     addons: userAddons,
@@ -1160,4 +1534,56 @@ export const personalProfiles = {
             body: JSON.stringify({ targetId, userId }),
             method: "POST",
         }),
+};
+
+/** What one watch-history file holds, or what importing it did. */
+export interface HistoryImportFileResult {
+    /** Titles put in (preview: that would be). */
+    added: number;
+    /** Titles the person already had. */
+    alreadyThere: number;
+    /** Preview only: true. */
+    dryRun?: boolean;
+    existingIds?: string[];
+    /** Preview only: every title that would be added / is already there, to add several files up exactly. */
+    ids?: string[];
+    /** Titles with no IMDb id past the household's lookup allowance were left unresolved. */
+    lookupsCapped: boolean;
+    skipped: number;
+    skippedEpisodes: number;
+    /** Preview only: the first titles that would be added. */
+    titles?: { id: string; name: string; watchedAt: string }[];
+    totalRows: number;
+    truncated: boolean;
+    unresolvedTitles: string[];
+}
+
+/** The person's own watch-history import: a preview, then the import. Their own history only. */
+export const userHistoryImport = {
+    async send(
+        kind: "preview" | "import",
+        userId: string,
+        authKey: string,
+        file: File
+    ): Promise<HistoryImportFileResult> {
+        const form = new FormData();
+        form.append("file", file);
+        const route =
+            kind === "preview"
+                ? "/public-library/history-import/preview"
+                : "/public-library/history-import";
+        const response = await fetch(`${API_BASE}${route}?${new URLSearchParams({ userId })}`, {
+            body: form,
+            headers: { "x-stremio-auth": authKey },
+            method: "POST",
+        });
+        if (!response.ok) {
+            const error = await response.json().catch(() => ({ message: "Import failed" }));
+            throw new UserApiError(
+                error.message || error.error || `HTTP ${response.status}`,
+                response.status
+            );
+        }
+        return response.json();
+    },
 };

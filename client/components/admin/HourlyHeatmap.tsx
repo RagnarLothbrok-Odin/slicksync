@@ -2,6 +2,7 @@
 
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { HourlyActivity } from "@/lib/api";
+import { CHART_TOOLTIP_LABEL_STYLE, CHART_TOOLTIP_STYLE } from "@/lib/chartTooltip";
 
 interface HourlyHeatmapProps {
     hourlyActivity: HourlyActivity[];
@@ -34,11 +35,8 @@ export function HourlyHeatmap({ hourlyActivity, peakHour }: HourlyHeatmapProps) 
                         <XAxis dataKey="hourLabel" fontSize={10} interval={2} stroke="#64748b" />
                         <YAxis fontSize={12} stroke="#64748b" />
                         <Tooltip
-                            contentStyle={{
-                                backgroundColor: "rgba(20, 20, 35, 0.95)",
-                                border: "1px solid rgba(255,255,255,0.1)",
-                                borderRadius: "12px",
-                            }}
+                            contentStyle={CHART_TOOLTIP_STYLE}
+                            labelStyle={CHART_TOOLTIP_LABEL_STYLE}
                         />
                         <Bar dataKey="sessions" fill="var(--color-chart-1)" radius={[4, 4, 0, 0]} />
                     </BarChart>

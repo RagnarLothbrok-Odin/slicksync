@@ -5,6 +5,7 @@ import { arrayMove } from "@dnd-kit/sortable";
 import {
     ArrowDownTrayIcon,
     ArrowPathIcon,
+    ArrowsRightLeftIcon,
     ArrowUpTrayIcon,
     Bars3Icon,
     BoltIcon,
@@ -12,6 +13,7 @@ import {
     CheckCircleIcon,
     ChevronDownIcon,
     ClockIcon,
+    Cog6ToothIcon,
     EyeIcon,
     EyeSlashIcon,
     FilmIcon,
@@ -25,38 +27,32 @@ import {
     ShieldCheckIcon,
     TrashIcon,
     TvIcon,
+    UserCircleIcon,
     UsersIcon,
     XMarkIcon,
 } from "@heroicons/react/24/outline";
-import { format } from "date-fns";
+import { addDays, format } from "date-fns";
 import { motion } from "framer-motion";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import {
-    Area,
-    AreaChart,
-    Bar,
-    BarChart,
-    CartesianGrid,
-    ResponsiveContainer,
-    Tooltip,
-    XAxis,
-    YAxis,
-} from "recharts";
-import { AioHealthButton } from "@/components/jellyfin/AioHealthButton";
-import { AioHistoryButton } from "@/components/jellyfin/AioHistoryButton";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AioRotateKeysRow } from "@/components/jellyfin/AioRotateKeysRow";
+import { AioStreamsButton } from "@/components/jellyfin/AioStreamsButton";
+import { HouseholdServersTile } from "@/components/jellyfin/HouseholdServersTile";
 import { JellyfinDevicesButton } from "@/components/jellyfin/JellyfinDevicesButton";
 import { MarkPlayedRow } from "@/components/jellyfin/MarkPlayedRow";
 import { SignInTvButton } from "@/components/jellyfin/SignInTvButton";
-import { DetailToolbar } from "@/components/layout/DetailToolbar";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
+import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection, StaggerContainer, StaggerItem } from "@/components/layout/PageContainer";
 import { AvatarPickerModal } from "@/components/modals/AvatarPickerModal";
 import { CreateUserModal } from "@/components/modals/CreateUserModal";
 import { NuvioServersTile } from "@/components/nuvio/NuvioServersTile";
 import { SignInNuvioTvButton } from "@/components/nuvio/SignInNuvioTvButton";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVLink } from "@/components/tv/TVLink";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Badge,
     Button,
@@ -73,32 +69,63 @@ import {
     UserAvatar,
     VersionBadge,
 } from "@/components/ui";
+import {
+    ArrangeBar,
+    ArrangeButton,
+    ArrangePanel,
+    ArrangeSection,
+    HiddenTray,
+} from "@/components/ui/Arrange";
 import { DraggableList } from "@/components/ui/DragSortable";
-import { FilterTabs } from "@/components/ui/FilterTabs";
+import { Glide } from "@/components/ui/Glide";
+import { LoadError } from "@/components/ui/LoadState";
+import { ScrollRow } from "@/components/ui/ScrollRow";
 import { SyncPreviewDialog } from "@/components/ui/SyncPreviewDialog";
 import { toast } from "@/components/ui/Toast";
+import { showPersonDeletedWithUndo } from "@/components/ui/undoToast";
 import { CatchUpButton } from "@/components/user/CatchUpButton";
 import { CopyHistoryTile } from "@/components/user/CopyHistoryTile";
+import {
+    HistoryImportFlow,
+    type HistoryImportFlowHandle,
+} from "@/components/user/HistoryImportFlow";
 import { LimitsButton } from "@/components/user/LimitsButton";
+import { PeopleNav } from "@/components/user/PeopleNav";
+import { ProfileOwnerPill } from "@/components/user/ProfileOwnerPill";
 import { SignInOfferBanner } from "@/components/user/SignInOfferBanner";
+import { SyncHistoryButton, syncHistoryAccount } from "@/components/user/SyncHistoryButton";
+import { TraxFollowCatalogsRow } from "@/components/user/TraxFollowCatalogsRow";
 import { TraxRowsEditor } from "@/components/user/TraxRowsEditor";
 import { WatchStateRow } from "@/components/user/WatchStateRow";
+import { CopyHistoryTool, PillTool, TitleRows } from "@/components/v2/PersonV2";
+import { V2Button, V2Status, type V2Tone } from "@/components/v2/V2Bits";
+import {
+    V2Box,
+    V2DetailHead,
+    type V2MenuItem,
+    V2MoreMenu,
+    V2Numbers,
+    V2Tiles,
+    V2ToolTile,
+} from "@/components/v2/V2Detail";
 import { startAdaptivePoll } from "@/lib/adaptivePoll";
 import {
     type Addon,
     api,
-    type Group,
     type MergeCandidate,
     type MergeInfo,
     type MergePreview,
-    type MetricsData,
-    type StreakData,
     type StremioAddon,
     type User,
 } from "@/lib/api";
+import { usePageArrangement, usePageDesign } from "@/lib/arrange";
 import { copyToClipboard } from "@/lib/clipboard";
+import { fxCollapseRow, fxOn } from "@/lib/effects";
 import { readErrorMessage } from "@/lib/errors";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLayoutMode } from "@/lib/layout-mode";
+import { MEMBERSHIP_PICKS } from "@/lib/membershipPicks";
+import { mergeWithRemoved } from "@/lib/motionRules";
 import {
     displayEmail,
     hasAddonList,
@@ -107,6 +134,16 @@ import {
     providerLabel,
 } from "@/lib/providers";
 import { useTheme } from "@/lib/theme";
+
+// recharts is large: it loads after the page, inside the chart's fixed-height box.
+const WatchTimeChartBody = dynamic(
+    () => import("@/components/admin/UserWatchCharts").then((m) => m.WatchTimeChartBody),
+    { loading: () => null, ssr: false }
+);
+const ContentBreakdownChartBody = dynamic(
+    () => import("@/components/admin/UserWatchCharts").then((m) => m.ContentBreakdownChartBody),
+    { loading: () => null, ssr: false }
+);
 
 // Watch time data type
 interface WatchTimeDataPoint {
@@ -154,17 +191,9 @@ function formatMinutes(minutes: number): string {
 }
 
 // Memoized tooltip style to avoid recreating on each render (Vercel best practice: rerender-memo-with-default-value)
-const TOOLTIP_STYLE = {
-    backdropFilter: "blur(12px)",
-    backgroundColor: "rgba(30, 30, 56, 0.9)",
-    border: "1px solid rgba(255,255,255,0.1)",
-    borderRadius: "12px",
-} as const;
-
-const TOOLTIP_LABEL_STYLE = { color: "#fff" } as const;
 
 // Memoized chart components to prevent unnecessary re-renders (Vercel best practice: rerender-memo)
-const WatchTimeChart = memo(function WatchTimeChartLocal({ data }: { data: WatchTimeDataPoint[] }) {
+const WatchTimeChart = memo(function WatchTimeChartView({ data }: { data: WatchTimeDataPoint[] }) {
     // Calculate max minutes to determine ticks dynamically
     const maxMinutes = Math.max(...data.map((d) => d.minutes), 60);
     const hourTicks = Math.ceil(maxMinutes / 30);
@@ -172,7 +201,7 @@ const WatchTimeChart = memo(function WatchTimeChartLocal({ data }: { data: Watch
 
     return (
         <Card padding="lg">
-            <div className="detail-section-header mb-6 flex items-center justify-between">
+            <div className="mb-6 flex items-center justify-between">
                 <h3 className="font-display font-semibold text-default text-lg">Watch Time</h3>
                 <div className="flex items-center gap-2">
                     <select
@@ -187,56 +216,7 @@ const WatchTimeChart = memo(function WatchTimeChartLocal({ data }: { data: Watch
             </div>
 
             <div className="h-40 md:h-64">
-                <ResponsiveContainer height="100%" width="100%">
-                    <AreaChart data={data}>
-                        <defs>
-                            <linearGradient id="colorMinutes" x1="0" x2="0" y1="0" y2="1">
-                                <stop
-                                    offset="5%"
-                                    stopColor="var(--color-chart-1)"
-                                    stopOpacity={0.4}
-                                />
-                                <stop
-                                    offset="95%"
-                                    stopColor="var(--color-chart-1)"
-                                    stopOpacity={0}
-                                />
-                            </linearGradient>
-                        </defs>
-                        <CartesianGrid stroke="rgba(255,255,255,0.1)" strokeDasharray="3 3" />
-                        <XAxis dataKey="date" fontSize={12} stroke="#64748b" />
-                        <YAxis
-                            fontSize={12}
-                            stroke="#64748b"
-                            tickFormatter={(value) => {
-                                if (value === 0) {
-                                    return "0m";
-                                }
-                                const h = Math.floor(value / 60);
-                                const m = value % 60;
-                                if (h === 0) {
-                                    return `${m}m`;
-                                }
-                                return m === 0 ? `${h}h` : `${h}h${m}m`;
-                            }}
-                            ticks={ticks}
-                        />
-                        <Tooltip
-                            contentStyle={TOOLTIP_STYLE}
-                            formatter={(value) => [formatMinutes(Number(value) || 0), "Watch Time"]}
-                            labelStyle={TOOLTIP_LABEL_STYLE}
-                        />
-                        <Area
-                            dataKey="minutes"
-                            fill="url(#colorMinutes)"
-                            fillOpacity={1}
-                            isAnimationActive={false}
-                            stroke="var(--color-chart-1)"
-                            strokeWidth={2}
-                            type="monotone"
-                        />
-                    </AreaChart>
-                </ResponsiveContainer>
+                <WatchTimeChartBody data={data} formatMinutes={formatMinutes} ticks={ticks} />
             </div>
 
             {/* Legend */}
@@ -253,30 +233,21 @@ const WatchTimeChart = memo(function WatchTimeChartLocal({ data }: { data: Watch
     );
 });
 
-const ContentBreakdownChart = memo(function ContentBreakdownChartLocal({
+const ContentBreakdownChart = memo(function ContentBreakdownChartView({
     data,
 }: {
     data: WatchTimeDataPoint[];
 }) {
     return (
         <Card padding="lg">
-            <div className="detail-section-header mb-6 flex items-center justify-between">
+            <div className="mb-6 flex items-center justify-between">
                 <h3 className="font-display font-semibold text-default text-lg">
                     Content Breakdown
                 </h3>
             </div>
 
             <div className="h-40 md:h-64">
-                <ResponsiveContainer height="100%" width="100%">
-                    <BarChart data={data}>
-                        <CartesianGrid stroke="rgba(255,255,255,0.1)" strokeDasharray="3 3" />
-                        <XAxis dataKey="date" fontSize={12} stroke="#64748b" />
-                        <YAxis fontSize={12} stroke="#64748b" />
-                        <Tooltip contentStyle={TOOLTIP_STYLE} labelStyle={TOOLTIP_LABEL_STYLE} />
-                        <Bar dataKey="movies" fill="var(--color-chart-1)" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="series" fill="var(--color-chart-2)" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                </ResponsiveContainer>
+                <ContentBreakdownChartBody data={data} />
             </div>
 
             {/* Legend */}
@@ -300,8 +271,40 @@ const ContentBreakdownChart = memo(function ContentBreakdownChartLocal({
     );
 });
 
+// The names the Arrange tray uses for hidden Classic sections.
+const CLASSIC_LABELS: Record<string, string> = {
+    hero: "Profile",
+    history: "Watch History Import/Export",
+    household: "Household numbers",
+    merge: "Merge with another user",
+    merged: "Merged account",
+    servers: "Servers",
+    syncDebug: "Sync debug",
+    tabs: "Overview and Addons",
+    tracking: "Watch-Tracking Integrations",
+};
+
+// TV: the remote starts on Sync (when they have one), not on the Active switch.
+const PERSON_SYNC_KEY = "person-sync";
+function PersonTVPage({ children }: { children: React.ReactNode }) {
+    return <TVPageProvider initialFocusKey={PERSON_SYNC_KEY}>{children}</TVPageProvider>;
+}
+
+// Sync history only for a sign-in with an addon list (theirs, or a merged one's).
+function personSyncAccount(
+    user: { providerType?: string | null } | null | undefined,
+    merged: { providerType?: string | null } | null
+): string | null {
+    return syncHistoryAccount(user?.providerType || "stremio", merged?.providerType);
+}
+
 export default function UserDetailPage() {
     const { layoutMode } = useLayoutMode();
+    const isTV = useIsTV();
+    const Wrapper = isTV ? PersonTVPage : Fragment;
+    // The remote reaches a button/tile through TVFocusable; OK runs the same handler as a click.
+    const tvFocus = (node: React.ReactNode, onEnter: () => void) =>
+        isTV ? <TVFocusable onEnterPress={onEnter}>{node}</TVFocusable> : node;
     const { hideSensitive } = useTheme();
     const params = useParams();
     const router = useRouter();
@@ -331,8 +334,10 @@ export default function UserDetailPage() {
     const [mergePickerSearch, setMergePickerSearch] = useState("");
 
     // Watch-history CSV import/export - see server/utils/csvHistoryImport.js
-    const historyFileInputRef = useRef<HTMLInputElement>(null);
-    const [isImportingHistory, setIsImportingHistory] = useState(false);
+    // The import's preview and summary open in a popup beside the Import button (HistoryImportFlow).
+    const historyImportFlowRef = useRef<HistoryImportFlowHandle>(null);
+    const historyImportBtnRef = useRef<HTMLButtonElement>(null);
+    const [historyImportOpen, setHistoryImportOpen] = useState(false);
     const [isExportingHistory, setIsExportingHistory] = useState(false);
 
     // SlickTrax Addon toggle - see server/routes/traxAddon.js. The manifest
@@ -341,106 +346,6 @@ export default function UserDetailPage() {
     // display until the first toggle response replaces it.
     const [isTogglingTrax, setIsTogglingTrax] = useState(false);
     const [traxManifestUrl, setTraxManifestUrl] = useState<string | null>(null);
-
-    const [historyImportResult, setHistoryImportResult] = useState<{
-        filesProcessed: number;
-        filesUsed: number;
-        filesUnusable: string[];
-        imported: number;
-        skipped: number;
-        truncated: boolean;
-        unresolvedTitles: string[];
-    } | null>(null);
-    // Only shown while a multi-file batch is running - counts down so someone
-    // watching a 20+ file Trakt export import (collections, comments, lists,
-    // network, hidden progress, etc. - only history/ratings are actually
-    // importable) can see it is progressing rather than staring at a spinner
-    // that could be stuck.
-    const [historyImportProgress, setHistoryImportProgress] = useState<{
-        done: number;
-        total: number;
-    } | null>(null);
-
-    // Handles one file OR a whole batch selected at once (the input now allows
-    // multiple). A real Trakt export unzips into 20-30+ files - collections,
-    // comments, lists, network, hidden progress, settings, stats - and only
-    // the history/ratings ones are actually importable. Rather than make
-    // someone pick through that list one at a time, or throw an error toast
-    // for every irrelevant file, every selected file is sent to the SAME
-    // tested single-file endpoint in sequence, and the results are folded into
-    // one summary: files that contributed rows count toward the totals, files
-    // that came back with nothing usable are named once at the end rather than
-    // erroring individually.
-    const handleImportHistoryFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const files = Array.from(e.target.files || []);
-        e.target.value = ""; // allow re-selecting the same file(s) next time
-        if (files.length === 0 || !params.id) {
-            return;
-        }
-
-        setIsImportingHistory(true);
-        setHistoryImportResult(null);
-        setHistoryImportProgress(files.length > 1 ? { done: 0, total: files.length } : null);
-
-        let imported = 0;
-        let skipped = 0;
-        let truncated = false;
-        let filesUsed = 0;
-        const filesUnusable: string[] = [];
-        const unresolvedTitles: string[] = [];
-        let lastError: string | null = null;
-
-        for (const file of files) {
-            try {
-                const result = await api.importUserHistory(params.id as string, file);
-                if (result.imported > 0) {
-                    filesUsed++;
-                } else {
-                    filesUnusable.push(file.name);
-                }
-                imported += result.imported;
-                skipped += result.skipped;
-                truncated = truncated || result.truncated;
-                for (const t of result.unresolvedTitles) {
-                    if (!unresolvedTitles.includes(t)) {
-                        unresolvedTitles.push(t);
-                    }
-                }
-            } catch (err) {
-                // A file this endpoint cannot use at all (wrong format, or one of
-                // the non-history Trakt files) - counted, not fatal to the batch.
-                filesUnusable.push(file.name);
-                lastError = readErrorMessage(err, "Failed to import");
-            }
-            setHistoryImportProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : null));
-        }
-
-        setHistoryImportResult({
-            filesProcessed: files.length,
-            filesUnusable,
-            filesUsed,
-            imported,
-            skipped,
-            truncated,
-            unresolvedTitles,
-        });
-        setHistoryImportProgress(null);
-        setIsImportingHistory(false);
-
-        if (imported > 0) {
-            toast.success(
-                `Imported ${imported} title${imported === 1 ? "" : "s"}${filesUsed < files.length ? ` from ${filesUsed} of ${files.length} file${files.length === 1 ? "" : "s"}` : ""}`
-            );
-        } else if (files.length === 1 && lastError) {
-            toast.error(lastError);
-        } else {
-            toast.error(
-                files.length === 1
-                    ? "Nothing importable in that file"
-                    : `Nothing importable across ${files.length} files - see the summary below`
-            );
-        }
-    };
 
     const handleExportHistory = async () => {
         if (!params.id) {
@@ -579,7 +484,23 @@ export default function UserDetailPage() {
     }, []);
 
     // Data state
-    const [user, setUser] = useState<User | null>(null);
+    const [user, setUser] = useState<Awaited<ReturnType<typeof api.getUser>> | null>(null);
+
+    // Page design v2 (Themes → Page design): the same page and the same handlers,
+    // drawn as a header, a numbers strip and three sections the account can move,
+    // fold and hide. TV keeps Classic.
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
+    const hasAddons = !!user && hasAddonList(user);
+    const personKeys = useMemo(
+        () => ["watching", ...(hasAddons ? ["addons"] : []), "tools"],
+        [hasAddons]
+    );
+    const arrange = usePageArrangement("person", personKeys);
+    const [isTrackingOpen, setIsTrackingOpen] = useState(false);
+    const [isHistoryToolOpen, setIsHistoryToolOpen] = useState(false);
+    const importAnchorRef = useRef<HTMLElement | null>(null);
+    const headRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         if (user?.traxAddonEnabled && !traxManifestUrl) {
@@ -655,7 +576,7 @@ export default function UserDetailPage() {
         setCinemetaBusy(true);
         try {
             const r = await api.patchCinemeta(params.id as string, cinemetaDraft);
-            toast.success(`Cinemeta patched - ${r.summary}`);
+            toast.success("Cinemeta patched", { line: r.summary });
             setCinemetaOpen(false);
             await loadCinemeta();
         } catch (e) {
@@ -699,7 +620,7 @@ export default function UserDetailPage() {
                         : "Enabled, but SlickSync doesn’t know the address devices reach it at yet. Open SlickSync once from that address, then sync."
                 );
             } else {
-                toast.success("SlickTrax Addon disabled - the next sync removes it");
+                toast.success("SlickTrax addon turned off", { line: "The next sync removes it." });
             }
         } catch (err) {
             toast.error(readErrorMessage(err, "Failed to toggle SlickTrax Addon"));
@@ -707,11 +628,14 @@ export default function UserDetailPage() {
             setIsTogglingTrax(false);
         }
     };
-    const [groups, setGroups] = useState<Group[]>([]);
+    const [groups, setGroups] = useState<Awaited<ReturnType<typeof api.getGroups>>>([]);
     const [watchTimeData, setWatchTimeData] = useState<WatchTimeDataPoint[]>([]);
-    const [_totalWatchTimeSeconds, setTotalWatchTimeSeconds] = useState(0);
-    const [streaks, setStreaks] = useState<StreakData | null>(null);
-    const [metricsData, setMetricsData] = useState<MetricsData | null>(null);
+    const [streaks, setStreaks] = useState<Awaited<ReturnType<typeof api.getUserStreaks>> | null>(
+        null
+    );
+    const [metricsData, setMetricsData] = useState<Awaited<
+        ReturnType<typeof api.getMetrics>
+    > | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [providerAddonsLoading, setProviderAddonsLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
@@ -719,10 +643,36 @@ export default function UserDetailPage() {
     // Addons state
     const [groupAddons, setGroupAddons] = useState<Addon[]>([]);
     const [stremioAddons, setStremioAddons] = useState<StremioAddon[]>([]);
+    // Effects → Show what a sync changed: which addons the last sync put in (a green edge and a "New" label) and which it took off ("Removed", until they close up).
+    const [syncChanged, setSyncChanged] = useState<{ added: Set<string>; removed: Set<string> }>({
+        added: new Set(),
+        removed: new Set(),
+    });
+    const stremioNow = useRef<StremioAddon[]>([]);
+    useEffect(() => {
+        stremioNow.current = stremioAddons;
+    }, [stremioAddons]);
     const [excludedAddonIds, setExcludedAddonIds] = useState<Set<string>>(new Set());
     const [protectedAddonNames, setProtectedAddonNames] = useState<Set<string>>(new Set());
     const [isRefreshingAddons, setIsRefreshingAddons] = useState(false);
     const [showSyncDebug, setShowSyncDebug] = useState(false);
+    // Classic page design keeps its own arrangement: its sections differ from v2's.
+    const classic = !(v2 || isTV);
+    const classicKeys = useMemo(
+        () => [
+            "hero",
+            ...(showSyncDebug ? ["syncDebug"] : []),
+            ...(mergeInfo ? [] : ["merge"]),
+            "household",
+            "servers",
+            "tracking",
+            ...(mergeInfo ? ["merged"] : []),
+            "history",
+            "tabs",
+        ],
+        [showSyncDebug, mergeInfo]
+    );
+    const classicArrange = usePageArrangement("person-classic", classicKeys);
     const [syncPlanLoading, setSyncPlanLoading] = useState(false);
     const [syncPlanError, setSyncPlanError] = useState<string | null>(null);
     const [syncPlan, setSyncPlan] = useState<{
@@ -791,7 +741,9 @@ export default function UserDetailPage() {
     const userTopItems = useMemo(() => {
         const itemsMap = new Map<
             string,
-            NonNullable<MetricsData["watchSessions"]>[number]["item"] & { watchTime: number }
+            Pick<(typeof userSessions)[number]["item"], "id" | "name" | "poster" | "type"> & {
+                watchTime: number;
+            }
         >();
         userSessions.forEach((s) => {
             if (!itemsMap.has(s.item.id)) {
@@ -804,17 +756,15 @@ export default function UserDetailPage() {
                 });
             }
             const item = itemsMap.get(s.item.id);
-            if (!item) {
-                return;
-            }
             // Use durationSeconds if session is complete, otherwise use elapsed time
             const sessionStart = new Date(s.startTime).getTime();
-            const _sessionEnd = s.endTime ? new Date(s.endTime).getTime() : nowTick;
             const duration = s.endTime
                 ? s.durationSeconds || 0
                 : Math.max(0, (nowTick - sessionStart) / 1000);
 
-            item.watchTime += duration / 60;
+            if (item) {
+                item.watchTime += duration / 60;
+            }
         });
         const sorted = Array.from(itemsMap.values()).sort((a, b) => b.watchTime - a.watchTime);
         const maxTime = sorted[0]?.watchTime || 1;
@@ -897,9 +847,7 @@ export default function UserDetailPage() {
     }, [user, metricsData, nowTick, params.id]);
 
     // UI state for user detail page
-    const [_showColorPicker, _setShowColorPicker] = useState(false);
     const [showAvatarPicker, setShowAvatarPicker] = useState(false);
-    const [_expiresAtValue, setExpiresAtValue] = useState("");
     const avatarRef = useRef<HTMLDivElement>(null);
 
     // DnD sensors (now handled by DraggableList)
@@ -912,19 +860,14 @@ export default function UserDetailPage() {
             setError(null);
             setProviderAddonsLoading(true);
             setStremioAddons([]);
-            // A slow provider must not hold the profile and household data behind
-            // a page-wide spinner. Its own section reports progress separately.
+            // The provider's addon list can be slow; it loads on its own so the
+            // profile and household data are not held behind it.
             api.getUserStremioAddons(params.id as string)
                 .then((data) => {
                     if (cancelled) {
                         return;
                     }
                     setStremioAddons(data || []);
-                    if (data?.length) {
-                        console.log("Loaded Stremio addons:", data.length, data);
-                    } else {
-                        console.log("No Stremio addons found or empty array");
-                    }
                 })
                 .catch((err) => {
                     console.error("Failed to fetch Stremio addons:", err);
@@ -935,23 +878,15 @@ export default function UserDetailPage() {
                     }
                 });
             try {
-                const [
-                    userData,
-                    groupsData,
-                    watchTime,
-                    _topItemsData,
-                    streaksData,
-                    metrics,
-                    groupAddonsData,
-                ] = await Promise.all([
-                    api.getUser(params.id as string),
-                    api.getGroups(),
-                    api.getUserWatchTime(params.id as string, "year").catch(() => null),
-                    api.getUserTopItems(params.id as string, 5).catch(() => []),
-                    api.getUserStreaks(params.id as string).catch(() => null),
-                    api.getMetrics("7d").catch(() => null),
-                    api.getUserGroupAddons(params.id as string).catch(() => []),
-                ]);
+                const [userData, groupsData, watchTime, streaksData, metrics, groupAddonsData] =
+                    await Promise.all([
+                        api.getUser(params.id as string),
+                        api.getGroups(),
+                        api.getUserWatchTime(params.id as string, "year").catch(() => null),
+                        api.getUserStreaks(params.id as string).catch(() => null),
+                        api.getMetrics("7d").catch(() => null),
+                        api.getUserGroupAddons(params.id as string).catch(() => []),
+                    ]);
                 if (cancelled) {
                     return;
                 }
@@ -960,13 +895,6 @@ export default function UserDetailPage() {
                 setStreaks(streaksData);
                 setMetricsData(metrics);
                 setGroupAddons(groupAddonsData || []);
-
-                // Set total watch time from absolute user total (minutes -> seconds)
-                if (userData?.watchTime !== undefined) {
-                    setTotalWatchTimeSeconds(userData.watchTime * 60);
-                } else if (watchTime) {
-                    setTotalWatchTimeSeconds(watchTime.totalWatchTimeSeconds || 0);
-                }
 
                 // Set excluded and protected addons from user data
                 if (userData?.excludedAddons) {
@@ -990,7 +918,6 @@ export default function UserDetailPage() {
                         series: p.shows || 0,
                     }));
                     setWatchTimeData(transformed);
-                    setTotalWatchTimeSeconds(watchTime.totalWatchTimeSeconds || 0);
                 }
             } catch (err) {
                 if (!cancelled) {
@@ -1017,22 +944,62 @@ export default function UserDetailPage() {
         }
     }, [user]);
 
+    // After a sync: their account's addon list is read again and what changed is shown before the list settles.
+    const showSyncChanges = useCallback(async () => {
+        let next: StremioAddon[];
+        try {
+            next = (await api.getUserStremioAddons(params.id as string)) || [];
+        } catch {
+            return;
+        }
+        const prev = stremioNow.current;
+        const keyOf = (a: StremioAddon) => a.transportUrl;
+        const plan = mergeWithRemoved(prev.map(keyOf), next.map(keyOf));
+        if (!(fxOn("diff") && prev.length && (plan.added.length || plan.removed.length))) {
+            setStremioAddons(next);
+            return;
+        }
+        const byKey = new Map([...prev, ...next].map((a) => [keyOf(a), a] as const));
+        setStremioAddons(
+            plan.order.map((k) => byKey.get(k)).filter((value) => value !== undefined)
+        );
+        setSyncChanged({ added: new Set(plan.added), removed: new Set(plan.removed) });
+        // The removed ones are said so for a moment, then close up; the green edge fades by itself.
+        window.setTimeout(async () => {
+            if (plan.removed.length) {
+                await Promise.all(
+                    Array.from(document.querySelectorAll<HTMLElement>("[data-fx-gone]")).map((el) =>
+                        fxCollapseRow(el)
+                    )
+                );
+                setStremioAddons((cur) => cur.filter((a) => !plan.removed.includes(keyOf(a))));
+                setSyncChanged((c) => ({ ...c, removed: new Set() }));
+            }
+            window.setTimeout(() => setSyncChanged({ added: new Set(), removed: new Set() }), 1800);
+        }, 1700);
+    }, [params.id]);
+
     const handleSync = useCallback(async () => {
         setIsSyncing(true);
         try {
             await api.syncUser(params.id as string);
+            void showSyncChanges();
         } catch {
             // Fallback to mock delay if API fails
             await new Promise((resolve) => setTimeout(resolve, 2000));
         } finally {
             setIsSyncing(false);
         }
-    }, [params.id]);
+    }, [params.id, showSyncChanges]);
 
     const handleDelete = useCallback(async () => {
         setIsDeleting(true);
         try {
             await api.deleteUser(params.id as string);
+            // v2 says where they went, with Undo (back on the People list).
+            if (v2) {
+                void showPersonDeletedWithUndo(user?.username || user?.name || "This person");
+            }
             setIsDeleteModalOpen(false);
             router.push("/users");
         } catch {
@@ -1042,7 +1009,7 @@ export default function UserDetailPage() {
         } finally {
             setIsDeleting(false);
         }
-    }, [params.id, router]);
+    }, [params.id, router, v2, user]);
 
     // Handle avatar change (color, URL, or uploaded image)
     const handleAvatarSave = useCallback(
@@ -1072,26 +1039,6 @@ export default function UserDetailPage() {
         [params.id]
     );
 
-    // Handle color change
-    const _handleColorChange = useCallback(
-        async (colorIndex: number) => {
-            // Optimistic update
-            setUser((prev) => (prev ? { ...prev, colorIndex } : null));
-
-            try {
-                await api.updateUser(params.id as string, { colorIndex });
-                toast.success("User color updated");
-            } catch (err) {
-                toast.error(readErrorMessage(err, "Failed to update user color"));
-                // Refresh to revert
-                const userData = await api.getUser(params.id as string);
-                setUser(userData);
-            }
-        },
-        [params.id]
-    );
-
-    // Handle username update
     const handleUsernameUpdate = useCallback(
         async (newUsername: string) => {
             try {
@@ -1110,7 +1057,6 @@ export default function UserDetailPage() {
     // Handle expiresAt change
     const handleExpiresAtChange = useCallback(
         async (value: string) => {
-            setExpiresAtValue(value);
             try {
                 await api.updateUser(params.id as string, { expiresAt: value || null });
                 toast.success("Expiration date updated");
@@ -1223,13 +1169,14 @@ export default function UserDetailPage() {
                 await api.updateUserExcludedAddons(params.id as string, Array.from(newExcluded));
                 toast.success(wasExcluded ? "Addon included" : "Addon excluded");
             } catch (err) {
-                // Revert on error
+                // Revert on error - a new Set, so React sees the change
+                const reverted = new Set(newExcluded);
                 if (wasExcluded) {
-                    newExcluded.add(addonId);
+                    reverted.add(addonId);
                 } else {
-                    newExcluded.delete(addonId);
+                    reverted.delete(addonId);
                 }
-                setExcludedAddonIds(newExcluded);
+                setExcludedAddonIds(reverted);
                 toast.error(readErrorMessage(err, "Failed to update addon"));
             }
         },
@@ -1279,7 +1226,7 @@ export default function UserDetailPage() {
             return;
         }
         try {
-            toast.success(`Importing addons from ${user.username || user.name}...`);
+            toast.success(`Importing addons from ${user.username || user.name || "User"}...`);
             const result = await api.importUserAddons(user.id);
             toast.success(
                 result.message ||
@@ -1325,7 +1272,8 @@ export default function UserDetailPage() {
             setGroupAddons(newAddons);
 
             try {
-                const groupId = user?.groupIds?.[0] || user?.groupId;
+                const groupId =
+                    user?.groupIds && user.groupIds.length > 0 ? user.groupIds[0] : user?.groupId;
                 if (groupId) {
                     const stringIds = newAddons.map((a) => String(a.id));
                     await api.reorderGroupAddons(groupId, stringIds);
@@ -1380,314 +1328,1797 @@ export default function UserDetailPage() {
         [params.id, stremioAddons]
     );
 
+    // On a TV the remote lands on the first reachable piece, so Sync comes first
+    // in the page's order and the Active switch is placed first on screen only.
+    // The remote picks its first stop by where things sit, though, so Sync is
+    // also named as the starting stop (PersonTVPage).
+    const activeSwitch = (
+        <div className="flex items-center gap-2">
+            <span className="text-muted text-sm">Active</span>
+            <ToggleSwitch
+                checked={user?.isActive !== false}
+                onChange={handleToggleActive}
+                size="sm"
+            />
+        </div>
+    );
     const detailActions = (
         <div className="flex flex-wrap items-center justify-end gap-3">
-            <div className="flex items-center gap-2">
-                <span className="text-muted text-sm">Active</span>
-                <ToggleSwitch
-                    checked={user?.isActive !== false}
-                    onChange={handleToggleActive}
-                    size="sm"
-                    title="Activate user"
-                />
-            </div>
+            {!isTV && activeSwitch}
             {/* Sync puts the group's addons into a Stremio or Nuvio account; a
           Jellyfin, AIOStreams or AIOMetadata sign-in has no addon list. */}
-            {user && hasAddonList(user) && (
-                <Button
-                    isLoading={isSyncing}
-                    leftIcon={
-                        <ArrowPathIcon className={`h-5 w-5 ${isSyncing ? "animate-spin" : ""}`} />
-                    }
-                    onClick={() => setIsSyncPreviewOpen(true)}
-                    variant="glass"
-                >
-                    Sync
-                </Button>
+            {user &&
+                hasAddonList(user) &&
+                (() => {
+                    const btn = (
+                        <Button
+                            isLoading={isSyncing}
+                            leftIcon={
+                                <ArrowPathIcon
+                                    className={`h-5 w-5 ${isSyncing ? "animate-spin" : ""}`}
+                                />
+                            }
+                            onClick={() => setIsSyncPreviewOpen(true)}
+                            variant="glass"
+                        >
+                            Sync
+                        </Button>
+                    );
+                    return isTV ? (
+                        <TVFocusable
+                            focusKey={PERSON_SYNC_KEY}
+                            onEnterPress={() => setIsSyncPreviewOpen(true)}
+                        >
+                            {btn}
+                        </TVFocusable>
+                    ) : (
+                        btn
+                    );
+                })()}
+            {(() => {
+                const btn = (
+                    <Button
+                        leftIcon={<ArrowDownTrayIcon className="h-5 w-5" />}
+                        onClick={handleImport}
+                        variant="glass"
+                    >
+                        Import
+                    </Button>
+                );
+                return isTV ? <TVFocusable onEnterPress={handleImport}>{btn}</TVFocusable> : btn;
+            })()}
+            {(() => {
+                const btn = (
+                    <Button
+                        leftIcon={<TrashIcon className="h-5 w-5" />}
+                        onClick={() => setIsDeleteModalOpen(true)}
+                        variant="danger"
+                    >
+                        Delete
+                    </Button>
+                );
+                return isTV ? (
+                    <TVFocusable onEnterPress={() => setIsDeleteModalOpen(true)}>{btn}</TVFocusable>
+                ) : (
+                    btn
+                );
+            })()}
+            {isTV && (
+                <TVFocusable className="order-first" onEnterPress={handleToggleActive}>
+                    {activeSwitch}
+                </TVFocusable>
             )}
-            <Button
-                leftIcon={<ArrowDownTrayIcon className="h-5 w-5" />}
-                onClick={handleImport}
-                variant="glass"
-            >
-                Import
-            </Button>
-            <Button
-                leftIcon={<TrashIcon className="h-5 w-5" />}
-                onClick={() => setIsDeleteModalOpen(true)}
-                variant="danger"
-            >
-                Delete
-            </Button>
         </div>
     );
 
-    return (
-        <>
-            {layoutMode !== "nebula" && (
-                <Header
-                    actions={detailActions}
-                    title={
-                        <Breadcrumbs
-                            className="font-semibold text-xl"
-                            items={[
-                                { href: "/users", label: "Users" },
-                                {
-                                    label: isLoading
-                                        ? "Loading..."
-                                        : user?.username || user?.name || "User",
-                                },
-                            ]}
-                        />
-                    }
-                />
-            )}
+    const renderSyncDebug = () =>
+        user && (
+            <div className="rounded-xl border border-yellow-500/30 bg-surface p-4">
+                <div className="mb-3 flex items-center justify-between">
+                    <h3 className="font-semibold text-yellow-400">Sync Debug Info</h3>
+                    {syncPlan && (
+                        <Badge size="sm" variant={syncPlan.alreadySynced ? "success" : "error"}>
+                            {syncPlan.alreadySynced ? "Synced" : "Unsynced"}
+                        </Badge>
+                    )}
+                </div>
+                {syncPlanLoading && <div className="text-muted text-sm">Loading...</div>}
+                {syncPlanError && (
+                    <div className="text-red-400 text-sm">Error: {syncPlanError}</div>
+                )}
+                {syncPlan && (
+                    <>
+                        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                            <div>
+                                <h4 className="mb-2 font-medium text-muted text-sm">
+                                    Current Addons ({syncPlan.currentCount})
+                                </h4>
+                                <div className="max-h-48 space-y-1 overflow-y-auto">
+                                    {syncPlan.current.map((addon, idx) => (
+                                        <div
+                                            className="break-all rounded bg-surface-hover p-2 font-mono text-xs"
+                                            key={idx}
+                                        >
+                                            <span className="text-primary">{addon.name}</span>
+                                            <div className="truncate text-muted">
+                                                {addon.transportUrl}
+                                            </div>
+                                            <div
+                                                className="truncate text-gray-500 text-xs"
+                                                title={addon.fingerprint}
+                                            >
+                                                FP: {addon.fingerprint.slice(0, 50)}...
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                            <div>
+                                <h4 className="mb-2 font-medium text-muted text-sm">
+                                    Desired Addons ({syncPlan.desiredCount})
+                                </h4>
+                                <div className="max-h-48 space-y-1 overflow-y-auto">
+                                    {syncPlan.desired.map((addon, idx) => (
+                                        <div
+                                            className="break-all rounded bg-surface-hover p-2 font-mono text-xs"
+                                            key={idx}
+                                        >
+                                            <span className="text-green-400">{addon.name}</span>
+                                            <div className="truncate text-muted">
+                                                {addon.transportUrl}
+                                            </div>
+                                            <div
+                                                className="truncate text-gray-500 text-xs"
+                                                title={addon.fingerprint}
+                                            >
+                                                FP: {addon.fingerprint.slice(0, 50)}...
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                        <button
+                            className="mt-3 mr-2 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary-solid hover:text-white"
+                            onClick={refreshSyncPlan}
+                            type="button"
+                        >
+                            Refresh
+                        </button>
+                        <button
+                            className="mt-3 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary-solid hover:text-white"
+                            onClick={() => {
+                                const text = JSON.stringify(
+                                    { current: syncPlan.current, desired: syncPlan.desired },
+                                    null,
+                                    2
+                                );
+                                copyToClipboard(text);
+                                toast.success("Copied to clipboard");
+                            }}
+                            type="button"
+                        >
+                            Copy
+                        </button>
+                    </>
+                )}
+            </div>
+        );
 
-            <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-8"}>
-                <div
-                    className={layoutMode === "nebula" ? "mx-auto" : ""}
-                    style={
-                        layoutMode === "nebula"
-                            ? { maxWidth: "var(--interface-content-width)" }
-                            : undefined
-                    }
-                >
-                    {layoutMode === "nebula" && (
-                        <DetailToolbar
-                            actions={detailActions}
-                            backHref="/users"
-                            backLabel="Users"
-                            title={
-                                isLoading ? "Loading user" : user?.username || user?.name || "User"
-                            }
+    const renderTrackingBody = () =>
+        user && (
+            <>
+                <div className="flex flex-wrap items-center justify-between gap-4 py-3">
+                    <div className="flex items-center gap-3">
+                        <div
+                            className={`flex h-10 w-10 items-center justify-center rounded-xl ${user.simklConnected ? "bg-success-muted" : "bg-primary-muted"}`}
+                        >
+                            <ArrowPathIcon
+                                className={`h-5 w-5 ${user.simklConnected ? "text-success" : "text-primary"}`}
+                            />
+                        </div>
+                        <div>
+                            <div className="flex items-center gap-2">
+                                <h4 className="font-semibold text-default">SIMKL</h4>
+                                {user.simklConnected && (
+                                    <Badge size="sm" variant="success">
+                                        Linked
+                                    </Badge>
+                                )}
+                            </div>
+                            <p className="text-muted text-sm">
+                                {user.simklConnected
+                                    ? `Watch history syncs both ways with SIMKL${user.simklConnectedAt ? ` since ${new Date(user.simklConnectedAt).toLocaleDateString()}` : ""}.`
+                                    : "Pull watch history from SIMKL and push everything this user watches back to it - a two-way sync, checked every 30 minutes."}
+                            </p>
+                        </div>
+                    </div>
+                    {user.simklConnected
+                        ? (() => {
+                              const disconnectSimkl = async () => {
+                                  if (
+                                      !confirm(
+                                          "Disconnect SIMKL? Watch history already pulled stays in place, only the link stops."
+                                      )
+                                  ) {
+                                      return;
+                                  }
+                                  setIsDisconnectingSimkl(true);
+                                  try {
+                                      await api.disconnectSimkl(user.id);
+                                      toast.success("SIMKL disconnected");
+                                      setUser((prev) =>
+                                          prev
+                                              ? {
+                                                    ...prev,
+                                                    simklConnected: false,
+                                                    simklConnectedAt: null,
+                                                }
+                                              : prev
+                                      );
+                                  } catch (err) {
+                                      toast.error(
+                                          readErrorMessage(err, "Failed to disconnect SIMKL")
+                                      );
+                                  } finally {
+                                      setIsDisconnectingSimkl(false);
+                                  }
+                              };
+                              const btn = (
+                                  <Button
+                                      isLoading={isDisconnectingSimkl}
+                                      onClick={disconnectSimkl}
+                                      size="sm"
+                                      variant="ghost"
+                                  >
+                                      Disconnect
+                                  </Button>
+                              );
+                              return isTV ? (
+                                  <TVFocusable onEnterPress={disconnectSimkl}>{btn}</TVFocusable>
+                              ) : (
+                                  btn
+                              );
+                          })()
+                        : (() => {
+                              const btn = (
+                                  <Button
+                                      leftIcon={<LinkIcon className="h-4 w-4" />}
+                                      onClick={() => setIsSimklModalOpen(true)}
+                                      size="sm"
+                                      variant="primary"
+                                  >
+                                      Link SIMKL
+                                  </Button>
+                              );
+                              return isTV ? (
+                                  <TVFocusable onEnterPress={() => setIsSimklModalOpen(true)}>
+                                      {btn}
+                                  </TVFocusable>
+                              ) : (
+                                  btn
+                              );
+                          })()}
+                </div>
+
+                <div className="border-t" style={{ borderColor: "var(--color-surface-border)" }} />
+
+                {/* SlickTrax Addon - SlickSync AS a Stremio addon: one
+                    per-user manifest URL serving Continue Watching /
+                    Watchlist / Catalogs as live rows inside Stremio and
+                    Nuvio. Enabled here, installed by the next sync. */}
+                <div className="py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-3">
+                            <div
+                                className={`flex h-10 w-10 items-center justify-center rounded-xl ${user.traxAddonEnabled ? "bg-success-muted" : "bg-primary-muted"}`}
+                            >
+                                <PuzzlePieceIcon
+                                    className={`h-5 w-5 ${user.traxAddonEnabled ? "text-success" : "text-primary"}`}
+                                />
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <h4 className="font-semibold text-default">SlickTrax Addon</h4>
+                                    {user.traxAddonEnabled && (
+                                        <Badge size="sm" variant="success">
+                                            Enabled
+                                        </Badge>
+                                    )}
+                                </div>
+                                <p className="text-muted text-sm">
+                                    {user.traxAddonEnabled
+                                        ? "Continue Watching, Watchlist and Catalogs appear as rows inside Stremio/Nuvio. Kept installed by sync."
+                                        : "Put SlickTrax inside the apps: Continue Watching, Watchlist and every Catalog as real rows on this user's devices."}
+                                </p>
+                                {user.traxAddonEnabled && traxManifestUrl && (
+                                    <button
+                                        className="mt-1 break-all text-left text-muted text-xs underline underline-offset-2 hover:text-default"
+                                        onClick={async () => {
+                                            if (await copyToClipboard(traxManifestUrl)) {
+                                                toast.success("Manifest URL copied");
+                                            } else {
+                                                toast.error("Couldn’t copy the link", {
+                                                    line: "Select the text and copy it by hand.",
+                                                });
+                                            }
+                                        }}
+                                        title="Copy manifest URL"
+                                        type="button"
+                                    >
+                                        {traxManifestUrl}
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                        {(() => {
+                            const btn = (
+                                <Button
+                                    isLoading={isTogglingTrax}
+                                    onClick={handleToggleTraxAddon}
+                                    size="sm"
+                                    variant={user.traxAddonEnabled ? "ghost" : "primary"}
+                                >
+                                    {user.traxAddonEnabled ? "Disable" : "Enable"}
+                                </Button>
+                            );
+                            return isTV ? (
+                                <TVFocusable onEnterPress={handleToggleTraxAddon}>
+                                    {btn}
+                                </TVFocusable>
+                            ) : (
+                                btn
+                            );
+                        })()}
+                    </div>
+
+                    {user.traxAddonEnabled && (
+                        <TraxFollowCatalogsRow
+                            isTV={isTV}
+                            name={user.username || user.name || "them"}
+                            userId={user.id}
                         />
                     )}
-                    {/* Loading state */}
-                    {isLoading ? (
-                        <div className="py-16 text-center">
-                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-                            </div>
-                            <p className="text-muted">Loading user data...</p>
+
+                    {user.traxAddonEnabled && (
+                        <div className="pl-13">
+                            <TraxRowsEditor userId={user.id} />
                         </div>
-                    ) : error ? (
-                        <div className="py-16 text-center">
-                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                <XMarkIcon className="h-8 w-8 text-error" />
-                            </div>
-                            <h3 className="mb-2 font-medium text-default text-lg">
-                                Error Loading User
-                            </h3>
-                            <p className="mb-4 text-muted">{error.message}</p>
-                            <Button onClick={() => window.location.reload()} variant="primary">
-                                Retry
-                            </Button>
-                        </div>
-                    ) : user ? (
+                    )}
+                </div>
+
+                <div className="border-t" style={{ borderColor: "var(--color-surface-border)" }} />
+
+                {/* AIOStreams watch history - the Watch State exchange.
+                    See server/utils/watchState.js. */}
+                <WatchStateRow userId={user.id} />
+
+                {/* Played marks pushed to their real Jellyfin server; only
+                    shows for someone who has one. */}
+                <MarkPlayedRow userId={user.id} />
+
+                {/* Opt-in: Vault key changes reach their AIOStreams setup. */}
+                <AioRotateKeysRow name={user.username || user.name || "them"} userId={user.id} />
+            </>
+        );
+
+    const renderHistoryBody = () =>
+        user && (
+            <>
+                <div className="mb-4 flex items-center justify-between">
+                    <div>
+                        {/* Each service is linked straight to its own export
+                        page. Telling someone to "go to Settings -> Data"
+                        still leaves them hunting through a site they may
+                        not use often; the link just takes them there. */}
+                        <p className="mt-0.5 text-muted text-sm">
+                            Bring in an export from another service &mdash; get yours from{" "}
+                            <a
+                                className="text-primary hover:underline"
+                                href="https://www.imdb.com/exports/"
+                                rel="noopener noreferrer"
+                                target="_blank"
+                            >
+                                IMDb
+                            </a>
+                            ,{" "}
+                            <a
+                                className="text-primary hover:underline"
+                                href="https://letterboxd.com/settings/data/"
+                                rel="noopener noreferrer"
+                                target="_blank"
+                            >
+                                Letterboxd
+                            </a>
+                            , or{" "}
+                            <a
+                                className="text-primary hover:underline"
+                                href="https://trakt.tv/settings/data"
+                                rel="noopener noreferrer"
+                                target="_blank"
+                            >
+                                Trakt
+                            </a>
+                            .
+                        </p>
+                        <p className="mt-1 text-muted text-sm">
+                            IMDb and Letterboxd give you a CSV you can import directly. Trakt gives
+                            you a ZIP &mdash; unzip it and select every file inside at once; only
+                            the history and ratings JSON actually carry anything importable,
+                            everything else is skipped automatically. Netflix (Account &rarr;
+                            Viewing activity &rarr; Download all), TV Time, Plex/Tautulli and Movary
+                            CSV exports work through the same button too. Movies and their ratings
+                            are imported; episode history is skipped. You can also export this
+                            user&apos;s history as a Letterboxd-compatible CSV.
+                        </p>
+                    </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                    {/* A file chooser cannot be driven from a TV remote, so the import is left out there; Export CSV stays. */}
+                    {!isTV && (
                         <>
-                            {/* User Hero Section */}
-                            <PageSection className="mb-6 md:mb-8">
-                                <Card className="profile-hero md:lg:p-6" padding="md">
-                                    <div className="relative">
-                                        <div className="flex flex-col items-start gap-4 md:flex-row md:items-center md:gap-6">
-                                            {/* Avatar with Color Picker */}
-                                            <motion.div
-                                                animate={{ opacity: 1, scale: 1 }}
-                                                className="relative shrink-0"
-                                                initial={false}
-                                                ref={avatarRef}
-                                                transition={{ stiffness: 200, type: "spring" }}
+                            {!v2 && (
+                                <HistoryImportFlow
+                                    anchorRef={historyImportBtnRef}
+                                    onClose={() => setHistoryImportOpen(false)}
+                                    onOpen={() => setHistoryImportOpen(true)}
+                                    open={historyImportOpen}
+                                    owner="their"
+                                    ref={historyImportFlowRef}
+                                    send={(kind, file) =>
+                                        api.importUserHistory(
+                                            params.id as string,
+                                            file,
+                                            kind === "preview"
+                                        )
+                                    }
+                                    title="Import watch history"
+                                />
+                            )}
+                            <Button
+                                leftIcon={<ArrowUpTrayIcon className="h-4 w-4" />}
+                                onClick={() => {
+                                    importAnchorRef.current = historyImportBtnRef.current;
+                                    historyImportFlowRef.current?.pick();
+                                }}
+                                ref={historyImportBtnRef}
+                                size="sm"
+                                variant="secondary"
+                            >
+                                Import history
+                            </Button>
+                        </>
+                    )}
+                    {(() => {
+                        const btn = (
+                            <Button
+                                isLoading={isExportingHistory}
+                                leftIcon={<ArrowDownTrayIcon className="h-4 w-4" />}
+                                onClick={handleExportHistory}
+                                size="sm"
+                                variant="secondary"
+                            >
+                                Export CSV
+                            </Button>
+                        );
+                        return isTV ? (
+                            <TVFocusable onEnterPress={handleExportHistory}>{btn}</TVFocusable>
+                        ) : (
+                            btn
+                        );
+                    })()}
+                </div>
+            </>
+        );
+
+    const renderGroupAddonsCard = () =>
+        user && (
+            <Card padding="lg">
+                <div className="mb-6 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/20">
+                            <PuzzlePieceIcon className="h-5 w-5 text-primary" />
+                        </div>
+                        <div>
+                            <h3 className="font-semibold text-default text-lg">Group Addons</h3>
+                            <p className="text-muted text-sm">
+                                {groupAddons.length} addon{groupAddons.length === 1 ? "" : "s"} from
+                                your group
+                                {excludedAddonIds.size > 0 &&
+                                    ` • ${excludedAddonIds.size} excluded`}
+                            </p>
+                        </div>
+                    </div>
+                    {(() => {
+                        const btn = (
+                            <Button
+                                disabled={isRefreshingAddons}
+                                onClick={() => refreshGroupAddons(true)}
+                                size="sm"
+                                title="Refresh addons"
+                                variant="ghost"
+                            >
+                                <ArrowPathIcon
+                                    className={`h-4 w-4 ${isRefreshingAddons ? "animate-spin" : ""}`}
+                                />
+                            </Button>
+                        );
+                        return isTV ? (
+                            <TVFocusable onEnterPress={() => refreshGroupAddons(true)}>
+                                {btn}
+                            </TVFocusable>
+                        ) : (
+                            btn
+                        );
+                    })()}
+                </div>
+
+                {groupAddons.length > 0 ? (
+                    <DraggableList
+                        items={groupAddons.map((addon) => addon.id)}
+                        onDragEnd={handleGroupAddonDragEnd}
+                        renderItem={({ id, dragHandleProps, itemProps, isDragging }) => {
+                            const addon = groupAddons.find((a) => a.id === id);
+                            if (!addon) {
+                                return null;
+                            }
+                            const isExcluded = excludedAddonIds.has(addon.id);
+                            return (
+                                <motion.div
+                                    className={`group flex items-center gap-3 rounded-xl border bg-surface-hover p-4 transition-all hover:bg-surface ${
+                                        isExcluded
+                                            ? "border-default opacity-50"
+                                            : "border-default hover:border-primary"
+                                    } ${isDragging ? "shadow-lg ring-2 ring-primary" : ""}`}
+                                    ref={itemProps.ref}
+                                    style={itemProps.style}
+                                >
+                                    <div
+                                        {...dragHandleProps}
+                                        className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
+                                    >
+                                        <Bars3Icon className="h-5 w-5 text-subtle" />
+                                    </div>
+                                    <TVLink
+                                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
+                                        focusWrapperClassName="flex-1 min-w-0"
+                                        href={`/addons/${addon.id}`}
+                                        onClick={(e) => e.stopPropagation()}
+                                    >
+                                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-muted">
+                                            {addon.customLogo ? (
+                                                <img
+                                                    alt={addon.name}
+                                                    className="h-6 w-6 object-contain"
+                                                    height={24}
+                                                    src={addon.customLogo}
+                                                    width={24}
+                                                />
+                                            ) : addon.logo ? (
+                                                <img
+                                                    alt={addon.name}
+                                                    className="h-6 w-6 object-contain"
+                                                    height={24}
+                                                    src={addon.logo}
+                                                    width={24}
+                                                />
+                                            ) : (
+                                                <PuzzlePieceIcon className="h-5 w-5 text-primary" />
+                                            )}
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                            <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                <h4
+                                                    className={`min-w-[10rem] flex-1 break-words font-medium ${isExcluded ? "text-muted line-through" : "text-default"}`}
+                                                >
+                                                    {addon.name}
+                                                </h4>
+                                                {addon.version && (
+                                                    <VersionBadge
+                                                        size="sm"
+                                                        version={addon.version}
+                                                    />
+                                                )}
+                                                {addon.isBackup && (
+                                                    <Badge
+                                                        size="sm"
+                                                        title={`Primary (${addon.primaryAddonName}) is offline`}
+                                                        variant="warning"
+                                                    >
+                                                        Backup
+                                                    </Badge>
+                                                )}
+                                                {isExcluded && (
+                                                    <Badge size="sm" variant="error">
+                                                        Excluded
+                                                    </Badge>
+                                                )}
+                                            </div>
+                                            {addon.isBackup && addon.primaryAddonName && (
+                                                <p className="mb-1 truncate text-warning text-xs">
+                                                    Primary offline: {addon.primaryAddonName}
+                                                </p>
+                                            )}
+                                            {addon.description && (
+                                                <p className="mb-1 truncate text-muted text-xs">
+                                                    {addon.description}
+                                                </p>
+                                            )}
+                                            {addon.resources && addon.resources.length > 0 && (
+                                                <div className="mt-1 flex flex-wrap gap-1.5">
+                                                    {addon.resources
+                                                        .slice(0, 4)
+                                                        .map((res: string) => (
+                                                            <ResourceBadge
+                                                                key={res}
+                                                                resource={res}
+                                                            />
+                                                        ))}
+                                                    {addon.resources.length > 4 && (
+                                                        <Badge
+                                                            className="bg-surface"
+                                                            size="sm"
+                                                            variant="muted"
+                                                        >
+                                                            +{addon.resources.length - 4}
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </TVLink>
+                                    {(() => {
+                                        const btn = (
+                                            <button
+                                                className={`rounded-lg p-2 transition-colors ${
+                                                    isExcluded
+                                                        ? "bg-error-muted text-error"
+                                                        : "text-muted hover:bg-error-muted hover:text-error"
+                                                }`}
+                                                onClick={() => handleToggleExclude(addon.id)}
+                                                type="button"
                                             >
+                                                {isExcluded ? (
+                                                    <ArrowPathIcon className="h-4 w-4" />
+                                                ) : (
+                                                    <XMarkIcon className="h-4 w-4" />
+                                                )}
+                                            </button>
+                                        );
+                                        return isTV ? (
+                                            <TVFocusable
+                                                onEnterPress={() => handleToggleExclude(addon.id)}
+                                            >
+                                                {btn}
+                                            </TVFocusable>
+                                        ) : (
+                                            btn
+                                        );
+                                    })()}
+                                </motion.div>
+                            );
+                        }}
+                    />
+                ) : (
+                    <div className="py-8 text-center">
+                        <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
+                        <p className="text-muted">No group addons assigned</p>
+                        <p className="mt-1 text-sm text-subtle">
+                            Join a group to get addons synced
+                        </p>
+                    </div>
+                )}
+            </Card>
+        );
+
+    const renderAccountAddonsCard = () =>
+        user && (
+            <Card padding="lg">
+                <div className="mb-6 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-secondary/20">
+                            <FolderIcon className="h-5 w-5 text-secondary" />
+                        </div>
+                        <div>
+                            <h3 className="font-semibold text-default text-lg">Account Addons</h3>
+                            <p className="text-muted text-sm">
+                                {providerAddonsLoading ? (
+                                    "Loading addons..."
+                                ) : (
+                                    <>
+                                        {stremioAddons.length} addon
+                                        {stremioAddons.length === 1 ? "" : "s"} in your account
+                                        {stremioAddons.length > 0 && " • Drag to reorder"}
+                                    </>
+                                )}
+                            </p>
+                        </div>
+                    </div>
+                    {stremioAddons.length > 0 &&
+                        (() => {
+                            const btn = (
+                                <Button
+                                    onClick={handleResetStremioAddons}
+                                    size="sm"
+                                    variant="secondary"
+                                >
+                                    Clear All
+                                </Button>
+                            );
+                            return isTV ? (
+                                <TVFocusable onEnterPress={handleResetStremioAddons}>
+                                    {btn}
+                                </TVFocusable>
+                            ) : (
+                                btn
+                            );
+                        })()}
+                </div>
+
+                {stremioAddons.length > 0 ? (
+                    <DraggableList
+                        items={stremioAddons.map((addon) => addon.transportUrl)}
+                        onDragEnd={handleStremioAddonDragEnd}
+                        renderItem={({ id, dragHandleProps, itemProps, isDragging }) => {
+                            const index = stremioAddons.findIndex((a) => a.transportUrl === id);
+                            if (index === -1) {
+                                return null;
+                            }
+                            const addon = stremioAddons[index];
+                            const name = addon.manifest?.name || "Unknown Addon";
+                            const version = addon.manifest?.version;
+                            const description = addon.manifest?.description;
+                            const logo = addon.manifest?.logo;
+                            const isProtected = protectedAddonNames.has(addon.manifest?.name || "");
+                            // Account Addons are raw entries from the provider's own addon
+                            // collection - no SlickSync id of their own, only a transportUrl.
+                            // GET /:id/group-addons also returns transportUrl per addon
+                            // (despite the Addon TS type's manifestUrl field, which this
+                            // endpoint doesn't actually populate) - match on that, through
+                            // the same canonicalizer the backend uses everywhere else that
+                            // compares two addon URLs, since they rarely match by exact
+                            // string equality (http vs https, trailing /manifest.json,
+                            // query strings, case). No match ⇒ not a SlickSync-managed
+                            // addon, stays unlinked rather than guessing.
+                            // A stream addon installed through their pause gate
+                            // (/trax/gate/<token>/<addon id>/...) names its addon.
+                            const canonicalTransportUrl = canonicalizeManifestUrl(
+                                addon.transportUrl
+                            );
+                            const gatedId = /\/trax\/gate\/[a-f0-9]+\/([^/?#]+)\//i.exec(
+                                addon.transportUrl || ""
+                            )?.[1];
+                            const matchedAddon = groupAddons.find((ga) =>
+                                gatedId
+                                    ? ga.id === gatedId
+                                    : canonicalizeManifestUrl(ga.transportUrl) ===
+                                      canonicalTransportUrl
+                            );
+                            const content = (
+                                <>
+                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-muted">
+                                        {logo ? (
+                                            <img
+                                                alt={name}
+                                                className="h-6 w-6 object-contain"
+                                                height={24}
+                                                src={logo}
+                                                width={24}
+                                            />
+                                        ) : (
+                                            <PuzzlePieceIcon className="h-5 w-5 text-primary" />
+                                        )}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                            <h4
+                                                className="min-w-[10rem] flex-1 break-words font-medium text-default"
+                                                data-fx-name=""
+                                            >
+                                                {name}
+                                                {syncChanged.added.has(addon.transportUrl) && (
+                                                    <span className="fx-pill fx-pill-add">New</span>
+                                                )}
+                                                {syncChanged.removed.has(addon.transportUrl) && (
+                                                    <span className="fx-pill fx-pill-gone">
+                                                        Removed
+                                                    </span>
+                                                )}
+                                            </h4>
+                                            {version && (
+                                                <VersionBadge size="sm" version={version} />
+                                            )}
+                                            {isProtected && (
+                                                <Badge size="sm" variant="success">
+                                                    <ShieldCheckIcon className="mr-1 h-3 w-3" />
+                                                    Protected
+                                                </Badge>
+                                            )}
+                                            {/* Cinemeta is the one addon on every
+                                      account whose parts are worth removing
+                                      individually - its catalogs sit at the
+                                      top of the home screen and its metadata
+                                      overrides addons installed to replace
+                                      it. The row says when it has been
+                                      patched, and the button leads to
+                                      putting it back. */}
+                                            {/cinemeta/i.test(addon.transportUrl || "") &&
+                                                cinemetaPatched && (
+                                                    <Badge size="sm" variant="warning">
+                                                        Patched
+                                                    </Badge>
+                                                )}
+                                            {/cinemeta/i.test(addon.transportUrl || "") &&
+                                                cinemetaState?.installed &&
+                                                cinemetaState?.supported !== false && (
+                                                    <button
+                                                        className="shrink-0 rounded-md px-2 py-0.5 text-xs transition-colors"
+                                                        onClick={(e) => {
+                                                            e.preventDefault();
+                                                            e.stopPropagation();
+                                                            setCinemetaOpen(true);
+                                                        }}
+                                                        style={{
+                                                            background:
+                                                                "var(--color-surface-hover)",
+                                                            color: "var(--color-text-muted)",
+                                                        }}
+                                                        type="button"
+                                                    >
+                                                        {cinemetaPatched ? "Edit patch" : "Patch"}
+                                                    </button>
+                                                )}
+                                        </div>
+                                        {description && (
+                                            <p className="mb-1 truncate text-muted text-xs">
+                                                {description}
+                                            </p>
+                                        )}
+                                        {addon.manifest?.resources &&
+                                            addon.manifest.resources.length > 0 && (
+                                                <div className="mt-1 flex flex-wrap gap-1.5">
+                                                    {addon.manifest.resources
+                                                        .slice(0, 4)
+                                                        .map((res) => {
+                                                            const resName =
+                                                                typeof res === "string"
+                                                                    ? res
+                                                                    : res.name;
+                                                            return (
+                                                                <ResourceBadge
+                                                                    key={resName}
+                                                                    resource={resName}
+                                                                />
+                                                            );
+                                                        })}
+                                                    {addon.manifest.resources.length > 4 && (
+                                                        <Badge
+                                                            className="bg-surface"
+                                                            size="sm"
+                                                            variant="muted"
+                                                        >
+                                                            +{addon.manifest.resources.length - 4}
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                            )}
+                                    </div>
+                                </>
+                            );
+                            return (
+                                <motion.div
+                                    className={`group flex items-center gap-3 rounded-xl border border-default bg-surface-hover p-4 transition-all hover:bg-surface ${
+                                        isDragging ? "shadow-lg ring-2 ring-primary" : ""
+                                    }${syncChanged.added.has(addon.transportUrl) ? "fx-new" : ""}${syncChanged.removed.has(addon.transportUrl) ? "fx-gone" : ""}`}
+                                    ref={itemProps.ref}
+                                    style={itemProps.style}
+                                    {...(syncChanged.removed.has(addon.transportUrl)
+                                        ? { "data-fx-gone": "" }
+                                        : {})}
+                                >
+                                    <div
+                                        {...dragHandleProps}
+                                        className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
+                                    >
+                                        <Bars3Icon className="h-5 w-5 text-subtle" />
+                                    </div>
+                                    {matchedAddon ? (
+                                        <TVLink
+                                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
+                                            focusWrapperClassName="flex-1 min-w-0"
+                                            href={`/addons/${matchedAddon.id}`}
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            {content}
+                                        </TVLink>
+                                    ) : (
+                                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                                            {content}
+                                        </div>
+                                    )}
+                                    <div className="hover-reveal flex items-center gap-1 transition-opacity">
+                                        {(() => {
+                                            const btn = (
                                                 <button
-                                                    aria-label="Change profile picture"
-                                                    className="group relative cursor-pointer transition-transform hover:scale-105"
-                                                    onClick={() => setShowAvatarPicker(true)}
+                                                    className={`rounded-lg p-2 transition-colors ${
+                                                        isProtected
+                                                            ? "text-success hover:bg-success-muted"
+                                                            : "text-muted hover:bg-success-muted hover:text-success"
+                                                    }`}
+                                                    onClick={() => handleToggleProtect(name)}
                                                     type="button"
                                                 >
-                                                    <UserAvatar
-                                                        avatarClassName="rounded-xl md:rounded-2xl"
-                                                        className="h-16 w-16 rounded-xl shadow-lg ring-2 ring-[var(--color-bg)] md:h-24 md:w-24 md:rounded-2xl md:ring-4"
-                                                        colorIndex={user.colorIndex || 0}
-                                                        email={user.email}
-                                                        name={user.username || user.name || "User"}
-                                                        showRing
-                                                        size="2xl"
-                                                        src={user.avatarUrl || undefined}
-                                                        useGravatar={user.useGravatar}
-                                                        userId={user.id}
-                                                    />
-                                                    {/* Edit indicator overlay */}
-                                                    <div className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/0 transition-colors group-hover:bg-black/30 md:rounded-2xl">
-                                                        <PencilIcon className="h-4 w-4 text-white opacity-0 transition-opacity group-hover:opacity-100 md:h-6 md:w-6" />
-                                                    </div>
+                                                    <ShieldCheckIcon className="h-4 w-4" />
                                                 </button>
-                                                <AvatarPickerModal
-                                                    currentAvatarUrl={user.avatarUrl}
-                                                    currentColorIndex={user.colorIndex || 0}
-                                                    isOpen={showAvatarPicker}
-                                                    name={user.username || user.name || "User"}
-                                                    onClose={() => setShowAvatarPicker(false)}
-                                                    onSave={handleAvatarSave}
-                                                    serverLabel={
-                                                        isJellyfin(user)
-                                                            ? providerLabel(user)
-                                                            : undefined
+                                            );
+                                            return isTV ? (
+                                                <TVFocusable
+                                                    onEnterPress={() => handleToggleProtect(name)}
+                                                >
+                                                    {btn}
+                                                </TVFocusable>
+                                            ) : (
+                                                btn
+                                            );
+                                        })()}
+                                        {(() => {
+                                            const btn = (
+                                                <button
+                                                    className="rounded-lg p-2 text-muted transition-colors hover:bg-error-muted hover:text-error"
+                                                    onClick={() =>
+                                                        handleRemoveStremioAddon(addon.transportUrl)
                                                     }
-                                                />
-                                            </motion.div>
+                                                    type="button"
+                                                >
+                                                    <XMarkIcon className="h-4 w-4" />
+                                                </button>
+                                            );
+                                            return isTV ? (
+                                                <TVFocusable
+                                                    onEnterPress={() =>
+                                                        handleRemoveStremioAddon(addon.transportUrl)
+                                                    }
+                                                >
+                                                    {btn}
+                                                </TVFocusable>
+                                            ) : (
+                                                btn
+                                            );
+                                        })()}
+                                    </div>
+                                </motion.div>
+                            );
+                        }}
+                    />
+                ) : (
+                    <div className="py-8 text-center">
+                        <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
+                        <p className="text-muted">
+                            No addons on their {user ? providerLabel(user) : ""} account
+                        </p>
+                        <p className="mt-1 text-sm text-subtle">
+                            Sync the user to populate their addons
+                        </p>
+                    </div>
+                )}
+            </Card>
+        );
 
-                                            {/* Info */}
-                                            <div className="w-full min-w-0 flex-1">
-                                                {/* Name line: the name, then the provider with its sync status
-                          right beside it (they wrap together, never apart). */}
-                                                <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                                                    <InlineEdit
-                                                        className="profile-name font-display font-semibold"
-                                                        maxLength={50}
-                                                        onSave={handleUsernameUpdate}
-                                                        placeholder="Enter username..."
-                                                        value={user.username || user.name || "User"}
+    // ---- Page design v2 ----
+    const renderV2 = () => {
+        if (!user) {
+            return null;
+        }
+        const name = user.username || user.name || "User";
+        const groupName = groups.find((g) => g.id === (user.groupIds?.[0] || user.groupId))?.name;
+        const liveSession = userSessions.find(
+            (s: { endTime?: string | null; isActive?: boolean }) => !s.endTime || s.isActive
+        );
+        const liveNow = metricsData?.nowPlaying?.find(
+            (n: { user: { id: string; username: string } }) =>
+                n.user.id === params.id || n.user.username === user.username
+        );
+        const watchingTitle: string | undefined = liveSession?.item?.name || liveNow?.item?.name;
+        const watchingNow = !!watchingTitle || !!liveSession;
+        const needsFix = !!user.providerConnectionError;
+        let tone: V2Tone = "ok";
+        let words = "All synced";
+        if (needsFix) {
+            tone = "warn";
+            words = "Needs a fix";
+        } else if (user.isActive === false) {
+            tone = "off";
+            words = "Switched off";
+        } else if (watchingNow) {
+            tone = "live";
+            words = "Watching now";
+        }
+
+        const email = hideSensitive && !showEmail ? "••••••••" : displayEmail(user.email);
+        const factBits = [
+            groupName ? `${groupName} group` : "No group",
+            user.expiresAt ? `ends ${new Date(user.expiresAt).toLocaleDateString()}` : "never ends",
+            user.createdAt ? `added ${new Date(user.createdAt).toLocaleDateString()}` : null,
+            `${formatMinutes(absoluteTotalMinutes)} watched in total`,
+            user.providerType === "jellyfin" && (user.jellyfinServer || user.jellyfinUserName)
+                ? `${user.jellyfinUserName ? `${user.jellyfinUserName} on ` : ""}${user.jellyfinServer || ""}${user.aioConfigWatched ? " · watched for changes" : ""}`
+                : null,
+        ].filter(Boolean) as string[];
+        const facts = (
+            <>
+                {factBits.join(" · ")}
+                {email && <span> · {email}</span>}
+                {hideSensitive && email && (
+                    <button
+                        aria-label={showEmail ? "Hide email" : "Show email"}
+                        className="ml-1.5 rounded p-0.5 align-middle text-muted hover:text-primary"
+                        onClick={() => setShowEmail(!showEmail)}
+                        title={showEmail ? "Hide email" : "Show email"}
+                        type="button"
+                    >
+                        {showEmail ? (
+                            <EyeSlashIcon className="h-4 w-4" />
+                        ) : (
+                            <EyeIcon className="h-4 w-4" />
+                        )}
+                    </button>
+                )}
+            </>
+        );
+
+        const more: V2MenuItem[] = [
+            {
+                icon: <ArrowUpTrayIcon className="h-4 w-4" />,
+                label: "Import watch history",
+                onClick: () => {
+                    importAnchorRef.current = headRef.current;
+                    historyImportFlowRef.current?.pick();
+                },
+            },
+            {
+                icon: <ArrowDownTrayIcon className="h-4 w-4" />,
+                label: "Import addons from their account",
+                onClick: handleImport,
+            },
+            {
+                icon: <BoltIcon className="h-4 w-4" />,
+                label: user.isActive === false ? "Switch on" : "Switch off",
+                onClick: handleToggleActive,
+            },
+            ...(mergeInfo
+                ? []
+                : [
+                      {
+                          icon: <LinkIcon className="h-4 w-4" />,
+                          label: "Merge with another sign-in",
+                          onClick: openMergePicker,
+                      },
+                  ]),
+            {
+                icon: <PencilIcon className="h-4 w-4" />,
+                label: "Edit details",
+                onClick: () => setIsEditDetailsOpen(true),
+            },
+            {
+                danger: true,
+                icon: <TrashIcon className="h-4 w-4" />,
+                label: "Delete",
+                onClick: () => setIsDeleteModalOpen(true),
+            },
+        ];
+
+        const syncing = isSyncing;
+        // On a phone: Sync and the ⋯ menu share the first row; Limits and Caught up
+        // sit side by side under them, half the width each. From sm up the wrappers
+        // vanish (contents) and the buttons run in one row, ⋯ last, as before.
+        const actions = (
+            <>
+                <div className="flex items-center gap-2 max-sm:w-full sm:contents">
+                    {needsFix && (
+                        <V2Button onClick={() => setIsReconnectModalOpen(true)} primary>
+                            Fix sign-in
+                        </V2Button>
+                    )}
+                    {hasAddons && (
+                        <V2Button
+                            disabled={syncing}
+                            icon={
+                                <ArrowPathIcon
+                                    className={`w-4 h-4${syncing ? "animate-spin" : ""}`}
+                                />
+                            }
+                            onClick={() => setIsSyncPreviewOpen(true)}
+                            primary={!needsFix}
+                        >
+                            {syncing ? "Syncing" : "Sync"}
+                        </V2Button>
+                    )}
+                    <span className="max-sm:ml-auto sm:order-last">
+                        <V2MoreMenu items={more} />
+                    </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 max-sm:w-full sm:contents">
+                    <div className="min-w-0 sm:contents max-sm:[&>span]:flex max-sm:[&>span]:w-full max-sm:[&_button]:w-full max-sm:[&_button]:justify-between">
+                        <LimitsButton
+                            id={user.id}
+                            name={name}
+                            onPickGroup={() => setIsEditDetailsOpen(true)}
+                            onReconnect={() => setIsReconnectModalOpen(true)}
+                            size="md"
+                        />
+                    </div>
+                    <div className="min-w-0 sm:contents max-sm:[&>span]:flex max-sm:[&>span]:w-full max-sm:[&_button]:w-full max-sm:[&_button]:justify-between">
+                        <CatchUpButton
+                            hasServer={user.providerType === "jellyfin"}
+                            name={name}
+                            userId={user.id}
+                        />
+                    </div>
+                </div>
+            </>
+        );
+
+        const lead = (
+            <button
+                aria-label="Change picture"
+                className="rounded-2xl transition-transform hover:scale-105"
+                onClick={() => setShowAvatarPicker(true)}
+                title="Change picture"
+                type="button"
+            >
+                <UserAvatar
+                    avatarClassName="rounded-2xl"
+                    className="h-16 w-16 rounded-2xl"
+                    colorIndex={user.colorIndex || 0}
+                    email={user.email}
+                    name={name}
+                    size="2xl"
+                    src={user.avatarUrl ?? undefined}
+                    useGravatar={user.useGravatar}
+                    userId={user.id}
+                />
+            </button>
+        );
+        const pill = (
+            <span className="inline-flex items-center gap-1.5">
+                <Badge size="sm" variant={providerBadgeVariant(user)}>
+                    {providerLabel(user)}
+                </Badge>
+                {user.profileOwner ? (
+                    <ProfileOwnerPill
+                        name={user.username || user.name || "User"}
+                        owner={user.profileOwner}
+                    />
+                ) : (
+                    <>
+                        {user.providerType === "nuvio" && (user.nuvioProfileId ?? 1) !== 1 && (
+                            <Badge size="sm" variant="secondary">
+                                Profile {user.nuvioProfileId}
+                            </Badge>
+                        )}
+                        {user.stremioProfileId && (
+                            <Badge size="sm" variant="secondary">
+                                Profile
+                            </Badge>
+                        )}
+                    </>
+                )}
+            </span>
+        );
+
+        const watchedLine = (m: number) => `${formatMinutes(Math.round(m))} watched`;
+        const topRows = userTopItems.map((it) => ({
+            key: it.id,
+            line: watchedLine(it.watchTime),
+            name: it.name,
+            poster: it.poster,
+            type: it.type,
+        }));
+        const recentRows = userRecentActivity.map((s, i) => ({
+            key: `${s.id}-${i}`,
+            line: [
+                s.item.type === "series" && s.item.season
+                    ? `S${s.item.season} E${s.item.episode}`
+                    : null,
+                new Date(s.startTime).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                }),
+                s.durationSeconds > 0 ? formatMinutes(Math.round(s.durationSeconds / 60)) : null,
+            ]
+                .filter(Boolean)
+                .join(" · "),
+            live: !!s.isActive,
+            name: s.item.name,
+            poster: s.item.poster,
+            type: s.item.type,
+        }));
+
+        const toolIcon = (I: React.ComponentType<React.SVGProps<SVGSVGElement>>) => (
+            <I className="h-[18px] w-[18px]" />
+        );
+        const aio = user.providerType === "jellyfin" && user.jellyfinServerKind === "aiostreams";
+        const realJellyfin =
+            user.providerType === "jellyfin" &&
+            (user.jellyfinServerKind || "jellyfin") === "jellyfin";
+        const tiles: React.ReactNode[] = [];
+        if (user.providerType === "jellyfin") {
+            tiles.push(
+                <PillTool
+                    icon={toolIcon(TvIcon)}
+                    key="tv"
+                    line="Show a code on their TV"
+                    title="Sign in a TV"
+                >
+                    <SignInTvButton name={name} userId={user.id} />
+                </PillTool>
+            );
+        }
+        if (user.providerType === "nuvio") {
+            tiles.push(
+                <PillTool
+                    icon={toolIcon(TvIcon)}
+                    key="tv"
+                    line="Show a code on their Nuvio TV"
+                    title="Sign in a TV"
+                >
+                    <SignInNuvioTvButton name={name} userId={user.id} />
+                </PillTool>
+            );
+        }
+        if (!mergeInfo) {
+            tiles.push(
+                <V2ToolTile
+                    icon={toolIcon(ArrowsRightLeftIcon)}
+                    key="merge"
+                    line="Merge with their Stremio, Nuvio, Jellyfin or AIOStreams sign-in"
+                    onClick={openMergePicker}
+                    title="Same person elsewhere?"
+                />
+            );
+        }
+        tiles.push(
+            <V2ToolTile
+                icon={toolIcon(ArrowUpTrayIcon)}
+                key="history"
+                line="IMDb, Letterboxd, Trakt, Netflix… or take a copy"
+                onClick={() => setIsHistoryToolOpen(true)}
+                title="History in and out"
+            />
+        );
+        tiles.push(
+            <CopyHistoryTool icon={toolIcon(ArrowsRightLeftIcon)} key="copy" userId={user.id} />
+        );
+        tiles.push(
+            <V2ToolTile
+                icon={toolIcon(FilmIcon)}
+                key="tracking"
+                line={`${user.simklConnected ? "SIMKL linked" : "SIMKL not linked"} · SlickTrax ${user.traxAddonEnabled ? "on" : "off"}`}
+                onClick={() => setIsTrackingOpen(true)}
+                title="Tracking"
+            />
+        );
+        tiles.push(
+            <V2ToolTile
+                icon={toolIcon(UserCircleIcon)}
+                key="household"
+                line="For a test or guest person: stops counting in household totals, Top Viewers and Wrapped"
+                state={
+                    <ToggleSwitch
+                        checked={!!user.excludeFromHouseholdStats}
+                        onChange={async () => {
+                            const v = !user.excludeFromHouseholdStats;
+                            try {
+                                await api.setHouseholdStats(user.id, v);
+                                setUser((prev) =>
+                                    prev ? { ...prev, excludeFromHouseholdStats: v } : prev
+                                );
+                                toast.success(
+                                    v
+                                        ? `${user.username} is left out of household numbers`
+                                        : `${user.username} counts in household numbers again`
+                                );
+                            } catch (err) {
+                                toast.error((err as Error)?.message || "Could not change that");
+                            }
+                        }}
+                        title="Leave out of household numbers"
+                    />
+                }
+                title="Leave out of household numbers"
+            />
+        );
+        if (aio) {
+            // One tile, the same box as the classic page's pill: Health | History.
+            tiles.push(
+                <PillTool
+                    icon={toolIcon(ShieldCheckIcon)}
+                    key="aiostreams"
+                    line="Health, and every version of their setup"
+                    title="AIOStreams"
+                >
+                    <AioStreamsButton name={name} userId={user.id} />
+                </PillTool>
+            );
+        }
+        const syncAccount = personSyncAccount(user, mergeInfo);
+        if (syncAccount) {
+            tiles.push(
+                <PillTool
+                    icon={toolIcon(ClockIcon)}
+                    key="synchistory"
+                    line="What each sync changed, and when"
+                    title="Sync history"
+                >
+                    <SyncHistoryButton account={syncAccount} name={name} userId={user.id} />
+                </PillTool>
+            );
+        }
+        if (realJellyfin) {
+            tiles.push(
+                <PillTool
+                    icon={toolIcon(TvIcon)}
+                    key="devices"
+                    line="Where they are signed in on their server"
+                    title="Devices"
+                >
+                    <JellyfinDevicesButton name={name} userId={user.id} />
+                </PillTool>
+            );
+        }
+        tiles.push(
+            <V2ToolTile
+                icon={toolIcon(Cog6ToothIcon)}
+                key="debug"
+                line="What a sync would change, addon by addon"
+                onClick={() => {
+                    if (!showSyncDebug) {
+                        refreshSyncPlan();
+                    }
+                    setShowSyncDebug(!showSyncDebug);
+                }}
+                state={showSyncDebug ? "Hide" : "Show"}
+                title="Sync debug info"
+            />
+        );
+
+        const sectionBody = (key: string) => {
+            if (key === "watching") {
+                return (
+                    <ArrangeSection
+                        actions={
+                            <Link
+                                className="text-[13px] text-muted hover:text-default"
+                                href={`/activity?user=${encodeURIComponent(user.username || "")}&period=week`}
+                            >
+                                All activity
+                            </Link>
+                        }
+                        arrange={arrange}
+                        id="watching"
+                        key={key}
+                        meta={watchingTitle ? `Watching ${watchingTitle} now` : undefined}
+                        title="Watching"
+                    >
+                        {watchTimeData.length > 0 ? (
+                            <>
+                                <WatchTimeChart data={watchTimeData} />
+                                <details className="v2-box v2-box-pad mt-3">
+                                    <summary className="cursor-pointer text-muted text-sm">
+                                        Movies and shows by day
+                                    </summary>
+                                    <div className="mt-3">
+                                        <ContentBreakdownChart data={watchTimeData} />
+                                    </div>
+                                </details>
+                            </>
+                        ) : (
+                            <V2Box>
+                                <p className="py-6 text-center text-muted text-sm">
+                                    No watch time data available
+                                </p>
+                            </V2Box>
+                        )}
+                        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+                            <V2Box>
+                                <b className="text-default">Most watched</b>
+                                <TitleRows empty="Nothing watched yet" rows={topRows} />
+                            </V2Box>
+                            <V2Box>
+                                <b className="text-default">Recently watched</b>
+                                <TitleRows empty="No recent activity" rows={recentRows} />
+                            </V2Box>
+                        </div>
+                    </ArrangeSection>
+                );
+            }
+            if (key === "addons" && hasAddons) {
+                return (
+                    <ArrangeSection
+                        arrange={arrange}
+                        id="addons"
+                        key={key}
+                        meta={`${groupAddons.length} from ${groupName || "their group"}${excludedAddonIds.size > 0 ? ` · ${excludedAddonIds.size} excluded` : ""} · ${providerAddonsLoading ? "loading their own" : `${stremioAddons.length} of their own`}`}
+                        title="Addons"
+                    >
+                        <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+                            {renderGroupAddonsCard()}
+                            {renderAccountAddonsCard()}
+                        </div>
+                    </ArrangeSection>
+                );
+            }
+            if (key === "tools") {
+                return (
+                    <ArrangeSection
+                        arrange={arrange}
+                        id="tools"
+                        key={key}
+                        meta="used now and then"
+                        title="Tools"
+                    >
+                        <V2Tiles wide={2}>{tiles}</V2Tiles>
+                        {showSyncDebug && <div className="mt-4">{renderSyncDebug()}</div>}
+                        <div className="mt-4 empty:hidden">
+                            <HouseholdServersTile userId={user.id} username={user.username} />
+                        </div>
+                        <div className="mt-4 empty:hidden">
+                            <NuvioServersTile userId={user.id} />
+                        </div>
+                    </ArrangeSection>
+                );
+            }
+            return null;
+        };
+
+        return (
+            <>
+                <ArrangeBar arrange={arrange} />
+                <div data-fx-person-head="" ref={headRef}>
+                    <V2DetailHead
+                        actions={actions}
+                        facts={facts}
+                        lead={lead}
+                        pill={pill}
+                        status={<V2Status tone={tone}>{words}</V2Status>}
+                        title={
+                            <InlineEdit
+                                className="font-bold font-display text-2xl md:text-3xl"
+                                maxLength={50}
+                                onSave={handleUsernameUpdate}
+                                placeholder="Enter username..."
+                                value={name}
+                            />
+                        }
+                    />
+                </div>
+                <div className="mb-4 empty:hidden">
+                    <SignInOfferBanner userId={user.id} />
+                </div>
+                {mergeInfo && (
+                    <V2Box className="mb-4">
+                        <div className="flex flex-wrap items-center justify-between gap-4">
+                            <div className="flex min-w-0 items-center gap-3">
+                                <UserAvatar
+                                    colorIndex={mergeInfo.donorColorIndex ?? undefined}
+                                    email={mergeInfo.donorEmail || undefined}
+                                    name={mergeInfo.donorUsername || undefined}
+                                    size="md"
+                                    src={mergeInfo.donorAvatarUrl ?? undefined}
+                                    useGravatar={mergeInfo.donorUseGravatar}
+                                    userId={`${params.id}-merged-donor`}
+                                />
+                                <div className="min-w-0">
+                                    <div className="font-semibold text-default">
+                                        Merged with {mergeInfo.donorUsername || "a second account"}
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                                        <Badge
+                                            size="sm"
+                                            variant={providerBadgeVariant({
+                                                providerType: mergeInfo.providerType,
+                                            })}
+                                        >
+                                            {providerLabel({
+                                                providerType: mergeInfo.providerType,
+                                            })}
+                                        </Badge>
+                                        <span className="text-muted text-sm">
+                                            {mergeInfo.donorEmail ||
+                                                "Its watch history now lives on this account"}
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+                            {mergeInfo.undoable ? (
+                                <Button
+                                    onClick={() => setIsUndoModalOpen(true)}
+                                    size="sm"
+                                    variant="secondary"
+                                >
+                                    Undo merge
+                                </Button>
+                            ) : (
+                                <p className="max-w-xs text-right text-muted text-xs">
+                                    Can’t be undone automatically (no archive on file)
+                                </p>
+                            )}
+                        </div>
+                    </V2Box>
+                )}
+                <V2Numbers
+                    items={[
+                        {
+                            label: "Today",
+                            value: isLoading ? "..." : formatMinutes(liveTodayMinutes),
+                        },
+                        {
+                            label: "This week",
+                            value: isLoading ? "..." : formatMinutes(liveWeekMinutes),
+                        },
+                        {
+                            label: "Streak",
+                            sub: streaks?.longestStreak
+                                ? `best ${streaks.longestStreak}`
+                                : undefined,
+                            value: `${streaks?.currentStreak || 0} days`,
+                        },
+                        {
+                            label: "Per day",
+                            sub: "this week",
+                            value: formatMinutes(Math.round(liveWeekMinutes / 7)),
+                        },
+                    ]}
+                />
+                {arrange.shown.map((key) => sectionBody(key))}
+                <HiddenTray
+                    arrange={arrange}
+                    labelOf={(key) =>
+                        key === "watching" ? "Watching" : key === "addons" ? "Addons" : "Tools"
+                    }
+                />
+                <HistoryImportFlow
+                    anchorRef={importAnchorRef}
+                    onClose={() => setHistoryImportOpen(false)}
+                    onOpen={() => setHistoryImportOpen(true)}
+                    open={historyImportOpen}
+                    owner="their"
+                    ref={historyImportFlowRef}
+                    send={(kind, file) =>
+                        api.importUserHistory(params.id as string, file, kind === "preview")
+                    }
+                    title="Import watch history"
+                />
+                <AvatarPickerModal
+                    currentAvatarUrl={user.avatarUrl}
+                    currentColorIndex={user.colorIndex || 0}
+                    isOpen={showAvatarPicker}
+                    name={name}
+                    onClose={() => setShowAvatarPicker(false)}
+                    onSave={handleAvatarSave}
+                    serverLabel={isJellyfin(user) ? providerLabel(user) : undefined}
+                />
+                <Modal
+                    description="Link this person’s history to an external tracker"
+                    isOpen={isTrackingOpen}
+                    onClose={() => setIsTrackingOpen(false)}
+                    size="lg"
+                    title="Tracking"
+                >
+                    {renderTrackingBody()}
+                </Modal>
+                <Modal
+                    isOpen={isHistoryToolOpen}
+                    onClose={() => setIsHistoryToolOpen(false)}
+                    size="lg"
+                    title="History in and out"
+                >
+                    {renderHistoryBody()}
+                </Modal>
+            </>
+        );
+    };
+
+    // Classic page design: the same sections, in this account's arrangement
+    // (Arrange button in the header; lib/arrange.tsx). The tabs and the panel
+    // under them are one section. Nothing about this shows until arranging.
+    const renderClassic = () => {
+        if (!user) {
+            return null;
+        }
+        const historyAccount = personSyncAccount(user, mergeInfo);
+        const panel = (key: string, label: string, node: React.ReactNode) => (
+            <ArrangePanel
+                arrange={classicArrange}
+                id={key}
+                key={key}
+                label={label}
+                ownHeading={false}
+            >
+                {node}
+            </ArrangePanel>
+        );
+        const sectionOf = (key: string): React.ReactNode => {
+            switch (key) {
+                case "hero":
+                    return panel(
+                        "hero",
+                        "Profile",
+                        <>
+                            {/* User Hero Section. data-fx-person-head: their card on Users grows into this (lib/cardGrow). */}
+                            <PageSection className="mb-6 md:mb-8">
+                                <div data-fx-person-head="">
+                                    <Card className="md:lg:p-6" padding="md">
+                                        <div className="relative">
+                                            <div className="flex flex-col items-start gap-4 md:flex-row md:items-center md:gap-6">
+                                                {/* Avatar with Color Picker */}
+                                                <motion.div
+                                                    animate={{ opacity: 1, scale: 1 }}
+                                                    className="relative shrink-0"
+                                                    initial={{ opacity: 0, scale: 0.8 }}
+                                                    ref={avatarRef}
+                                                    transition={{ stiffness: 200, type: "spring" }}
+                                                >
+                                                    <button
+                                                        aria-label="Change avatar"
+                                                        className="group relative cursor-pointer transition-transform hover:scale-105"
+                                                        onClick={() => setShowAvatarPicker(true)}
+                                                        type="button"
+                                                    >
+                                                        <UserAvatar
+                                                            avatarClassName="rounded-xl md:rounded-2xl"
+                                                            className="h-16 w-16 rounded-xl shadow-lg ring-2 ring-[var(--color-bg)] md:h-24 md:w-24 md:rounded-2xl md:ring-4"
+                                                            colorIndex={user.colorIndex || 0}
+                                                            email={user.email}
+                                                            name={
+                                                                user.username || user.name || "User"
+                                                            }
+                                                            showRing
+                                                            size="2xl"
+                                                            src={user.avatarUrl ?? undefined}
+                                                            useGravatar={user.useGravatar}
+                                                            userId={user.id}
+                                                        />
+                                                        {/* Edit indicator overlay */}
+                                                        <div className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/0 transition-colors group-hover:bg-black/30 md:rounded-2xl">
+                                                            <PencilIcon className="h-4 w-4 text-white opacity-0 transition-opacity group-hover:opacity-100 md:h-6 md:w-6" />
+                                                        </div>
+                                                    </button>
+                                                    <AvatarPickerModal
+                                                        currentAvatarUrl={user.avatarUrl}
+                                                        currentColorIndex={user.colorIndex || 0}
+                                                        isOpen={showAvatarPicker}
+                                                        name={user.username || user.name || "User"}
+                                                        onClose={() => setShowAvatarPicker(false)}
+                                                        onSave={handleAvatarSave}
+                                                        serverLabel={
+                                                            isJellyfin(user)
+                                                                ? providerLabel(user)
+                                                                : undefined
+                                                        }
                                                     />
-                                                    <span className="inline-flex flex-wrap items-center gap-1.5">
-                                                        <Badge
-                                                            size="sm"
-                                                            variant={providerBadgeVariant(user)}
-                                                        >
-                                                            {providerLabel(user)}
-                                                        </Badge>
-                                                        {/* Only worth saying when it is not the primary - a
+                                                </motion.div>
+
+                                                {/* Info */}
+                                                <div className="w-full min-w-0 flex-1">
+                                                    {/* Name line: the name, then the provider with its sync status
+                          right beside it (they wrap together, never apart). */}
+                                                    <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                                                        <InlineEdit
+                                                            className="font-bold font-display text-xl md:text-2xl"
+                                                            maxLength={50}
+                                                            onSave={handleUsernameUpdate}
+                                                            placeholder="Enter username..."
+                                                            value={
+                                                                user.username || user.name || "User"
+                                                            }
+                                                        />
+                                                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                                                            <Badge
+                                                                size="sm"
+                                                                variant={providerBadgeVariant(user)}
+                                                            >
+                                                                {providerLabel(user)}
+                                                            </Badge>
+                                                            {/* Only worth saying when it is not the primary - a
                               Nuvio user that manages profile 1 is the ordinary
                               case and does not need labelling. */}
-                                                        {user.providerType === "nuvio" &&
-                                                            (user.nuvioProfileId ?? 1) !== 1 && (
-                                                                <Badge
-                                                                    size="sm"
-                                                                    variant="secondary"
-                                                                >
-                                                                    Profile {user.nuvioProfileId}
-                                                                </Badge>
+                                                            {user.profileOwner ? (
+                                                                <ProfileOwnerPill
+                                                                    name={
+                                                                        user.username ||
+                                                                        user.name ||
+                                                                        "User"
+                                                                    }
+                                                                    owner={user.profileOwner}
+                                                                />
+                                                            ) : (
+                                                                <>
+                                                                    {user.providerType ===
+                                                                        "nuvio" &&
+                                                                        (user.nuvioProfileId ??
+                                                                            1) !== 1 && (
+                                                                            <Badge
+                                                                                size="sm"
+                                                                                variant="secondary"
+                                                                            >
+                                                                                Profile{" "}
+                                                                                {
+                                                                                    user.nuvioProfileId
+                                                                                }
+                                                                            </Badge>
+                                                                        )}
+                                                                    {user.stremioProfileId && (
+                                                                        <Badge
+                                                                            size="sm"
+                                                                            variant="secondary"
+                                                                        >
+                                                                            Profile
+                                                                        </Badge>
+                                                                    )}
+                                                                </>
                                                             )}
-                                                        <SyncBadge
-                                                            isSyncing={isSyncing}
-                                                            onReconnect={(_id) => {
-                                                                setIsReconnectModalOpen(true);
-                                                            }}
-                                                            onSync={async (id) => {
-                                                                setIsSyncing(true);
-                                                                try {
-                                                                    await api.syncUser(id);
-                                                                    toast.success(
-                                                                        `Synced ${user.username || user.name} successfully`
-                                                                    );
-                                                                } catch (err) {
-                                                                    toast.error(
-                                                                        readErrorMessage(
-                                                                            err,
-                                                                            `Failed to sync ${user.username || user.name}`
-                                                                        )
-                                                                    );
-                                                                } finally {
-                                                                    setIsSyncing(false);
-                                                                }
-                                                            }}
-                                                            size="sm"
-                                                            userId={user.id}
-                                                        />
-                                                        {(streaks?.currentStreak ?? 0) > 0 ? (
-                                                            <Badge
-                                                                className="hidden sm:inline-flex"
+                                                            <SyncBadge
+                                                                isSyncing={isSyncing}
+                                                                onReconnect={(_id) => {
+                                                                    setIsReconnectModalOpen(true);
+                                                                }}
+                                                                onSync={async (id) => {
+                                                                    setIsSyncing(true);
+                                                                    try {
+                                                                        await api.syncUser(id);
+                                                                        void showSyncChanges();
+                                                                        toast.success(
+                                                                            `Synced ${user.username || user.name || "User"} successfully`
+                                                                        );
+                                                                    } catch (err) {
+                                                                        toast.error(
+                                                                            readErrorMessage(
+                                                                                err,
+                                                                                `Failed to sync ${user.username || user.name || "User"}`
+                                                                            )
+                                                                        );
+                                                                    } finally {
+                                                                        setIsSyncing(false);
+                                                                    }
+                                                                }}
                                                                 size="sm"
-                                                                variant="warning"
-                                                            >
-                                                                <FireIcon className="mr-1 h-3 w-3" />
-                                                                {streaks?.currentStreak}
-                                                            </Badge>
-                                                        ) : null}
-                                                    </span>
-                                                </div>
-                                                {/* Buttons on a line of their own, Debug at the end. */}
-                                                <div className="mb-2 flex flex-wrap items-center gap-2">
-                                                    {/* Which server, and who they sign in as there. */}
-                                                    {user.providerType === "jellyfin" &&
-                                                        (user.jellyfinServer ||
-                                                            user.jellyfinUserName) && (
-                                                            <span
-                                                                className="max-w-[16rem] truncate text-muted text-xs"
-                                                                title={
-                                                                    user.jellyfinServer || undefined
-                                                                }
-                                                            >
-                                                                {user.jellyfinUserName
-                                                                    ? `${user.jellyfinUserName} on `
-                                                                    : ""}
-                                                                {user.jellyfinServer}
-                                                                {user.aioConfigWatched
-                                                                    ? " · watched for changes"
-                                                                    : ""}
-                                                            </span>
-                                                        )}
-                                                    {user.providerType === "jellyfin" && (
-                                                        <SignInTvButton
-                                                            name={
-                                                                user.username || user.name || "them"
-                                                            }
-                                                            userId={user.id}
-                                                        />
-                                                    )}
-                                                    {/* Daily limit, bedtime and age limit, in one popup. */}
-                                                    <LimitsButton
-                                                        id={user.id}
-                                                        name={user.username || user.name || "them"}
-                                                        onPickGroup={() =>
-                                                            setIsEditDetailsOpen(true)
-                                                        }
-                                                        onReconnect={() =>
-                                                            setIsReconnectModalOpen(true)
-                                                        }
-                                                        size="md"
-                                                    />
-                                                    {/* Mark a show watched up to an episode - here and on their server. */}
-                                                    <CatchUpButton
-                                                        hasServer={user.providerType === "jellyfin"}
-                                                        name={user.username || user.name || "them"}
-                                                        userId={user.id}
-                                                    />
-                                                    {user.providerType === "nuvio" && (
-                                                        <SignInNuvioTvButton
-                                                            name={
-                                                                user.username || user.name || "them"
-                                                            }
-                                                            userId={user.id}
-                                                        />
-                                                    )}
-                                                    {/* What AIOStreams itself says about their configuration. */}
-                                                    {user.providerType === "jellyfin" &&
-                                                        user.jellyfinServerKind ===
-                                                            "aiostreams" && (
-                                                            <>
-                                                                <AioHealthButton
-                                                                    name={
-                                                                        user.username ||
-                                                                        user.name ||
-                                                                        "them"
+                                                                userId={user.id}
+                                                            />
+                                                            {streaks &&
+                                                            (streaks.currentStreak ?? 0) > 0 ? (
+                                                                <Badge size="sm" variant="warning">
+                                                                    <FireIcon className="mr-1 h-3 w-3" />
+                                                                    {streaks.currentStreak}-day
+                                                                    streak
+                                                                </Badge>
+                                                            ) : null}
+                                                        </span>
+                                                    </div>
+                                                    {/* Buttons on a line of their own, Debug at the end. */}
+                                                    <div className="mb-2 flex flex-wrap items-center gap-2">
+                                                        {/* Which server, and who they sign in as there. */}
+                                                        {user.providerType === "jellyfin" &&
+                                                            (user.jellyfinServer ||
+                                                                user.jellyfinUserName) && (
+                                                                <span
+                                                                    className="max-w-[16rem] truncate text-muted text-xs"
+                                                                    title={
+                                                                        user.jellyfinServer ||
+                                                                        undefined
                                                                     }
-                                                                    userId={user.id}
-                                                                />
-                                                                <AioHistoryButton
-                                                                    name={
-                                                                        user.username ||
-                                                                        user.name ||
-                                                                        "them"
-                                                                    }
-                                                                    userId={user.id}
-                                                                />
-                                                            </>
-                                                        )}
-                                                    {/* Only a real Jellyfin server keeps a device list. */}
-                                                    {user.providerType === "jellyfin" &&
-                                                        (user.jellyfinServerKind || "jellyfin") ===
-                                                            "jellyfin" && (
-                                                            <JellyfinDevicesButton
+                                                                >
+                                                                    {user.jellyfinUserName
+                                                                        ? `${user.jellyfinUserName} on `
+                                                                        : ""}
+                                                                    {user.jellyfinServer}
+                                                                    {user.aioConfigWatched
+                                                                        ? " · watched for changes"
+                                                                        : ""}
+                                                                </span>
+                                                            )}
+                                                        {user.providerType === "jellyfin" && (
+                                                            <SignInTvButton
                                                                 name={
                                                                     user.username ||
                                                                     user.name ||
@@ -1696,345 +3127,351 @@ export default function UserDetailPage() {
                                                                 userId={user.id}
                                                             />
                                                         )}
-                                                    <button
-                                                        className="text-muted text-xs underline hover:text-primary"
-                                                        onClick={() => {
-                                                            if (!showSyncDebug) {
-                                                                refreshSyncPlan();
+                                                        {/* Daily limit, bedtime and age limit, in one popup. */}
+                                                        <LimitsButton
+                                                            id={user.id}
+                                                            name={
+                                                                user.username || user.name || "them"
                                                             }
-                                                            setShowSyncDebug(!showSyncDebug);
-                                                        }}
-                                                        type="button"
-                                                    >
-                                                        {showSyncDebug ? "Hide" : "Debug"}
-                                                    </button>
-                                                </div>
-                                                <div className="mb-3 flex items-center gap-2 md:mb-4">
-                                                    <p className="truncate text-muted text-sm md:text-base">
-                                                        {hideSensitive && !showEmail
-                                                            ? "••••••••"
-                                                            : displayEmail(user.email)}
-                                                    </p>
-                                                    {hideSensitive && (
-                                                        <button
-                                                            className="shrink-0 rounded-lg p-1 text-muted transition-colors hover:bg-surface-hover hover:text-primary"
-                                                            onClick={() => setShowEmail(!showEmail)}
-                                                            title={
-                                                                showEmail
-                                                                    ? "Hide email"
-                                                                    : "Show email"
+                                                            onPickGroup={() =>
+                                                                setIsEditDetailsOpen(true)
                                                             }
-                                                            type="button"
-                                                        >
-                                                            {showEmail ? (
-                                                                <EyeSlashIcon className="h-4 w-4" />
-                                                            ) : (
-                                                                <EyeIcon className="h-4 w-4" />
+                                                            onReconnect={() =>
+                                                                setIsReconnectModalOpen(true)
+                                                            }
+                                                            size="md"
+                                                        />
+                                                        {/* Mark a show watched up to an episode - here and on their server. */}
+                                                        <CatchUpButton
+                                                            hasServer={
+                                                                user.providerType === "jellyfin"
+                                                            }
+                                                            name={
+                                                                user.username || user.name || "them"
+                                                            }
+                                                            userId={user.id}
+                                                        />
+                                                        {user.providerType === "nuvio" && (
+                                                            <SignInNuvioTvButton
+                                                                name={
+                                                                    user.username ||
+                                                                    user.name ||
+                                                                    "them"
+                                                                }
+                                                                userId={user.id}
+                                                            />
+                                                        )}
+                                                        {/* Their AIOStreams configuration: what AIOStreams says about
+                            it (Health) and every version of it (History), one pill. */}
+                                                        {user.providerType === "jellyfin" &&
+                                                            user.jellyfinServerKind ===
+                                                                "aiostreams" && (
+                                                                <AioStreamsButton
+                                                                    name={
+                                                                        user.username ||
+                                                                        user.name ||
+                                                                        "them"
+                                                                    }
+                                                                    userId={user.id}
+                                                                />
                                                             )}
-                                                        </button>
-                                                    )}
+                                                        {/* Only a real Jellyfin server keeps a device list. */}
+                                                        {user.providerType === "jellyfin" &&
+                                                            (user.jellyfinServerKind ||
+                                                                "jellyfin") === "jellyfin" && (
+                                                                <JellyfinDevicesButton
+                                                                    name={
+                                                                        user.username ||
+                                                                        user.name ||
+                                                                        "them"
+                                                                    }
+                                                                    userId={user.id}
+                                                                />
+                                                            )}
+                                                        {/* What each sync changed - only for a sign-in with an addon list. */}
+                                                        {historyAccount && (
+                                                            <SyncHistoryButton
+                                                                account={historyAccount}
+                                                                name={
+                                                                    user.username ||
+                                                                    user.name ||
+                                                                    "them"
+                                                                }
+                                                                userId={user.id}
+                                                            />
+                                                        )}
+                                                        {(() => {
+                                                            const toggleDebug = () => {
+                                                                if (!showSyncDebug) {
+                                                                    refreshSyncPlan();
+                                                                }
+                                                                setShowSyncDebug(!showSyncDebug);
+                                                            };
+                                                            return tvFocus(
+                                                                <button
+                                                                    className="text-muted text-xs underline hover:text-primary"
+                                                                    onClick={toggleDebug}
+                                                                    type="button"
+                                                                >
+                                                                    {showSyncDebug
+                                                                        ? "Hide"
+                                                                        : "Debug"}
+                                                                </button>,
+                                                                toggleDebug
+                                                            );
+                                                        })()}
+                                                    </div>
+                                                    <div className="mb-3 flex items-center gap-2 md:mb-4">
+                                                        <p className="truncate text-muted text-sm md:text-base">
+                                                            {hideSensitive && !showEmail
+                                                                ? "••••••••"
+                                                                : displayEmail(user.email)}
+                                                        </p>
+                                                        {hideSensitive &&
+                                                            tvFocus(
+                                                                <button
+                                                                    className="shrink-0 rounded-lg p-1 text-muted transition-colors hover:bg-surface-hover hover:text-primary"
+                                                                    onClick={() =>
+                                                                        setShowEmail(!showEmail)
+                                                                    }
+                                                                    title={
+                                                                        showEmail
+                                                                            ? "Hide email"
+                                                                            : "Show email"
+                                                                    }
+                                                                    type="button"
+                                                                >
+                                                                    {showEmail ? (
+                                                                        <EyeSlashIcon className="h-4 w-4" />
+                                                                    ) : (
+                                                                        <EyeIcon className="h-4 w-4" />
+                                                                    )}
+                                                                </button>,
+                                                                () => setShowEmail(!showEmail)
+                                                            )}
+                                                    </div>
+
+                                                    {/* Meta Row (Matched with Group Style) */}
+                                                    <div className="flex flex-col items-start gap-1.5">
+                                                        {tvFocus(
+                                                            <button
+                                                                className="group flex items-center gap-2 transition-colors"
+                                                                onClick={() =>
+                                                                    setIsEditDetailsOpen(true)
+                                                                }
+                                                                type="button"
+                                                            >
+                                                                <UsersIcon className="h-4 w-4 text-secondary group-hover:text-primary md:h-5 md:w-5" />
+                                                                <span className="font-medium text-default text-sm md:text-base">
+                                                                    {groups.find(
+                                                                        (g) =>
+                                                                            g.id ===
+                                                                            (user.groupIds?.[0] ||
+                                                                                user.groupId)
+                                                                    )?.name || "No Group"}
+                                                                </span>
+                                                            </button>,
+                                                            () => setIsEditDetailsOpen(true)
+                                                        )}
+
+                                                        {tvFocus(
+                                                            <button
+                                                                className="group flex items-center gap-2 transition-colors"
+                                                                onClick={() =>
+                                                                    setIsEditDetailsOpen(true)
+                                                                }
+                                                                type="button"
+                                                            >
+                                                                <ClockIcon className="h-4 w-4 text-secondary group-hover:text-primary md:h-5 md:w-5" />
+                                                                <span className="text-muted text-sm md:text-base">
+                                                                    {user.expiresAt
+                                                                        ? `Expires ${new Date(user.expiresAt).toLocaleDateString()}`
+                                                                        : "Lifetime"}
+                                                                </span>
+                                                            </button>,
+                                                            () => setIsEditDetailsOpen(true)
+                                                        )}
+
+                                                        <div className="flex items-center gap-2">
+                                                            <CalendarIcon className="h-4 w-4 text-secondary md:h-5 md:w-5" />
+                                                            <span className="text-muted text-sm md:text-base">
+                                                                {user.createdAt
+                                                                    ? new Date(
+                                                                          user.createdAt
+                                                                      ).toLocaleDateString()
+                                                                    : "Unknown"}
+                                                            </span>
+                                                        </div>
+                                                    </div>
                                                 </div>
 
-                                                {/* Meta Row (Matched with Group Style) */}
-                                                <div className="flex flex-col items-start gap-1.5">
-                                                    <button
-                                                        className="group flex items-center gap-2 transition-colors"
-                                                        onClick={() => setIsEditDetailsOpen(true)}
-                                                        type="button"
-                                                    >
-                                                        <UsersIcon className="h-4 w-4 text-secondary group-hover:text-primary md:h-5 md:w-5" />
-                                                        <span className="font-medium text-default text-sm md:text-base">
-                                                            {groups.find(
-                                                                (g) =>
-                                                                    g.id ===
-                                                                    (user.groupIds?.[0] ||
-                                                                        user.groupId)
-                                                            )?.name || "No Group"}
-                                                        </span>
-                                                    </button>
-
-                                                    <button
-                                                        className="group flex items-center gap-2 transition-colors"
-                                                        onClick={() => setIsEditDetailsOpen(true)}
-                                                        type="button"
-                                                    >
-                                                        <ClockIcon className="h-4 w-4 text-secondary group-hover:text-primary md:h-5 md:w-5" />
-                                                        <span className="text-muted text-sm md:text-base">
-                                                            {user.expiresAt
-                                                                ? `Expires ${new Date(user.expiresAt).toLocaleDateString()}`
-                                                                : "Lifetime"}
-                                                        </span>
-                                                    </button>
-
-                                                    <div className="flex items-center gap-2">
-                                                        <CalendarIcon className="h-4 w-4 text-secondary md:h-5 md:w-5" />
-                                                        <span className="text-muted text-sm md:text-base">
-                                                            {user.createdAt
-                                                                ? new Date(
-                                                                      user.createdAt
-                                                                  ).toLocaleDateString()
-                                                                : "Unknown"}
-                                                        </span>
+                                                {/* Right column: quick stats - show on mobile too */}
+                                                <div className="mt-4 flex shrink-0 items-start gap-4 md:mt-0 md:gap-8">
+                                                    <div className="text-center">
+                                                        <p className="font-bold font-display text-default text-xl md:text-3xl">
+                                                            {formatMinutes(absoluteTotalMinutes)}
+                                                        </p>
+                                                        <p className="mt-0.5 font-semibold text-[10px] text-muted uppercase tracking-wider md:mt-1 md:text-xs">
+                                                            Total time
+                                                        </p>
                                                     </div>
                                                 </div>
                                             </div>
-
-                                            {/* Right column: quick stats - show on mobile too */}
-                                            <div className="mt-4 flex shrink-0 items-start gap-4 md:mt-0 md:gap-8">
-                                                <div className="text-center">
-                                                    <p className="font-bold font-display text-default text-xl md:text-3xl">
-                                                        {formatMinutes(absoluteTotalMinutes)}
-                                                    </p>
-                                                    <p className="mt-0.5 font-semibold text-[10px] text-muted uppercase tracking-wider md:mt-1 md:text-xs">
-                                                        Total time
+                                        </div>
+                                    </Card>
+                                </div>
+                            </PageSection>
+                        </>
+                    );
+                case "syncDebug":
+                    return panel(
+                        "syncDebug",
+                        "Sync debug",
+                        <>
+                            {/* Sync Debug Section */}
+                            {showSyncDebug && (
+                                <PageSection className="mb-6">{renderSyncDebug()}</PageSection>
+                            )}
+                        </>
+                    );
+                case "merge":
+                    return panel(
+                        "merge",
+                        "Merge with another user",
+                        <>
+                            {/* Manual merge - shown when this account hasn't already
+                absorbed a second provider's account. */}
+                            {!mergeInfo && (
+                                <PageSection className="mb-6">
+                                    <Card padding="lg">
+                                        <div className="flex flex-wrap items-center justify-between gap-4">
+                                            <div className="flex items-center gap-3">
+                                                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-hover">
+                                                    <LinkIcon className="h-5 w-5 text-muted" />
+                                                </div>
+                                                <div>
+                                                    <h3 className="font-semibold text-base text-default">
+                                                        Same person on another provider?
+                                                    </h3>
+                                                    <p className="text-muted text-sm">
+                                                        Merge this person with their login on
+                                                        another app - Stremio, Nuvio, Jellyfin or
+                                                        AIOStreams.
                                                     </p>
                                                 </div>
                                             </div>
+                                            {tvFocus(
+                                                <Button
+                                                    leftIcon={<LinkIcon className="h-4 w-4" />}
+                                                    onClick={openMergePicker}
+                                                    size="sm"
+                                                    variant="secondary"
+                                                >
+                                                    Merge with another user
+                                                </Button>,
+                                                openMergePicker
+                                            )}
                                         </div>
+                                    </Card>
+                                </PageSection>
+                            )}
+                        </>
+                    );
+                case "household":
+                    return panel(
+                        "household",
+                        "Household numbers",
+                        <>
+                            {/* Household numbers: a test or guest person can be left out of
+                totals, Top Viewers and Wrapped without losing their own page. */}
+                            <PageSection className="mb-6">
+                                <Card padding="lg">
+                                    <div className="flex items-center justify-between gap-4">
+                                        <div className="min-w-0">
+                                            <h3 className="font-semibold text-base text-default">
+                                                Leave out of household numbers
+                                            </h3>
+                                            <p className="text-muted text-sm">
+                                                For a test or guest person: their viewing stays on
+                                                this page, but stops counting in household totals,
+                                                Top Viewers and Wrapped.
+                                            </p>
+                                        </div>
+                                        {(() => {
+                                            const toggleHouseholdStats = async () => {
+                                                const v = !user.excludeFromHouseholdStats;
+                                                try {
+                                                    await api.setHouseholdStats(user.id, v);
+                                                    setUser((prev) =>
+                                                        prev
+                                                            ? {
+                                                                  ...prev,
+                                                                  excludeFromHouseholdStats: v,
+                                                              }
+                                                            : prev
+                                                    );
+                                                    toast.success(
+                                                        v
+                                                            ? `${user.username} is left out of household numbers`
+                                                            : `${user.username} counts in household numbers again`
+                                                    );
+                                                } catch (err) {
+                                                    toast.error(
+                                                        readErrorMessage(
+                                                            err,
+                                                            "Could not change that"
+                                                        )
+                                                    );
+                                                }
+                                            };
+                                            return tvFocus(
+                                                <ToggleSwitch
+                                                    checked={!!user.excludeFromHouseholdStats}
+                                                    onChange={toggleHouseholdStats}
+                                                    title="Leave out of household numbers"
+                                                />,
+                                                toggleHouseholdStats
+                                            );
+                                        })()}
                                     </div>
                                 </Card>
                             </PageSection>
+                        </>
+                    );
+                case "servers":
+                    return panel(
+                        "servers",
+                        "Servers",
+                        <>
+                            {/* Their Jellyfin / AIOStreams / AIOMetadata in their Nuvio profile -
+                only for someone with both sign-ins (renders nothing otherwise). */}
+                            {/* Their accounts on the Jellyfin servers given to their groups on
+                the Addons page (renders nothing when there are none). */}
+                            <PageSection className="mb-6 empty:hidden">
+                                <HouseholdServersTile userId={user.id} username={user.username} />
+                            </PageSection>
 
-                            {/* Sync Debug Section */}
-                            {showSyncDebug && (
-                                <PageSection className="mb-6">
-                                    <div className="rounded-xl border border-yellow-500/30 bg-surface p-4">
-                                        <div className="mb-3 flex items-center justify-between">
-                                            <h3 className="font-semibold text-yellow-400">
-                                                Sync Debug Info
-                                            </h3>
-                                            {syncPlan && (
-                                                <Badge
-                                                    size="sm"
-                                                    variant={
-                                                        syncPlan.alreadySynced ? "success" : "error"
-                                                    }
-                                                >
-                                                    {syncPlan.alreadySynced ? "Synced" : "Unsynced"}
-                                                </Badge>
-                                            )}
-                                        </div>
-                                        {syncPlanLoading && (
-                                            <div className="text-muted text-sm">Loading...</div>
-                                        )}
-                                        {syncPlanError && (
-                                            <div className="text-red-400 text-sm">
-                                                Error: {syncPlanError}
-                                            </div>
-                                        )}
-                                        {syncPlan && (
-                                            <>
-                                                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                                    <div>
-                                                        <h4 className="mb-2 font-medium text-muted text-sm">
-                                                            Current Addons ({syncPlan.currentCount})
-                                                        </h4>
-                                                        <div className="max-h-48 space-y-1 overflow-y-auto">
-                                                            {syncPlan.current.map((addon, idx) => (
-                                                                <div
-                                                                    className="break-all rounded bg-surface-hover p-2 font-mono text-xs"
-                                                                    key={idx}
-                                                                >
-                                                                    <span className="text-primary">
-                                                                        {addon.name}
-                                                                    </span>
-                                                                    <div className="truncate text-muted">
-                                                                        {addon.transportUrl}
-                                                                    </div>
-                                                                    <div
-                                                                        className="truncate text-gray-500 text-xs"
-                                                                        title={addon.fingerprint}
-                                                                    >
-                                                                        FP:{" "}
-                                                                        {addon.fingerprint.slice(
-                                                                            0,
-                                                                            50
-                                                                        )}
-                                                                        ...
-                                                                    </div>
-                                                                </div>
-                                                            ))}
-                                                        </div>
-                                                    </div>
-                                                    <div>
-                                                        <h4 className="mb-2 font-medium text-muted text-sm">
-                                                            Desired Addons ({syncPlan.desiredCount})
-                                                        </h4>
-                                                        <div className="max-h-48 space-y-1 overflow-y-auto">
-                                                            {syncPlan.desired.map((addon, idx) => (
-                                                                <div
-                                                                    className="break-all rounded bg-surface-hover p-2 font-mono text-xs"
-                                                                    key={idx}
-                                                                >
-                                                                    <span className="text-green-400">
-                                                                        {addon.name}
-                                                                    </span>
-                                                                    <div className="truncate text-muted">
-                                                                        {addon.transportUrl}
-                                                                    </div>
-                                                                    <div
-                                                                        className="truncate text-gray-500 text-xs"
-                                                                        title={addon.fingerprint}
-                                                                    >
-                                                                        FP:{" "}
-                                                                        {addon.fingerprint.slice(
-                                                                            0,
-                                                                            50
-                                                                        )}
-                                                                        ...
-                                                                    </div>
-                                                                </div>
-                                                            ))}
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <button
-                                                    className="mt-3 mr-2 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary hover:text-white"
-                                                    onClick={refreshSyncPlan}
-                                                    type="button"
-                                                >
-                                                    Refresh
-                                                </button>
-                                                <button
-                                                    className="mt-3 rounded bg-surface-hover px-3 py-1 text-xs transition-colors hover:bg-primary hover:text-white"
-                                                    onClick={() => {
-                                                        const text = JSON.stringify(
-                                                            {
-                                                                current: syncPlan.current,
-                                                                desired: syncPlan.desired,
-                                                            },
-                                                            null,
-                                                            2
-                                                        );
-                                                        copyToClipboard(text);
-                                                        toast.success("Copied to clipboard");
-                                                    }}
-                                                    type="button"
-                                                >
-                                                    Copy
-                                                </button>
-                                            </>
-                                        )}
-                                    </div>
-                                </PageSection>
-                            )}
-
-                            <details className="profile-management mb-7">
-                                <summary className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl px-5 py-4">
-                                    <span>
-                                        <span className="block font-semibold text-default text-sm">
-                                            Connections &amp; history
-                                        </span>
-                                        <span className="mt-1 block text-muted text-xs">
-                                            Linked apps, history imports, and household preferences
-                                        </span>
-                                    </span>
-                                    <span
-                                        aria-hidden
-                                        className="profile-management-indicator text-muted text-xl"
-                                    >
-                                        +
-                                    </span>
-                                </summary>
-                                <div className="pt-5">
-                                    {/* Manual merge - shown when this account hasn't already
-                absorbed a second provider's account. */}
-                                    {!mergeInfo && (
-                                        <PageSection className="mb-6">
-                                            <Card padding="lg">
-                                                <div className="flex flex-wrap items-center justify-between gap-4">
-                                                    <div className="flex items-center gap-3">
-                                                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-hover">
-                                                            <LinkIcon className="h-5 w-5 text-muted" />
-                                                        </div>
-                                                        <div>
-                                                            <h3 className="font-semibold text-base text-default">
-                                                                Same person on another provider?
-                                                            </h3>
-                                                            <p className="text-muted text-sm">
-                                                                Merge this person with their login
-                                                                on another app - Stremio, Nuvio,
-                                                                Jellyfin or AIOStreams.
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                    <Button
-                                                        leftIcon={<LinkIcon className="h-4 w-4" />}
-                                                        onClick={openMergePicker}
-                                                        size="sm"
-                                                        variant="secondary"
-                                                    >
-                                                        Merge with another user
-                                                    </Button>
-                                                </div>
-                                            </Card>
-                                        </PageSection>
-                                    )}
-
-                                    {/* Household numbers: a test or guest person can be left out of
-                totals, Top Viewers and Wrapped without losing their own page. */}
-                                    <PageSection className="mb-6">
-                                        <Card padding="lg">
-                                            <div className="flex items-center justify-between gap-4">
-                                                <div className="min-w-0">
-                                                    <h3 className="font-semibold text-base text-default">
-                                                        Leave out of household numbers
-                                                    </h3>
-                                                    <p className="text-muted text-sm">
-                                                        For a test or guest person: their viewing
-                                                        stays on this page, but stops counting in
-                                                        household totals, Top Viewers and Wrapped.
-                                                    </p>
-                                                </div>
-                                                <ToggleSwitch
-                                                    checked={!!user.excludeFromHouseholdStats}
-                                                    onChange={async () => {
-                                                        const v = !user.excludeFromHouseholdStats;
-                                                        try {
-                                                            await api.setHouseholdStats(user.id, v);
-                                                            setUser((prev) =>
-                                                                prev
-                                                                    ? {
-                                                                          ...prev,
-                                                                          excludeFromHouseholdStats:
-                                                                              v,
-                                                                      }
-                                                                    : prev
-                                                            );
-                                                            toast.success(
-                                                                v
-                                                                    ? `${user.username} is left out of household numbers`
-                                                                    : `${user.username} counts in household numbers again`
-                                                            );
-                                                        } catch (err) {
-                                                            toast.error(
-                                                                readErrorMessage(
-                                                                    err,
-                                                                    "Could not change that"
-                                                                )
-                                                            );
-                                                        }
-                                                    }}
-                                                    title="Leave out of household numbers"
-                                                />
-                                            </div>
-                                        </Card>
-                                    </PageSection>
-
-                                    {/* Watch-tracking integrations. Trakt used to sit here as a
+                            <PageSection className="mb-6 empty:hidden">
+                                <NuvioServersTile userId={user.id} />
+                            </PageSection>
+                        </>
+                    );
+                case "tracking":
+                    return panel(
+                        "tracking",
+                        "Watch-Tracking Integrations",
+                        <>
+                            {/* Watch-tracking integrations. Trakt used to sit here as a
                 second row doing a one-time OAuth pull; Trakt now gates
                 creating an API application behind VIP, so that route needed
                 a paid Trakt account to work at all. Bringing a Trakt history
                 across is handled by the import below instead, which reads
                 Trakt's own free export and needs no app and no VIP. */}
-                                    {/* Their Jellyfin / AIOStreams / AIOMetadata in their Nuvio profile -
-                only for someone with both sign-ins (renders nothing otherwise). */}
-                                    <PageSection className="mb-6 empty:hidden">
-                                        <NuvioServersTile userId={user.id} />
-                                    </PageSection>
-
-                                    <PageSection className="mb-6">
-                                        <Card padding="lg">
+                            <PageSection className="mb-6">
+                                <Card padding="lg">
+                                    {/* TV: Up and Down go a row at a time inside the card (TVFocusable). */}
+                                    <div data-tv-rows={isTV ? "" : undefined}>
+                                        {tvFocus(
                                             <button
                                                 aria-expanded={openSections.tracking}
                                                 className="flex w-full items-center justify-between gap-3 text-left"
@@ -2059,302 +3496,108 @@ export default function UserDetailPage() {
                                                             : "none",
                                                     }}
                                                 />
-                                            </button>
+                                            </button>,
+                                            () => toggleSection("tracking")
+                                        )}
 
-                                            {openSections.tracking && (
-                                                <div className="mt-4">
-                                                    <div className="flex flex-wrap items-center justify-between gap-4 py-3">
-                                                        <div className="flex items-center gap-3">
-                                                            <div
-                                                                className={`flex h-10 w-10 items-center justify-center rounded-xl ${user.simklConnected ? "bg-success-muted" : "bg-primary-muted"}`}
-                                                            >
-                                                                <ArrowPathIcon
-                                                                    className={`h-5 w-5 ${user.simklConnected ? "text-success" : "text-primary"}`}
-                                                                />
-                                                            </div>
-                                                            <div>
-                                                                <div className="flex items-center gap-2">
-                                                                    <h4 className="font-semibold text-default">
-                                                                        SIMKL
-                                                                    </h4>
-                                                                    {user.simklConnected && (
-                                                                        <Badge
-                                                                            size="sm"
-                                                                            variant="success"
-                                                                        >
-                                                                            Linked
-                                                                        </Badge>
-                                                                    )}
-                                                                </div>
-                                                                <p className="text-muted text-sm">
-                                                                    {user.simklConnected
-                                                                        ? `Watch history syncs both ways with SIMKL${user.simklConnectedAt ? ` since ${new Date(user.simklConnectedAt).toLocaleDateString()}` : ""}.`
-                                                                        : "Pull watch history from SIMKL and push everything this user watches back to it - a two-way sync, checked every 30 minutes."}
-                                                                </p>
-                                                            </div>
-                                                        </div>
-                                                        {user.simklConnected ? (
-                                                            <Button
-                                                                isLoading={isDisconnectingSimkl}
-                                                                onClick={async () => {
-                                                                    if (
-                                                                        !confirm(
-                                                                            "Disconnect SIMKL? Watch history already pulled stays in place, only the link stops."
-                                                                        )
-                                                                    ) {
-                                                                        return;
-                                                                    }
-                                                                    setIsDisconnectingSimkl(true);
-                                                                    try {
-                                                                        await api.disconnectSimkl(
-                                                                            user.id
-                                                                        );
-                                                                        toast.success(
-                                                                            "SIMKL disconnected"
-                                                                        );
-                                                                        setUser((prev) =>
-                                                                            prev
-                                                                                ? {
-                                                                                      ...prev,
-                                                                                      simklConnected: false,
-                                                                                      simklConnectedAt:
-                                                                                          null,
-                                                                                  }
-                                                                                : prev
-                                                                        );
-                                                                    } catch (err) {
-                                                                        toast.error(
-                                                                            readErrorMessage(
-                                                                                err,
-                                                                                "Failed to disconnect SIMKL"
-                                                                            )
-                                                                        );
-                                                                    } finally {
-                                                                        setIsDisconnectingSimkl(
-                                                                            false
-                                                                        );
-                                                                    }
-                                                                }}
-                                                                size="sm"
-                                                                variant="ghost"
-                                                            >
-                                                                Disconnect
-                                                            </Button>
-                                                        ) : (
-                                                            <Button
-                                                                leftIcon={
-                                                                    <LinkIcon className="h-4 w-4" />
-                                                                }
-                                                                onClick={() =>
-                                                                    setIsSimklModalOpen(true)
-                                                                }
-                                                                size="sm"
-                                                                variant="primary"
-                                                            >
-                                                                Link SIMKL
-                                                            </Button>
-                                                        )}
-                                                    </div>
-
-                                                    <div
-                                                        className="border-t"
-                                                        style={{
-                                                            borderColor:
-                                                                "var(--color-surface-border)",
-                                                        }}
-                                                    />
-
-                                                    {/* SlickTrax Addon - SlickSync AS a Stremio addon: one
-                    per-user manifest URL serving Continue Watching /
-                    Watchlist / Catalogs as live rows inside Stremio and
-                    Nuvio. Enabled here, installed by the next sync. */}
-                                                    <div className="py-3">
-                                                        <div className="flex flex-wrap items-center justify-between gap-4">
-                                                            <div className="flex items-center gap-3">
-                                                                <div
-                                                                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${user.traxAddonEnabled ? "bg-success-muted" : "bg-primary-muted"}`}
-                                                                >
-                                                                    <PuzzlePieceIcon
-                                                                        className={`h-5 w-5 ${user.traxAddonEnabled ? "text-success" : "text-primary"}`}
-                                                                    />
-                                                                </div>
-                                                                <div>
-                                                                    <div className="flex items-center gap-2">
-                                                                        <h4 className="font-semibold text-default">
-                                                                            SlickTrax Addon
-                                                                        </h4>
-                                                                        {user.traxAddonEnabled && (
-                                                                            <Badge
-                                                                                size="sm"
-                                                                                variant="success"
-                                                                            >
-                                                                                Enabled
-                                                                            </Badge>
-                                                                        )}
-                                                                    </div>
-                                                                    <p className="text-muted text-sm">
-                                                                        {user.traxAddonEnabled
-                                                                            ? "Continue Watching, Watchlist and Catalogs appear as rows inside Stremio/Nuvio. Kept installed by sync."
-                                                                            : "Put SlickTrax inside the apps: Continue Watching, Watchlist and every Catalog as real rows on this user's devices."}
-                                                                    </p>
-                                                                    {user.traxAddonEnabled &&
-                                                                        traxManifestUrl && (
-                                                                            <button
-                                                                                className="mt-1 break-all text-left text-muted text-xs underline underline-offset-2 hover:text-default"
-                                                                                onClick={async () => {
-                                                                                    if (
-                                                                                        await copyToClipboard(
-                                                                                            traxManifestUrl
-                                                                                        )
-                                                                                    ) {
-                                                                                        toast.success(
-                                                                                            "Manifest URL copied"
-                                                                                        );
-                                                                                    } else {
-                                                                                        toast.error(
-                                                                                            "Copy failed - select and copy the URL text directly"
-                                                                                        );
-                                                                                    }
-                                                                                }}
-                                                                                title="Copy manifest URL"
-                                                                                type="button"
-                                                                            >
-                                                                                {traxManifestUrl}
-                                                                            </button>
-                                                                        )}
-                                                                </div>
-                                                            </div>
-                                                            <Button
-                                                                isLoading={isTogglingTrax}
-                                                                onClick={handleToggleTraxAddon}
-                                                                size="sm"
-                                                                variant={
-                                                                    user.traxAddonEnabled
-                                                                        ? "ghost"
-                                                                        : "primary"
-                                                                }
-                                                            >
-                                                                {user.traxAddonEnabled
-                                                                    ? "Disable"
-                                                                    : "Enable"}
-                                                            </Button>
-                                                        </div>
-
-                                                        {user.traxAddonEnabled && (
-                                                            <div className="pl-13">
-                                                                <TraxRowsEditor userId={user.id} />
-                                                            </div>
-                                                        )}
-                                                    </div>
-
-                                                    <div
-                                                        className="border-t"
-                                                        style={{
-                                                            borderColor:
-                                                                "var(--color-surface-border)",
-                                                        }}
-                                                    />
-
-                                                    {/* AIOStreams watch history - the Watch State exchange.
-                    See server/utils/watchState.js. */}
-                                                    <WatchStateRow userId={user.id} />
-
-                                                    {/* Played marks pushed to their real Jellyfin server; only
-                    shows for someone who has one. */}
-                                                    <MarkPlayedRow userId={user.id} />
-
-                                                    {/* Opt-in: Vault key changes reach their AIOStreams setup. */}
-                                                    <AioRotateKeysRow
-                                                        name={user.username || user.name || "them"}
-                                                        userId={user.id}
-                                                    />
-                                                </div>
-                                            )}
-                                        </Card>
-                                    </PageSection>
-
-                                    {/* Merged-account state - this user has already absorbed a
+                                        <Glide open={openSections.tracking}>
+                                            <div className="mt-4">{renderTrackingBody()}</div>
+                                        </Glide>
+                                    </div>
+                                </Card>
+                            </PageSection>
+                        </>
+                    );
+                case "merged":
+                    return panel(
+                        "merged",
+                        "Merged account",
+                        <>
+                            {/* Merged-account state - this user has already absorbed a
                 second provider's account. See server/utils/userMerge.js;
                 undo is best-effort (see its module comment for exactly
                 what it can and can't reverse). */}
-                                    {mergeInfo && (
-                                        <PageSection className="mb-6">
-                                            <Card padding="lg">
-                                                <div className="flex flex-wrap items-center justify-between gap-4">
-                                                    <div className="flex items-center gap-3">
-                                                        <UserAvatar
-                                                            colorIndex={
-                                                                mergeInfo.donorColorIndex ??
-                                                                undefined
-                                                            }
-                                                            email={
-                                                                mergeInfo.donorEmail || undefined
-                                                            }
-                                                            name={
-                                                                mergeInfo.donorUsername || undefined
-                                                            }
-                                                            size="md"
-                                                            src={
-                                                                mergeInfo.donorAvatarUrl ??
-                                                                undefined
-                                                            }
-                                                            useGravatar={mergeInfo.donorUseGravatar}
-                                                            userId={`${params.id}-merged-donor`}
-                                                        />
-                                                        <div>
-                                                            <h3 className="font-semibold text-default text-lg">
-                                                                Merged with{" "}
-                                                                {mergeInfo.donorUsername ||
-                                                                    "a second account"}
-                                                            </h3>
-                                                            <div className="mt-1 flex items-center gap-2">
-                                                                <Badge
-                                                                    size="sm"
-                                                                    variant={providerBadgeVariant({
-                                                                        providerType:
-                                                                            mergeInfo.providerType,
-                                                                    })}
-                                                                >
-                                                                    {providerLabel({
-                                                                        providerType:
-                                                                            mergeInfo.providerType,
-                                                                    })}
-                                                                </Badge>
-                                                                <p className="text-muted text-sm">
-                                                                    {mergeInfo.donorEmail ||
-                                                                        "Its watch history now lives on this account"}
-                                                                </p>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                    {mergeInfo.undoable ? (
-                                                        <Button
-                                                            onClick={() => setIsUndoModalOpen(true)}
+                            {mergeInfo && (
+                                <PageSection className="mb-6">
+                                    <Card padding="lg">
+                                        <div className="flex flex-wrap items-center justify-between gap-4">
+                                            <div className="flex items-center gap-3">
+                                                <UserAvatar
+                                                    colorIndex={
+                                                        mergeInfo.donorColorIndex ?? undefined
+                                                    }
+                                                    email={mergeInfo.donorEmail || undefined}
+                                                    name={mergeInfo.donorUsername || undefined}
+                                                    size="md"
+                                                    src={mergeInfo.donorAvatarUrl ?? undefined}
+                                                    useGravatar={mergeInfo.donorUseGravatar}
+                                                    userId={`${params.id}-merged-donor`}
+                                                />
+                                                <div>
+                                                    <h3 className="font-semibold text-default text-lg">
+                                                        Merged with{" "}
+                                                        {mergeInfo.donorUsername ||
+                                                            "a second account"}
+                                                    </h3>
+                                                    <div className="mt-1 flex items-center gap-2">
+                                                        <Badge
                                                             size="sm"
-                                                            variant="secondary"
+                                                            variant={providerBadgeVariant({
+                                                                providerType:
+                                                                    mergeInfo.providerType,
+                                                            })}
                                                         >
-                                                            Undo merge
-                                                        </Button>
-                                                    ) : (
-                                                        <p className="max-w-xs text-right text-muted text-xs">
-                                                            Can't be undone automatically (no
-                                                            archive on file)
+                                                            {providerLabel({
+                                                                providerType:
+                                                                    mergeInfo.providerType,
+                                                            })}
+                                                        </Badge>
+                                                        <p className="text-muted text-sm">
+                                                            {mergeInfo.donorEmail ||
+                                                                "Its watch history now lives on this account"}
                                                         </p>
-                                                    )}
+                                                    </div>
                                                 </div>
-                                            </Card>
-                                        </PageSection>
-                                    )}
-
-                                    {/* Watch History Import/Export - the biggest adoption blocker
+                                            </div>
+                                            {mergeInfo.undoable ? (
+                                                tvFocus(
+                                                    <Button
+                                                        onClick={() => setIsUndoModalOpen(true)}
+                                                        size="sm"
+                                                        variant="secondary"
+                                                    >
+                                                        Undo merge
+                                                    </Button>,
+                                                    () => setIsUndoModalOpen(true)
+                                                )
+                                            ) : (
+                                                <p className="max-w-xs text-right text-muted text-xs">
+                                                    Can't be undone automatically (no archive on
+                                                    file)
+                                                </p>
+                                            )}
+                                        </div>
+                                    </Card>
+                                </PageSection>
+                            )}
+                        </>
+                    );
+                case "history":
+                    return panel(
+                        "history",
+                        "Watch History Import/Export",
+                        <>
+                            {/* Watch History Import/Export - the biggest adoption blocker
                 for a Trakt alternative is leaving your history behind, so
                 this lets an admin bring an existing IMDb/Letterboxd CSV or
                 a Trakt JSON export straight into this user's SlickTrax
                 history, and export a Letterboxd-compatible CSV to leave with
                 too. Trakt's own export (Settings -> Data on trakt.tv) is free
                 and needs no API app, which the removed OAuth route did. */}
-                                    <PageSection className="mb-6">
-                                        <Card padding="lg">
+                            <PageSection className="mb-6">
+                                <Card padding="lg">
+                                    <div data-tv-rows={isTV ? "" : undefined}>
+                                        {tvFocus(
                                             <button
                                                 aria-expanded={openSections.history}
                                                 className="flex w-full items-center justify-between gap-3 text-left"
@@ -2381,199 +3624,98 @@ export default function UserDetailPage() {
                                                             : "none",
                                                     }}
                                                 />
-                                            </button>
-                                            {/* A new, nearly empty sign-in: offer to bring their history over. */}
-                                            <SignInOfferBanner userId={user.id} />
-                                            {/* AIOSync between their sign-ins (its own page; also on Tasks). */}
-                                            <CopyHistoryTile
-                                                name={user.username}
-                                                userId={user.id}
-                                            />
+                                            </button>,
+                                            () => toggleSection("history")
+                                        )}
+                                        {/* A new, nearly empty sign-in: offer to bring their history over. */}
+                                        <SignInOfferBanner userId={user.id} />
+                                        {/* AIOSync between their sign-ins (its own page; also on Tasks). */}
+                                        <CopyHistoryTile name={user.username} userId={user.id} />
 
-                                            {openSections.history && (
-                                                <div className="mt-4">
-                                                    <div className="mb-4 flex items-center justify-between">
-                                                        <div>
-                                                            {/* Each service is linked straight to its own export
-                        page. Telling someone to "go to Settings -> Data"
-                        still leaves them hunting through a site they may
-                        not use often; the link just takes them there. */}
-                                                            <p className="mt-0.5 text-muted text-sm">
-                                                                Bring in an export from another
-                                                                service &mdash; get yours from{" "}
-                                                                <a
-                                                                    className="text-primary hover:underline"
-                                                                    href="https://www.imdb.com/exports/"
-                                                                    rel="noopener noreferrer"
-                                                                    target="_blank"
-                                                                >
-                                                                    IMDb
-                                                                </a>
-                                                                ,{" "}
-                                                                <a
-                                                                    className="text-primary hover:underline"
-                                                                    href="https://letterboxd.com/settings/data/"
-                                                                    rel="noopener noreferrer"
-                                                                    target="_blank"
-                                                                >
-                                                                    Letterboxd
-                                                                </a>
-                                                                , or{" "}
-                                                                <a
-                                                                    className="text-primary hover:underline"
-                                                                    href="https://trakt.tv/settings/data"
-                                                                    rel="noopener noreferrer"
-                                                                    target="_blank"
-                                                                >
-                                                                    Trakt
-                                                                </a>
-                                                                .
-                                                            </p>
-                                                            <p className="mt-1 text-muted text-sm">
-                                                                IMDb and Letterboxd give you a CSV
-                                                                you can import directly. Trakt gives
-                                                                you a ZIP &mdash; unzip it and
-                                                                select every file inside at once;
-                                                                only the history and ratings JSON
-                                                                actually carry anything importable,
-                                                                everything else is skipped
-                                                                automatically. Netflix (Account
-                                                                &rarr; Viewing activity &rarr;
-                                                                Download all), TV Time,
-                                                                Plex/Tautulli and Movary CSV exports
-                                                                work through the same button too.
-                                                                Movies and their ratings are
-                                                                imported; episode history is
-                                                                skipped. You can also export this
-                                                                user&apos;s history as a
-                                                                Letterboxd-compatible CSV.
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <input
-                                                            accept=".csv,text/csv,.json,application/json"
-                                                            className="hidden"
-                                                            multiple
-                                                            onChange={handleImportHistoryFile}
-                                                            ref={historyFileInputRef}
-                                                            type="file"
-                                                        />
-                                                        <Button
-                                                            isLoading={isImportingHistory}
-                                                            leftIcon={
-                                                                <ArrowUpTrayIcon className="h-4 w-4" />
-                                                            }
-                                                            onClick={() =>
-                                                                historyFileInputRef.current?.click()
-                                                            }
-                                                            size="sm"
-                                                            variant="secondary"
-                                                        >
-                                                            {historyImportProgress
-                                                                ? `Importing ${historyImportProgress.done}/${historyImportProgress.total}...`
-                                                                : "Import history"}
-                                                        </Button>
-                                                        <Button
-                                                            isLoading={isExportingHistory}
-                                                            leftIcon={
-                                                                <ArrowDownTrayIcon className="h-4 w-4" />
-                                                            }
-                                                            onClick={handleExportHistory}
-                                                            size="sm"
-                                                            variant="secondary"
-                                                        >
-                                                            Export CSV
-                                                        </Button>
-                                                    </div>
-                                                    {historyImportResult && (
-                                                        <div
-                                                            className="mt-4 rounded-lg p-3 text-sm"
-                                                            style={{
-                                                                background:
-                                                                    "var(--color-surface-hover)",
-                                                            }}
-                                                        >
-                                                            <p className="text-default">
-                                                                Imported{" "}
-                                                                <strong>
-                                                                    {historyImportResult.imported}
-                                                                </strong>{" "}
-                                                                title
-                                                                {historyImportResult.imported === 1
-                                                                    ? ""
-                                                                    : "s"}
-                                                                {historyImportResult.filesProcessed >
-                                                                    1 &&
-                                                                    ` from ${historyImportResult.filesUsed} of ${historyImportResult.filesProcessed} files`}
-                                                                {historyImportResult.skipped > 0 &&
-                                                                    ` (${historyImportResult.skipped} skipped)`}
-                                                                {historyImportResult.truncated &&
-                                                                    " - a file was larger than the 2,000-row import cap"}
-                                                            </p>
-                                                            {historyImportResult.unresolvedTitles
-                                                                .length > 0 && (
-                                                                <p className="mt-1.5 text-muted text-xs">
-                                                                    Couldn't resolve:{" "}
-                                                                    {historyImportResult.unresolvedTitles.join(
-                                                                        ", "
-                                                                    )}
-                                                                </p>
-                                                            )}
-                                                            {/* Named rather than silently dropped - lets someone
-                        importing a whole unzipped Trakt export confirm the
-                        files skipped were the expected ones (collections,
-                        comments, lists, network, hidden progress, and so on)
-                        rather than history/ratings that failed to parse. */}
-                                                            {historyImportResult.filesUnusable
-                                                                .length > 0 && (
-                                                                <p className="mt-1.5 text-muted text-xs">
-                                                                    No importable entries in:{" "}
-                                                                    {historyImportResult.filesUnusable.join(
-                                                                        ", "
-                                                                    )}
-                                                                </p>
-                                                            )}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </Card>
-                                    </PageSection>
-                                </div>
-                            </details>
-
+                                        <Glide open={openSections.history}>
+                                            <div className="mt-4">{renderHistoryBody()}</div>
+                                        </Glide>
+                                    </div>
+                                </Card>
+                            </PageSection>
+                        </>
+                    );
+                case "tabs":
+                    return panel(
+                        "tabs",
+                        "Overview and Addons",
+                        <>
                             {/* Tab Navigation */}
                             <PageSection className="mb-6 md:mb-8">
-                                <FilterTabs
-                                    activeKey={activeTab}
-                                    onChange={(key) => {
-                                        if (key === "overview" || key === "addons") {
-                                            setActiveTab(key);
-                                        }
-                                    }}
-                                    options={[
-                                        { key: "overview", label: "Overview" },
-                                        ...(hasAddonList(user)
-                                            ? [
-                                                  {
-                                                      count: stremioAddons.length || undefined,
-                                                      icon: <PuzzlePieceIcon className="h-4 w-4" />,
-                                                      key: "addons",
-                                                      label: "Addons",
-                                                  },
-                                              ]
-                                            : []),
-                                    ]}
-                                />
+                                <ScrollRow className="flex w-fit max-w-full items-center gap-2 rounded-xl bg-surface p-1">
+                                    {tvFocus(
+                                        <button
+                                            className={
+                                                activeTab === "overview"
+                                                    ? "relative rounded-lg px-4 py-2 font-medium text-sm text-white transition-colors"
+                                                    : "relative rounded-lg px-4 py-2 font-medium text-muted text-sm transition-colors hover:bg-surface-hover hover:text-default"
+                                            }
+                                            onClick={() => setActiveTab("overview")}
+                                            type="button"
+                                        >
+                                            {activeTab === "overview" && (
+                                                <motion.span
+                                                    className="absolute inset-0 rounded-lg bg-primary-solid"
+                                                    layoutId="person-tabs-pill"
+                                                    transition={{
+                                                        damping: 36,
+                                                        stiffness: 420,
+                                                        type: "spring",
+                                                    }}
+                                                />
+                                            )}
+                                            <span className="relative">Overview</span>
+                                        </button>,
+                                        () => setActiveTab("overview")
+                                    )}
+                                    {hasAddonList(user) &&
+                                        tvFocus(
+                                            <button
+                                                className={
+                                                    activeTab === "addons"
+                                                        ? "relative rounded-lg px-4 py-2 font-medium text-sm text-white transition-colors"
+                                                        : "relative rounded-lg px-4 py-2 font-medium text-muted text-sm transition-colors hover:bg-surface-hover hover:text-default"
+                                                }
+                                                onClick={() => setActiveTab("addons")}
+                                                type="button"
+                                            >
+                                                {activeTab === "addons" && (
+                                                    <motion.span
+                                                        className="absolute inset-0 rounded-lg bg-primary-solid"
+                                                        layoutId="person-tabs-pill"
+                                                        transition={{
+                                                            damping: 36,
+                                                            stiffness: 420,
+                                                            type: "spring",
+                                                        }}
+                                                    />
+                                                )}
+                                                <span className="relative flex items-center gap-2">
+                                                    <PuzzlePieceIcon className="h-4 w-4" />
+                                                    Addons
+                                                    {stremioAddons.length > 0 && (
+                                                        <span className="rounded-full bg-surface px-1.5 py-0.5 text-xs">
+                                                            {stremioAddons.length}
+                                                        </span>
+                                                    )}
+                                                </span>
+                                            </button>,
+                                            () => setActiveTab("addons")
+                                        )}
+                                </ScrollRow>
                             </PageSection>
 
                             {activeTab === "overview" && (
                                 <>
                                     {/* Stats Cards */}
                                     <PageSection className="mb-8" delay={0.1}>
-                                        <div className="profile-summary-grid grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
-                                            <Link
+                                        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
+                                            <TVLink
                                                 href={`/activity?user=${encodeURIComponent(user?.username || "")}&period=today`}
                                             >
                                                 <StatCard
@@ -2586,8 +3728,8 @@ export default function UserDetailPage() {
                                                             : formatMinutes(liveTodayMinutes)
                                                     }
                                                 />
-                                            </Link>
-                                            <Link
+                                            </TVLink>
+                                            <TVLink
                                                 href={`/activity?user=${encodeURIComponent(user?.username || "")}&period=week`}
                                             >
                                                 <StatCard
@@ -2600,7 +3742,7 @@ export default function UserDetailPage() {
                                                             : formatMinutes(liveWeekMinutes)
                                                     }
                                                 />
-                                            </Link>
+                                            </TVLink>
                                             <StatCard
                                                 delay={0.1}
                                                 icon={<FireIcon className="h-6 w-6" />}
@@ -2637,7 +3779,7 @@ export default function UserDetailPage() {
                                         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                                             {/* Top Items */}
                                             <Card padding="lg">
-                                                <div className="detail-section-header mb-6 flex items-center justify-between">
+                                                <div className="mb-6 flex items-center justify-between">
                                                     <h3 className="font-display font-semibold text-default text-lg">
                                                         Top Watched
                                                     </h3>
@@ -2668,9 +3810,9 @@ export default function UserDetailPage() {
                                                                             <img
                                                                                 alt={item.name}
                                                                                 className="h-full w-full object-cover"
-                                                                                height={64}
+                                                                                height={300}
                                                                                 src={item.poster}
-                                                                                width={48}
+                                                                                width={200}
                                                                             />
                                                                         ) : (
                                                                             <div
@@ -2702,7 +3844,7 @@ export default function UserDetailPage() {
 
                                                                     {/* Info */}
                                                                     <div className="min-w-0 flex-1">
-                                                                        <p className="truncate font-medium text-default transition-colors group-hover:text-primary">
+                                                                        <p className="break-words font-medium text-default transition-colors group-hover:text-primary">
                                                                             {item.name}
                                                                         </p>
                                                                         <p className="text-muted text-sm">
@@ -2769,7 +3911,7 @@ export default function UserDetailPage() {
 
                                             {/* Activity Timeline */}
                                             <Card padding="lg">
-                                                <div className="detail-section-header mb-6 flex items-center justify-between">
+                                                <div className="mb-6 flex items-center justify-between">
                                                     <h3 className="font-display font-semibold text-default text-lg">
                                                         Recent Activity
                                                     </h3>
@@ -2777,133 +3919,145 @@ export default function UserDetailPage() {
 
                                                 <StaggerContainer className="space-y-3">
                                                     {userRecentActivity.length > 0 ? (
-                                                        userRecentActivity.map((s, index) => (
-                                                            <StaggerItem
-                                                                key={`activity-${s.id}-${index}`}
-                                                            >
-                                                                <motion.div
-                                                                    className="group flex cursor-pointer items-center gap-4 rounded-xl border border-transparent bg-surface-hover p-3 transition-colors hover:border-default hover:bg-surface"
-                                                                    whileHover={{ x: 4 }}
+                                                        userRecentActivity.map(
+                                                            (s, index: number) => (
+                                                                <StaggerItem
+                                                                    key={`activity-${s.id}-${index}`}
                                                                 >
-                                                                    {/* Poster */}
-                                                                    <div className="flex h-16 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface shadow-inner">
-                                                                        {s.item.poster ? (
-                                                                            <img
-                                                                                alt={s.item.name}
-                                                                                className="h-full w-full object-cover"
-                                                                                height={64}
-                                                                                src={s.item.poster}
-                                                                                width={48}
-                                                                            />
-                                                                        ) : (
-                                                                            <div
-                                                                                className="flex h-full w-full items-center justify-center"
-                                                                                style={{
-                                                                                    background:
-                                                                                        "var(--color-primary-muted)",
-                                                                                }}
-                                                                            >
-                                                                                {s.item.type ===
-                                                                                "movie" ? (
-                                                                                    <FilmIcon
-                                                                                        className="h-6 w-6"
-                                                                                        style={{
-                                                                                            color: "var(--color-primary)",
-                                                                                        }}
-                                                                                    />
-                                                                                ) : (
-                                                                                    <TvIcon
-                                                                                        className="h-6 w-6"
-                                                                                        style={{
-                                                                                            color: "var(--color-secondary)",
-                                                                                        }}
-                                                                                    />
-                                                                                )}
-                                                                            </div>
-                                                                        )}
-                                                                    </div>
-
-                                                                    {/* Info */}
-                                                                    <div className="min-w-0 flex-1">
-                                                                        <div className="mb-0.5 flex items-center gap-2">
-                                                                            <p className="truncate font-medium text-default transition-colors group-hover:text-primary">
-                                                                                {s.item.name}
-                                                                            </p>
-                                                                            {s.isActive && (
-                                                                                <div className="flex items-center gap-1.5 rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5">
-                                                                                    <div className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
-                                                                                    <span className="font-bold text-[10px] text-primary uppercase tracking-wider">
-                                                                                        Live
-                                                                                    </span>
+                                                                    <motion.div
+                                                                        className="group flex cursor-pointer items-center gap-4 rounded-xl border border-transparent bg-surface-hover p-3 transition-colors hover:border-default hover:bg-surface"
+                                                                        whileHover={{ x: 4 }}
+                                                                    >
+                                                                        {/* Poster */}
+                                                                        <div className="flex h-16 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface shadow-inner">
+                                                                            {s.item.poster ? (
+                                                                                <img
+                                                                                    alt={
+                                                                                        s.item.name
+                                                                                    }
+                                                                                    className="h-full w-full object-cover"
+                                                                                    height={300}
+                                                                                    src={
+                                                                                        s.item
+                                                                                            .poster
+                                                                                    }
+                                                                                    width={200}
+                                                                                />
+                                                                            ) : (
+                                                                                <div
+                                                                                    className="flex h-full w-full items-center justify-center"
+                                                                                    style={{
+                                                                                        background:
+                                                                                            "var(--color-primary-muted)",
+                                                                                    }}
+                                                                                >
+                                                                                    {s.item.type ===
+                                                                                    "movie" ? (
+                                                                                        <FilmIcon
+                                                                                            className="h-6 w-6"
+                                                                                            style={{
+                                                                                                color: "var(--color-primary)",
+                                                                                            }}
+                                                                                        />
+                                                                                    ) : (
+                                                                                        <TvIcon
+                                                                                            className="h-6 w-6"
+                                                                                            style={{
+                                                                                                color: "var(--color-secondary)",
+                                                                                            }}
+                                                                                        />
+                                                                                    )}
                                                                                 </div>
                                                                             )}
                                                                         </div>
-                                                                        <div className="flex items-center gap-2 text-muted text-xs">
-                                                                            {s.item.type ===
-                                                                                "series" &&
-                                                                                s.item.season && (
-                                                                                    <span className="font-medium text-secondary">
-                                                                                        S
-                                                                                        {String(
-                                                                                            s.item
-                                                                                                .season
-                                                                                        ).padStart(
-                                                                                            2,
-                                                                                            "0"
-                                                                                        )}
-                                                                                        E
-                                                                                        {String(
-                                                                                            s.item
-                                                                                                .episode
-                                                                                        ).padStart(
-                                                                                            2,
-                                                                                            "0"
-                                                                                        )}
-                                                                                    </span>
+
+                                                                        {/* Info */}
+                                                                        <div className="min-w-0 flex-1">
+                                                                            <div className="mb-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                                                <p className="break-words font-medium text-default transition-colors group-hover:text-primary">
+                                                                                    {s.item.name}
+                                                                                </p>
+                                                                                {s.isActive && (
+                                                                                    <div className="flex items-center gap-1.5 rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5">
+                                                                                        <div className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
+                                                                                        <span className="font-bold text-[10px] text-primary uppercase tracking-wider">
+                                                                                            Live
+                                                                                        </span>
+                                                                                    </div>
                                                                                 )}
-                                                                            <span>
-                                                                                {new Date(
-                                                                                    s.startTime
-                                                                                ).toLocaleTimeString(
-                                                                                    [],
-                                                                                    {
-                                                                                        hour: "2-digit",
-                                                                                        minute: "2-digit",
-                                                                                    }
+                                                                            </div>
+                                                                            <div className="flex items-center gap-2 text-muted text-xs">
+                                                                                {s.item.type ===
+                                                                                    "series" &&
+                                                                                    s.item
+                                                                                        .season && (
+                                                                                        <span className="font-medium text-secondary">
+                                                                                            S
+                                                                                            {String(
+                                                                                                s
+                                                                                                    .item
+                                                                                                    .season
+                                                                                            ).padStart(
+                                                                                                2,
+                                                                                                "0"
+                                                                                            )}
+                                                                                            E
+                                                                                            {String(
+                                                                                                s
+                                                                                                    .item
+                                                                                                    .episode
+                                                                                            ).padStart(
+                                                                                                2,
+                                                                                                "0"
+                                                                                            )}
+                                                                                        </span>
+                                                                                    )}
+                                                                                <span>
+                                                                                    {new Date(
+                                                                                        s.startTime
+                                                                                    ).toLocaleTimeString(
+                                                                                        [],
+                                                                                        {
+                                                                                            hour: "2-digit",
+                                                                                            minute: "2-digit",
+                                                                                        }
+                                                                                    )}
+                                                                                </span>
+                                                                                {s.durationSeconds >
+                                                                                    0 && (
+                                                                                    <>
+                                                                                        <span>
+                                                                                            •
+                                                                                        </span>
+                                                                                        <span>
+                                                                                            {formatMinutes(
+                                                                                                Math.round(
+                                                                                                    s.durationSeconds /
+                                                                                                        60
+                                                                                                )
+                                                                                            )}
+                                                                                        </span>
+                                                                                    </>
                                                                                 )}
-                                                                            </span>
-                                                                            {s.durationSeconds >
-                                                                                0 && (
-                                                                                <>
-                                                                                    <span>•</span>
-                                                                                    <span>
-                                                                                        {formatMinutes(
-                                                                                            Math.round(
-                                                                                                s.durationSeconds /
-                                                                                                    60
-                                                                                            )
-                                                                                        )}
-                                                                                    </span>
-                                                                                </>
+                                                                            </div>
+                                                                        </div>
+
+                                                                        {/* Status */}
+                                                                        <div className="shrink-0">
+                                                                            {s.isActive ? (
+                                                                                <div className="rounded-full bg-secondary/10 p-2">
+                                                                                    <PlayIcon className="h-4 w-4 text-secondary" />
+                                                                                </div>
+                                                                            ) : (
+                                                                                <div className="rounded-full bg-primary/10 p-2">
+                                                                                    <CheckCircleIcon className="h-4 w-4 text-primary" />
+                                                                                </div>
                                                                             )}
                                                                         </div>
-                                                                    </div>
-
-                                                                    {/* Status */}
-                                                                    <div className="shrink-0">
-                                                                        {s.isActive ? (
-                                                                            <div className="rounded-full bg-secondary/10 p-2">
-                                                                                <PlayIcon className="h-4 w-4 text-secondary" />
-                                                                            </div>
-                                                                        ) : (
-                                                                            <div className="rounded-full bg-primary/10 p-2">
-                                                                                <CheckCircleIcon className="h-4 w-4 text-primary" />
-                                                                            </div>
-                                                                        )}
-                                                                    </div>
-                                                                </motion.div>
-                                                            </StaggerItem>
-                                                        ))
+                                                                    </motion.div>
+                                                                </StaggerItem>
+                                                            )
+                                                        )
                                                     ) : (
                                                         <div className="py-8 text-center text-muted text-sm">
                                                             No recent activity
@@ -2921,225 +4075,7 @@ export default function UserDetailPage() {
                                 <>
                                     {/* Group Addons */}
                                     <PageSection className="mb-8" delay={0.1}>
-                                        <Card padding="lg">
-                                            <div className="detail-section-header mb-6 flex items-center justify-between">
-                                                <div className="flex items-center gap-3">
-                                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/20">
-                                                        <PuzzlePieceIcon className="h-5 w-5 text-primary" />
-                                                    </div>
-                                                    <div>
-                                                        <h3 className="font-semibold text-default text-lg">
-                                                            Group Addons
-                                                        </h3>
-                                                        <p className="text-muted text-sm">
-                                                            {groupAddons.length} addon
-                                                            {groupAddons.length === 1 ? "" : "s"}{" "}
-                                                            from your group
-                                                            {excludedAddonIds.size > 0 &&
-                                                                ` • ${excludedAddonIds.size} excluded`}
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                                <Button
-                                                    disabled={isRefreshingAddons}
-                                                    onClick={() => refreshGroupAddons(true)}
-                                                    size="sm"
-                                                    title="Refresh addons"
-                                                    variant="ghost"
-                                                >
-                                                    <ArrowPathIcon
-                                                        className={`h-4 w-4 ${isRefreshingAddons ? "animate-spin" : ""}`}
-                                                    />
-                                                </Button>
-                                            </div>
-
-                                            {groupAddons.length > 0 ? (
-                                                <DraggableList
-                                                    items={groupAddons.map((addon) => addon.id)}
-                                                    onDragEnd={handleGroupAddonDragEnd}
-                                                    renderItem={({
-                                                        id,
-                                                        dragHandleProps,
-                                                        itemProps,
-                                                        isDragging,
-                                                    }) => {
-                                                        const addon = groupAddons.find(
-                                                            (a) => a.id === id
-                                                        );
-                                                        if (!addon) {
-                                                            return null;
-                                                        }
-                                                        const isExcluded = excludedAddonIds.has(
-                                                            addon.id
-                                                        );
-                                                        return (
-                                                            <motion.div
-                                                                className={`group flex items-center gap-3 rounded-xl border bg-surface-hover p-4 transition-all hover:bg-surface ${
-                                                                    isExcluded
-                                                                        ? "border-default opacity-50"
-                                                                        : "border-default hover:border-primary"
-                                                                } ${isDragging ? "shadow-lg ring-2 ring-primary" : ""}`}
-                                                                ref={itemProps.ref}
-                                                                style={itemProps.style}
-                                                            >
-                                                                <div
-                                                                    {...dragHandleProps}
-                                                                    className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
-                                                                >
-                                                                    <Bars3Icon className="h-5 w-5 text-subtle" />
-                                                                </div>
-                                                                <Link
-                                                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
-                                                                    href={`/addons/${addon.id}`}
-                                                                    onClick={(e) =>
-                                                                        e.stopPropagation()
-                                                                    }
-                                                                >
-                                                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-muted">
-                                                                        {addon.customLogo ? (
-                                                                            <img
-                                                                                alt={addon.name}
-                                                                                className="h-6 w-6 object-contain"
-                                                                                height={24}
-                                                                                src={
-                                                                                    addon.customLogo
-                                                                                }
-                                                                                width={24}
-                                                                            />
-                                                                        ) : addon.logo ? (
-                                                                            <img
-                                                                                alt={addon.name}
-                                                                                className="h-6 w-6 object-contain"
-                                                                                height={24}
-                                                                                src={addon.logo}
-                                                                                width={24}
-                                                                            />
-                                                                        ) : (
-                                                                            <PuzzlePieceIcon className="h-5 w-5 text-primary" />
-                                                                        )}
-                                                                    </div>
-                                                                    <div className="min-w-0 flex-1">
-                                                                        <div className="mb-1 flex items-center gap-2">
-                                                                            <h4
-                                                                                className={`min-w-0 flex-1 truncate font-medium ${isExcluded ? "text-muted line-through" : "text-default"}`}
-                                                                            >
-                                                                                {addon.name}
-                                                                            </h4>
-                                                                            {addon.version && (
-                                                                                <VersionBadge
-                                                                                    size="sm"
-                                                                                    version={
-                                                                                        addon.version
-                                                                                    }
-                                                                                />
-                                                                            )}
-                                                                            {addon.isBackup && (
-                                                                                <Badge
-                                                                                    size="sm"
-                                                                                    title={`Primary (${addon.primaryAddonName}) is offline`}
-                                                                                    variant="warning"
-                                                                                >
-                                                                                    Backup
-                                                                                </Badge>
-                                                                            )}
-                                                                            {isExcluded && (
-                                                                                <Badge
-                                                                                    size="sm"
-                                                                                    variant="error"
-                                                                                >
-                                                                                    Excluded
-                                                                                </Badge>
-                                                                            )}
-                                                                        </div>
-                                                                        {addon.isBackup &&
-                                                                            addon.primaryAddonName && (
-                                                                                <p className="mb-1 truncate text-warning text-xs">
-                                                                                    Primary offline:{" "}
-                                                                                    {
-                                                                                        addon.primaryAddonName
-                                                                                    }
-                                                                                </p>
-                                                                            )}
-                                                                        {addon.description && (
-                                                                            <p className="mb-1 truncate text-muted text-xs">
-                                                                                {addon.description}
-                                                                            </p>
-                                                                        )}
-                                                                        {addon.resources &&
-                                                                            addon.resources.length >
-                                                                                0 && (
-                                                                                <div className="mt-1 flex flex-wrap gap-1.5">
-                                                                                    {addon.resources
-                                                                                        .slice(0, 4)
-                                                                                        .map(
-                                                                                            (
-                                                                                                res: string
-                                                                                            ) => (
-                                                                                                <ResourceBadge
-                                                                                                    key={
-                                                                                                        res
-                                                                                                    }
-                                                                                                    resource={
-                                                                                                        res
-                                                                                                    }
-                                                                                                />
-                                                                                            )
-                                                                                        )}
-                                                                                    {addon.resources
-                                                                                        .length >
-                                                                                        4 && (
-                                                                                        <Badge
-                                                                                            className="bg-surface"
-                                                                                            size="sm"
-                                                                                            variant="muted"
-                                                                                        >
-                                                                                            +
-                                                                                            {addon
-                                                                                                .resources
-                                                                                                .length -
-                                                                                                4}
-                                                                                        </Badge>
-                                                                                    )}
-                                                                                </div>
-                                                                            )}
-                                                                    </div>
-                                                                </Link>
-                                                                <button
-                                                                    aria-label={`${isExcluded ? "Include" : "Exclude"} ${addon.name}`}
-                                                                    className={`rounded-lg p-2 transition-colors ${
-                                                                        isExcluded
-                                                                            ? "bg-error-muted text-error"
-                                                                            : "text-muted hover:bg-error-muted hover:text-error"
-                                                                    }`}
-                                                                    onClick={() =>
-                                                                        handleToggleExclude(
-                                                                            addon.id
-                                                                        )
-                                                                    }
-                                                                    type="button"
-                                                                >
-                                                                    {isExcluded ? (
-                                                                        <ArrowPathIcon className="h-4 w-4" />
-                                                                    ) : (
-                                                                        <XMarkIcon className="h-4 w-4" />
-                                                                    )}
-                                                                </button>
-                                                            </motion.div>
-                                                        );
-                                                    }}
-                                                />
-                                            ) : (
-                                                <div className="py-8 text-center">
-                                                    <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
-                                                    <p className="text-muted">
-                                                        No group addons assigned
-                                                    </p>
-                                                    <p className="mt-1 text-sm text-subtle">
-                                                        Join a group to get addons synced
-                                                    </p>
-                                                </div>
-                                            )}
-                                        </Card>
+                                        {renderGroupAddonsCard()}
                                     </PageSection>
 
                                     {/* Account Addons - the provider's own addon collection
@@ -3147,314 +4083,105 @@ export default function UserDetailPage() {
                     not Stremio-specific despite the section's old name -
                     this same list renders for Nuvio users too. */}
                                     <PageSection delay={0.2}>
-                                        <Card padding="lg">
-                                            <div className="detail-section-header mb-6 flex items-center justify-between">
-                                                <div className="flex items-center gap-3">
-                                                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-secondary/20">
-                                                        <FolderIcon className="h-5 w-5 text-secondary" />
-                                                    </div>
-                                                    <div>
-                                                        <h3 className="font-semibold text-default text-lg">
-                                                            Account Addons
-                                                        </h3>
-                                                        <p className="text-muted text-sm">
-                                                            {providerAddonsLoading
-                                                                ? "Checking connected account..."
-                                                                : `${stremioAddons.length} addon${stremioAddons.length === 1 ? "" : "s"} in your account`}
-                                                            {stremioAddons.length > 0 &&
-                                                                " • Drag to reorder"}
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                                {stremioAddons.length > 0 && (
-                                                    <Button
-                                                        onClick={handleResetStremioAddons}
-                                                        size="sm"
-                                                        variant="secondary"
-                                                    >
-                                                        Clear All
-                                                    </Button>
-                                                )}
-                                            </div>
-
-                                            {providerAddonsLoading ? (
-                                                <p
-                                                    className="py-6 text-muted text-sm"
-                                                    role="status"
-                                                >
-                                                    Loading account addons...
-                                                </p>
-                                            ) : stremioAddons.length > 0 ? (
-                                                <DraggableList
-                                                    items={stremioAddons.map(
-                                                        (addon) => addon.transportUrl
-                                                    )}
-                                                    onDragEnd={handleStremioAddonDragEnd}
-                                                    renderItem={({
-                                                        id,
-                                                        dragHandleProps,
-                                                        itemProps,
-                                                        isDragging,
-                                                    }) => {
-                                                        const index = stremioAddons.findIndex(
-                                                            (a) => a.transportUrl === id
-                                                        );
-                                                        if (index === -1) {
-                                                            return null;
-                                                        }
-                                                        const addon = stremioAddons[index];
-                                                        const name =
-                                                            addon.manifest?.name || "Unknown Addon";
-                                                        const version = addon.manifest?.version;
-                                                        const description =
-                                                            addon.manifest?.description;
-                                                        const logo = addon.manifest?.logo;
-                                                        const isProtected = protectedAddonNames.has(
-                                                            addon.manifest?.name || ""
-                                                        );
-                                                        // Account Addons are raw entries from the provider's own addon
-                                                        // collection - no SlickSync id of their own, only a transportUrl.
-                                                        // GET /:id/group-addons also returns transportUrl per addon
-                                                        // (despite the Addon TS type's manifestUrl field, which this
-                                                        // endpoint doesn't actually populate) - match on that, through
-                                                        // the same canonicalizer the backend uses everywhere else that
-                                                        // compares two addon URLs, since they rarely match by exact
-                                                        // string equality (http vs https, trailing /manifest.json,
-                                                        // query strings, case). No match ⇒ not a SlickSync-managed
-                                                        // addon, stays unlinked rather than guessing.
-                                                        // A stream addon installed through their pause gate
-                                                        // (/trax/gate/<token>/<addon id>/...) names its addon.
-                                                        const canonicalTransportUrl =
-                                                            canonicalizeManifestUrl(
-                                                                addon.transportUrl
-                                                            );
-                                                        const gatedId =
-                                                            /\/trax\/gate\/[a-f0-9]+\/([^/?#]+)\//i.exec(
-                                                                addon.transportUrl || ""
-                                                            )?.[1];
-                                                        const matchedAddon = groupAddons.find(
-                                                            (ga) =>
-                                                                gatedId
-                                                                    ? ga.id === gatedId
-                                                                    : canonicalizeManifestUrl(
-                                                                          ga.transportUrl
-                                                                      ) === canonicalTransportUrl
-                                                        );
-                                                        const content = (
-                                                            <>
-                                                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-muted">
-                                                                    {logo ? (
-                                                                        <img
-                                                                            alt={name}
-                                                                            className="h-6 w-6 object-contain"
-                                                                            height={24}
-                                                                            src={logo}
-                                                                            width={24}
-                                                                        />
-                                                                    ) : (
-                                                                        <PuzzlePieceIcon className="h-5 w-5 text-primary" />
-                                                                    )}
-                                                                </div>
-                                                                <div className="min-w-0 flex-1">
-                                                                    <div className="mb-1 flex items-center gap-2">
-                                                                        <h4 className="min-w-0 flex-1 truncate font-medium text-default">
-                                                                            {name}
-                                                                        </h4>
-                                                                        {version && (
-                                                                            <VersionBadge
-                                                                                size="sm"
-                                                                                version={version}
-                                                                            />
-                                                                        )}
-                                                                        {isProtected && (
-                                                                            <Badge
-                                                                                size="sm"
-                                                                                variant="success"
-                                                                            >
-                                                                                <ShieldCheckIcon className="mr-1 h-3 w-3" />
-                                                                                Protected
-                                                                            </Badge>
-                                                                        )}
-                                                                        {/* Cinemeta is the one addon on every
-                                      account whose parts are worth removing
-                                      individually - its catalogs sit at the
-                                      top of the home screen and its metadata
-                                      overrides addons installed to replace
-                                      it. The row says when it has been
-                                      patched, and the button leads to
-                                      putting it back. */}
-                                                                        {/cinemeta/i.test(
-                                                                            addon.transportUrl || ""
-                                                                        ) &&
-                                                                            cinemetaPatched && (
-                                                                                <Badge
-                                                                                    size="sm"
-                                                                                    variant="warning"
-                                                                                >
-                                                                                    Patched
-                                                                                </Badge>
-                                                                            )}
-                                                                        {/cinemeta/i.test(
-                                                                            addon.transportUrl || ""
-                                                                        ) &&
-                                                                            cinemetaState?.installed &&
-                                                                            cinemetaState?.supported !==
-                                                                                false && (
-                                                                                <button
-                                                                                    className="shrink-0 rounded-md px-2 py-0.5 text-xs transition-colors"
-                                                                                    onClick={(
-                                                                                        e
-                                                                                    ) => {
-                                                                                        e.preventDefault();
-                                                                                        e.stopPropagation();
-                                                                                        setCinemetaOpen(
-                                                                                            true
-                                                                                        );
-                                                                                    }}
-                                                                                    style={{
-                                                                                        background:
-                                                                                            "var(--color-surface-hover)",
-                                                                                        color: "var(--color-text-muted)",
-                                                                                    }}
-                                                                                    type="button"
-                                                                                >
-                                                                                    {cinemetaPatched
-                                                                                        ? "Edit patch"
-                                                                                        : "Patch"}
-                                                                                </button>
-                                                                            )}
-                                                                    </div>
-                                                                    {description && (
-                                                                        <p className="mb-1 truncate text-muted text-xs">
-                                                                            {description}
-                                                                        </p>
-                                                                    )}
-                                                                    {addon.manifest?.resources &&
-                                                                        addon.manifest.resources
-                                                                            .length > 0 && (
-                                                                            <div className="mt-1 flex flex-wrap gap-1.5">
-                                                                                {addon.manifest.resources
-                                                                                    .slice(0, 4)
-                                                                                    .map((res) => {
-                                                                                        const resName =
-                                                                                            typeof res ===
-                                                                                            "string"
-                                                                                                ? res
-                                                                                                : res.name;
-                                                                                        return (
-                                                                                            <ResourceBadge
-                                                                                                key={
-                                                                                                    resName
-                                                                                                }
-                                                                                                resource={
-                                                                                                    resName
-                                                                                                }
-                                                                                            />
-                                                                                        );
-                                                                                    })}
-                                                                                {addon.manifest
-                                                                                    .resources
-                                                                                    .length > 4 && (
-                                                                                    <Badge
-                                                                                        className="bg-surface"
-                                                                                        size="sm"
-                                                                                        variant="muted"
-                                                                                    >
-                                                                                        +
-                                                                                        {addon
-                                                                                            .manifest
-                                                                                            .resources
-                                                                                            .length -
-                                                                                            4}
-                                                                                    </Badge>
-                                                                                )}
-                                                                            </div>
-                                                                        )}
-                                                                </div>
-                                                            </>
-                                                        );
-                                                        return (
-                                                            <motion.div
-                                                                className={`group flex items-center gap-3 rounded-xl border border-default bg-surface-hover p-4 transition-all hover:bg-surface ${
-                                                                    isDragging
-                                                                        ? "shadow-lg ring-2 ring-primary"
-                                                                        : ""
-                                                                }`}
-                                                                ref={itemProps.ref}
-                                                                style={itemProps.style}
-                                                            >
-                                                                <div
-                                                                    {...dragHandleProps}
-                                                                    className="cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
-                                                                >
-                                                                    <Bars3Icon className="h-5 w-5 text-subtle" />
-                                                                </div>
-                                                                {matchedAddon ? (
-                                                                    <Link
-                                                                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
-                                                                        href={`/addons/${matchedAddon.id}`}
-                                                                        onClick={(e) =>
-                                                                            e.stopPropagation()
-                                                                        }
-                                                                    >
-                                                                        {content}
-                                                                    </Link>
-                                                                ) : (
-                                                                    <div className="flex min-w-0 flex-1 items-center gap-3">
-                                                                        {content}
-                                                                    </div>
-                                                                )}
-                                                                <div className="flex items-center gap-1 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
-                                                                    <button
-                                                                        aria-label={`${isProtected ? "Unprotect" : "Protect"} ${name}`}
-                                                                        className={`rounded-lg p-2 transition-colors ${
-                                                                            isProtected
-                                                                                ? "text-success hover:bg-success-muted"
-                                                                                : "text-muted hover:bg-success-muted hover:text-success"
-                                                                        }`}
-                                                                        onClick={() =>
-                                                                            handleToggleProtect(
-                                                                                name
-                                                                            )
-                                                                        }
-                                                                        type="button"
-                                                                    >
-                                                                        <ShieldCheckIcon className="h-4 w-4" />
-                                                                    </button>
-                                                                    <button
-                                                                        aria-label={`Remove ${name}`}
-                                                                        className="rounded-lg p-2 text-muted transition-colors hover:bg-error-muted hover:text-error"
-                                                                        onClick={() =>
-                                                                            handleRemoveStremioAddon(
-                                                                                addon.transportUrl
-                                                                            )
-                                                                        }
-                                                                        type="button"
-                                                                    >
-                                                                        <XMarkIcon className="h-4 w-4" />
-                                                                    </button>
-                                                                </div>
-                                                            </motion.div>
-                                                        );
-                                                    }}
-                                                />
-                                            ) : (
-                                                <div className="py-8 text-center">
-                                                    <PuzzlePieceIcon className="mx-auto mb-4 h-12 w-12 text-muted opacity-50" />
-                                                    <p className="text-muted">
-                                                        No addons on their{" "}
-                                                        {user ? providerLabel(user) : ""} account
-                                                    </p>
-                                                    <p className="mt-1 text-sm text-subtle">
-                                                        Sync the user to populate their addons
-                                                    </p>
-                                                </div>
-                                            )}
-                                        </Card>
+                                        {renderAccountAddonsCard()}
                                     </PageSection>
                                 </>
                             )}
                         </>
+                    );
+                default:
+                    return null;
+            }
+        };
+        return (
+            <>
+                <ArrangeBar arrange={classicArrange} />
+                {classicArrange.shown.map((key) => sectionOf(key))}
+                <HiddenTray
+                    arrange={classicArrange}
+                    labelOf={(key) => CLASSIC_LABELS[key] || key}
+                />
+            </>
+        );
+    };
+
+    const headerActions = v2 ? (
+        <ArrangeButton arrange={arrange} />
+    ) : classic ? (
+        <div className="flex flex-wrap items-center justify-end gap-3">
+            <ArrangeButton arrange={classicArrange} />
+            {detailActions}
+        </div>
+    ) : (
+        detailActions
+    );
+
+    // Pages and cards → Next and previous person: the pill beside the bell, ← and →, a sideways swipe.
+    const peopleNav = isTV ? null : (
+        <PeopleNav id={params.id as string} readyId={isLoading ? null : user?.id} />
+    );
+
+    return (
+        <Wrapper>
+            {layoutMode !== "nebula" && (
+                <Header
+                    actions={
+                        <div className="flex flex-wrap items-center justify-end gap-3">
+                            {peopleNav}
+                            {headerActions}
+                        </div>
+                    }
+                    title={
+                        <Breadcrumbs
+                            className="font-semibold text-xl"
+                            items={[
+                                { href: "/users", label: "Users" },
+                                {
+                                    label: isLoading
+                                        ? "Loading..."
+                                        : user?.username || user?.name || "User",
+                                },
+                            ]}
+                        />
+                    }
+                />
+            )}
+
+            <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-8"}>
+                <div
+                    className={layoutMode === "nebula" ? "mx-auto" : ""}
+                    style={layoutMode === "nebula" ? { maxWidth: "min(120rem, 92vw)" } : undefined}
+                >
+                    {layoutMode === "nebula" && (
+                        <NebulaPageHeading
+                            actions={headerActions}
+                            subtitle={v2 ? undefined : "Users"}
+                            title={
+                                v2
+                                    ? "Users"
+                                    : isLoading
+                                      ? "Loading..."
+                                      : user?.username || user?.name || "User"
+                            }
+                            trailing={peopleNav}
+                        />
+                    )}
+                    {/* Loading state */}
+                    {isLoading ? (
+                        <div className="py-16 text-center">
+                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                                <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
+                            </div>
+                            <p className="text-muted">Loading user data...</p>
+                        </div>
+                    ) : error ? (
+                        <LoadError error={error} what="this user" />
+                    ) : user ? (
+                        v2 ? (
+                            renderV2()
+                        ) : (
+                            renderClassic()
+                        )
                     ) : (
                         <div className="py-16 text-center">
                             <p className="text-muted">User not found</p>
@@ -3476,7 +4203,7 @@ export default function UserDetailPage() {
             />
 
             {/* Undo-merge confirmation - splits the two accounts back apart using
-          the pre-merge archive. Best-effort: any watching recorded on this
+          the pre-merge archive. Best-effort watching recorded on this
           account since the merge doesn't get un-merged, since there's no
           way to tell which side it belongs to after the fact. */}
             <ConfirmModal
@@ -3518,7 +4245,7 @@ export default function UserDetailPage() {
                             value={mergePickerSearch}
                         />
                     </div>
-                    <div className="max-h-80 space-y-1 overflow-y-auto">
+                    <div className="max-h-80 space-y-1 overflow-y-auto" data-mh-root="">
                         {mergePickerUsers === null ? (
                             <p className="py-4 text-center text-muted text-sm">Loading users...</p>
                         ) : (
@@ -3658,7 +4385,6 @@ export default function UserDetailPage() {
                                         [row.key]: !prev[row.key],
                                     }))
                                 }
-                                title={row.label}
                             />
                         </div>
                     ))}
@@ -3780,6 +4506,16 @@ export default function UserDetailPage() {
                     isOpen={isSyncPreviewOpen}
                     onClose={() => setIsSyncPreviewOpen(false)}
                     onConfirm={handleSync}
+                    person={{
+                        appLabel: user.providerType === "nuvio" ? "Nuvio" : "Stremio",
+                        avatarUrl: user.avatarUrl,
+                        colorIndex: user.colorIndex || 0,
+                        email: user.email,
+                        groupName: groups.find((g) =>
+                            (user.groupIds || (user.groupId ? [user.groupId] : [])).includes(g.id)
+                        )?.name,
+                        useGravatar: user.useGravatar,
+                    }}
                     userId={user.id}
                     userName={user.username}
                 />
@@ -3815,7 +4551,7 @@ export default function UserDetailPage() {
                     user={user}
                 />
             )}
-        </>
+        </Wrapper>
     );
 }
 
@@ -3865,7 +4601,9 @@ function SimklLinkModal({
                     // as the Trakt row's own expiry path - not a modal left sitting
                     // open with an error inside it.
                     stopPolling();
-                    toast.error("SIMKL code expired - try linking again");
+                    toast.error("SIMKL code expired", {
+                        line: "Start linking again for a new one.",
+                    });
                     onClose();
                     return;
                 }
@@ -3954,17 +4692,19 @@ function EditUserDetailsModal({
 }: {
     isOpen: boolean;
     onClose: () => void;
-    user: User;
-    groups: Group[];
+    user: Awaited<ReturnType<typeof api.getUser>>;
+    groups: Awaited<ReturnType<typeof api.getGroups>>;
     onUpdateGroup: (groupId: string) => Promise<void>;
     onUpdateExpiresAt: (date: string) => Promise<void>;
 }) {
-    const groupLabelId1 = useId();
     const [groupId, setGroupId] = useState(user.groupIds?.[0] || user.groupId || "");
     const [expiresAt, setExpiresAt] = useState(
         user.expiresAt ? format(new Date(user.expiresAt), "yyyy-MM-dd'T'HH:mm") : ""
     );
     const [isLoading, setIsLoading] = useState(false);
+    // The quick pick last pressed, and the date it gave: it stays lit until the date is changed by hand.
+    const [picked, setPicked] = useState<number | null>(null);
+    const [pickedAt, setPickedAt] = useState("");
 
     // Update local state when user prop changes
     useEffect(() => {
@@ -4007,17 +4747,9 @@ function EditUserDetailsModal({
         >
             <div className="space-y-6">
                 {/* Group Selector */}
-                <fieldset
-                    aria-labelledby={`${groupLabelId1}-1`}
-                    className="mx-0 min-w-0 border-0 p-0"
-                >
-                    <p
-                        className="mb-2 block font-medium text-default text-sm"
-                        id={`${groupLabelId1}-1`}
-                    >
-                        Group Assignment
-                    </p>
+                <div>
                     <Select
+                        label="Group Assignment"
                         onChange={setGroupId}
                         options={[
                             { label: "No group", value: "" },
@@ -4028,19 +4760,44 @@ function EditUserDetailsModal({
                     <p className="mt-2 text-muted text-xs">
                         Assigning a group will automatically sync the group's addons to this user.
                     </p>
-                </fieldset>
+                </div>
 
                 {/* ExpiresAt */}
-                <fieldset
-                    aria-labelledby={`${groupLabelId1}-2`}
-                    className="mx-0 min-w-0 border-0 p-0"
-                >
-                    <p
-                        className="mb-2 block font-medium text-default text-sm"
-                        id={`${groupLabelId1}-2`}
-                    >
+                <div>
+                    <span className="mb-2 block font-medium text-default text-sm">
                         Membership Expiration
-                    </p>
+                    </span>
+                    {/* Quick picks, the same lengths as a new invitation's, counted from now. */}
+                    <fieldset aria-label="Quick picks" className="mb-2.5 flex flex-wrap gap-2">
+                        {MEMBERSHIP_PICKS.map((p) => {
+                            const on =
+                                p.days === 0
+                                    ? !expiresAt
+                                    : picked === p.days && expiresAt === pickedAt;
+                            return (
+                                <button
+                                    aria-pressed={on}
+                                    className={`rounded-lg px-3 py-1.5 font-medium text-xs transition-colors ${on ? "seg-on" : "seg-off-subtle"}`}
+                                    key={p.label}
+                                    onClick={() => {
+                                        const at =
+                                            p.days === 0
+                                                ? ""
+                                                : format(
+                                                      addDays(new Date(), p.days),
+                                                      "yyyy-MM-dd'T'HH:mm"
+                                                  );
+                                        setPicked(p.days);
+                                        setPickedAt(at);
+                                        setExpiresAt(at);
+                                    }}
+                                    type="button"
+                                >
+                                    {p.label}
+                                </button>
+                            );
+                        })}
+                    </fieldset>
                     <DateTimePicker
                         min={new Date()}
                         onChange={setExpiresAt}
@@ -4048,15 +4805,21 @@ function EditUserDetailsModal({
                         value={expiresAt}
                     />
                     <p className="mt-2 text-muted text-xs">
-                        Leave empty for lifetime membership. User will lose access after this date.
+                        Pick a length or a date, or Lifetime to never expire. They lose access after
+                        this date.
                     </p>
-                </fieldset>
+                </div>
 
                 <div className="flex justify-end gap-3 border-default border-t pt-4">
                     <Button disabled={isLoading} onClick={onClose} variant="secondary">
                         Cancel
                     </Button>
-                    <Button isLoading={isLoading} onClick={handleSave} variant="primary">
+                    <Button
+                        data-save-window=""
+                        isLoading={isLoading}
+                        onClick={handleSave}
+                        variant="primary"
+                    >
                         Save Changes
                     </Button>
                 </div>

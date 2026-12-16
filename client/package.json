@@ -1,6 +1,6 @@
 {
   "name": "@slicksync/client",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "SlickSync web interface for household media, profiles, and settings.",
   "homepage": "https://github.com/RagnarLothbrok-Odin/slicksync#readme",
   "bugs": {
@@ -34,7 +34,7 @@
     "crypto-js": "^4.2.0",
     "date-fns": "^4.4.0",
     "framer-motion": "^14.6.0",
-    "next": "16.4.3",
+    "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-hot-toast": "^2.6.1",

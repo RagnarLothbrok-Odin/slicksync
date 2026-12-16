@@ -92,7 +92,10 @@ export function PersonalMediaDetailModal({
                 return metadata
                     ? {
                           ...metadata,
-                          cast: metadata.cast.map((person) => ({ ...person, tmdbId: null })),
+                          cast: (metadata.cast ?? []).map((person) => ({
+                              ...person,
+                              tmdbId: null,
+                          })),
                       }
                     : null;
             },

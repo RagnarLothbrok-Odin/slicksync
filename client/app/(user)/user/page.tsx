@@ -15,8 +15,10 @@ import {
     TvIcon,
 } from "@heroicons/react/24/outline";
 import { motion } from "framer-motion";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Avatar, Button } from "@/components/ui";
+import { HomeStatusBanners, signInAgainUrl } from "@/components/user/home/HomeStatusBanners";
+import { SetupCheckPopup } from "@/components/user/home/SetupCheckPopup";
 import { PersonalCalendar } from "@/components/user/PersonalCalendar";
 import { PersonalContinueWatching } from "@/components/user/PersonalContinueWatching";
 import { PersonalNowPlaying } from "@/components/user/PersonalNowPlaying";
@@ -25,6 +27,7 @@ import { RecentWatchHistory } from "@/components/user/RecentWatchHistory";
 import { readErrorMessage } from "@/lib/errors";
 import { useUserAuth, useUserAuthHeaders } from "@/lib/hooks/useUserAuth";
 import { providerTypeLabel } from "@/lib/providers";
+import type { HomeStatusResponse, SetupCheckResult } from "@/lib/user-api";
 import {
     type AtRiskStatus,
     getOwnScreenTime,
@@ -116,9 +119,43 @@ function StatCard({
 
 export default function UserHomePage() {
     const { preferences } = usePersonalPreferences();
-    const { userId, userInfo, provider } = useUserAuth();
+    const { userId, userInfo, provider, logout } = useUserAuth();
     const providerLabel = providerTypeLabel(provider);
     const { authKey, isReady } = useUserAuthHeaders();
+    const [home, setHome] = useState<HomeStatusResponse | null>(null);
+    useEffect(() => {
+        setHome(null);
+        if (!(isReady && userId && authKey)) {
+            return;
+        }
+        let active = true;
+        userSync
+            .getHomeStatus(userId, authKey)
+            .then((result) => {
+                if (active) {
+                    setHome(result);
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            active = false;
+        };
+    }, [isReady, userId, authKey]);
+    const handleSignInAgain = (app: string) => {
+        logout();
+        window.location.assign(signInAgainUrl(app));
+    };
+
+    const handleDismissNote = (id: string) => {
+        if (!userId) {
+            return;
+        }
+        setHome((prev) =>
+            prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== id) } : prev
+        );
+        userSync.dismissMessage(userId, id, authKey || undefined).catch(() => undefined);
+    };
+
     // Paused by a daily limit or bedtime: said at the top, so an empty stream
     // list in their app has its reason here. Looked at again every minute.
     const [paused, setPaused] = useState<{
@@ -192,9 +229,38 @@ export default function UserHomePage() {
         fetchData();
     }, [userId, authKey, isReady]);
 
+    const checkButton = useRef<HTMLButtonElement>(null);
+    const [checking, setChecking] = useState(false);
+    const [checkResult, setCheckResult] = useState<SetupCheckResult | null>(null);
+
+    // The setup check also starts a sync, so keep the two actions mutually exclusive.
+    const handleCheck = async () => {
+        if (!userId || syncing || checking) {
+            return;
+        }
+        setChecking(true);
+        setCheckResult(null);
+        setSyncMessage(null);
+        try {
+            setCheckResult(await userSync.checkSetup(userId, authKey || undefined));
+            userSync
+                .getHomeStatus(userId, authKey || undefined)
+                .then(setHome)
+                .catch(() => undefined);
+            userSync
+                .getAtRiskStatus(userId, authKey || undefined)
+                .then(setAtRiskStatus)
+                .catch(() => undefined);
+        } catch (err) {
+            setSyncMessage(readErrorMessage(err, "Setup check failed. Please try again."));
+        } finally {
+            setChecking(false);
+        }
+    };
+
     // Handle sync
     const handleSync = async () => {
-        if (!userId || syncing) {
+        if (!userId || syncing || checking) {
             return;
         }
 
@@ -298,6 +364,7 @@ export default function UserHomePage() {
                 </div>
                 <div className="flex min-w-0 flex-col items-start gap-2 sm:items-end">
                     <Button
+                        disabled={checking}
                         isLoading={syncing}
                         leftIcon={<ArrowPathIcon className="h-4 w-4" />}
                         onClick={handleSync}
@@ -305,6 +372,24 @@ export default function UserHomePage() {
                     >
                         {syncing ? "Syncing..." : "Sync Now"}
                     </Button>
+                    <Button
+                        disabled={syncing}
+                        isLoading={checking}
+                        onClick={handleCheck}
+                        ref={checkButton}
+                        type="button"
+                        variant="secondary"
+                    >
+                        Check my setup
+                    </Button>
+                    {checkResult && (
+                        <SetupCheckPopup
+                            anchorRef={checkButton}
+                            onClose={() => setCheckResult(null)}
+                            onSignInAgain={handleSignInAgain}
+                            result={checkResult}
+                        />
+                    )}
                     {syncMessage && (
                         <p
                             className={`text-xs ${syncMessage.includes("completed") ? "text-success" : "text-error"}`}
@@ -372,6 +457,11 @@ export default function UserHomePage() {
                 </motion.div>
             )}
 
+            <HomeStatusBanners
+                home={home}
+                onDismiss={handleDismissNote}
+                onSignInAgain={handleSignInAgain}
+            />
             {paused && (
                 <div
                     className="mb-6 flex items-center gap-3 rounded-xl border border-warning/40 px-4 py-3"
@@ -458,7 +548,7 @@ export default function UserHomePage() {
                                     ? activityData.todayAvailable === false
                                         ? "Unavailable"
                                         : (stats.episodesTodayCount ?? 0)
-                                    : `${stats.currentStreak} ${stats.currentStreak === 1 ? "day" : "days"}`
+                                    : `${stats.currentStreak ?? 0} ${stats.currentStreak === 1 ? "day" : "days"}`
                             }
                         />
                         <StatCard
@@ -538,7 +628,7 @@ export default function UserHomePage() {
                                     ? activityData.totalsAvailable === false
                                         ? "Unavailable"
                                         : (stats.episodesCount ?? 0)
-                                    : `${stats.longestStreak} ${stats.longestStreak === 1 ? "day" : "days"}`
+                                    : `${stats.longestStreak ?? 0} ${stats.longestStreak === 1 ? "day" : "days"}`
                             }
                         />
                     </div>

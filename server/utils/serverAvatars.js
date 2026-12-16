@@ -34,6 +34,7 @@ const {
     authorizationHeader,
     deviceIdFor,
     restrictsPrivateAddresses,
+    guardedFetch,
 } = require("../providers/jellyfinAuth");
 
 const AVATAR_DIR = path.join(process.cwd(), "data", "avatars");
@@ -452,7 +453,9 @@ async function pushJellyfin(prisma, decrypt, accountId, person, img) {
     const base = String(person.jellyfinServerUrl || "").replace(/\/+$/, "");
     const url = `${base}/UserImage?userId=${encodeURIComponent(person.jellyfinUserId)}`;
     const send = async (tok) => {
-        const res = await fetch(
+        // The address is one the person typed in: on a public instance it may
+        // not lead (or redirect) to this server's own network.
+        const res = await guardedFetch(
             url,
             img
                 ? {
@@ -526,20 +529,13 @@ async function pushAiostreams(prisma, decrypt, accountId, person, address) {
     };
     const config = await readConfig(access);
     const uuid = config.uuid || owner.aioConfigId;
-    config.jellyfin = config.jellyfin && typeof config.jellyfin === "object" ? config.jellyfin : {};
-    let target = null;
-    if (plainId(person.jellyfinUserId) === plainId(uuid)) {
-        config.jellyfin.primary =
-            config.jellyfin.primary && typeof config.jellyfin.primary === "object"
-                ? config.jellyfin.primary
-                : {};
-        target = config.jellyfin.primary;
-    } else {
-        target =
-            (Array.isArray(config.jellyfin.personas) ? config.jellyfin.personas : []).find(
-                (p) => personaUserId(uuid, p.id) === plainId(person.jellyfinUserId)
-            ) || null;
-    }
+    const { othersOf, ownerOf, tidyOwner } = require("./aioProfiles");
+    const target =
+        plainId(person.jellyfinUserId) === plainId(uuid)
+            ? ownerOf(config, { create: true })
+            : othersOf(config).find(
+                  (p) => personaUserId(uuid, p.id) === plainId(person.jellyfinUserId)
+              ) || null;
     if (!target) {
         throw fail(`${person.username} isn't a user in this AIOStreams configuration any more.`);
     }
@@ -548,9 +544,7 @@ async function pushAiostreams(prisma, decrypt, accountId, person, address) {
     } else {
         delete target.avatar;
     }
-    if (config.jellyfin.primary && !Object.keys(config.jellyfin.primary).length) {
-        delete config.jellyfin.primary;
-    }
+    tidyOwner(config);
     try {
         await noteOutsideChanges(prisma, owner, await readConfig(access));
     } catch {
@@ -593,7 +587,7 @@ async function pushAiometadata(prisma, decrypt, accountId, person, address) {
         );
         if (!user) {
             throw fail(
-                `${person.username} isn't a household user in this AIOMetadata configuration any more.`
+                `${person.username} isn't a profile in this AIOMetadata configuration any more.`
             );
         }
         if (address) {

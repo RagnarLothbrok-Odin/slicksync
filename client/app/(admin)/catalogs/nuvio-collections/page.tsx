@@ -31,12 +31,14 @@ import {
 import { MapPinIcon as MapPinIconSolid } from "@heroicons/react/24/solid";
 import { AnimatePresence, motion } from "framer-motion";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Breadcrumbs, Header } from "@/components/layout/Header";
 import { NebulaPageHeading } from "@/components/layout/NebulaTopbar";
 import { PageSection } from "@/components/layout/PageContainer";
 import { AvatarPickerModal } from "@/components/modals/AvatarPickerModal";
 import { HomeRowsEditor } from "@/components/nuvio/HomeRowsEditor";
+import { TVFocusable } from "@/components/tv/TVFocusable";
+import { TVPageProvider } from "@/components/tv/TVPageProvider";
 import {
     Badge,
     Button,
@@ -54,6 +56,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { ScrollRow } from "@/components/ui/ScrollRow";
 import { PasteCodeDialog, ShareCodeDialog } from "@/components/ui/ShareCodeDialog";
 import { toast } from "@/components/ui/Toast";
+import { NuvioCollectionsV2 } from "@/components/v2/NuvioCollectionsV2";
+import { V2MoreMenu } from "@/components/v2/V2Detail";
 import {
     api,
     type NuvioCatalogSource,
@@ -63,7 +67,9 @@ import {
     type StremioAddon,
     type User,
 } from "@/lib/api";
+import { useNameFolds, usePageDesign } from "@/lib/arrange";
 import { readErrorMessage } from "@/lib/errors";
+import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLayoutMode } from "@/lib/layout-mode";
 import { decodeShareCode, encodeNuvioCollectionsShareCode } from "@/lib/shareCodes";
 import { useDefaultViewMode } from "@/lib/viewMode";
@@ -266,6 +272,50 @@ type PreviewFolderItems = { id: string; type: string; name: string; poster: stri
 // the same structure) - drag reorder and the open-folder click coexist
 // safely because useSortableSensors' PointerSensor has an 8px activation
 // distance, so a plain click never crosses the threshold to start a drag.
+// TV: one D-pad stop around a button / input; OK calls the same handler the
+// click does. Renders its children untouched (no wrapper) off TV.
+function TV({
+    onEnter,
+    className,
+    off,
+    children,
+}: {
+    onEnter: () => void;
+    className?: string;
+    off?: boolean;
+    children: React.ReactNode;
+}) {
+    const isTV = useIsTV();
+    if (!isTV || off) {
+        return <>{children}</>;
+    }
+    return (
+        <TVFocusable className={className} onEnterPress={onEnter}>
+            {children}
+        </TVFocusable>
+    );
+}
+
+function TVField({
+    wrapClassName,
+    className = "",
+    ...rest
+}: React.InputHTMLAttributes<HTMLInputElement> & { wrapClassName?: string }) {
+    const isTV = useIsTV();
+    const ref = useRef<HTMLInputElement>(null);
+    const input = (
+        <input className={isTV ? `${className} w-full` : className} ref={ref} {...rest} />
+    );
+    if (!isTV) {
+        return input;
+    }
+    return (
+        <TVFocusable className={wrapClassName} onEnterPress={() => ref.current?.focus()}>
+            {input}
+        </TVFocusable>
+    );
+}
+
 function FolderTile({
     folder,
     previewItems,
@@ -293,7 +343,7 @@ function FolderTile({
         id: folder.id,
     });
     const style: React.CSSProperties = {
-        transform: CSS.Transform.toString(transform),
+        transform: CSS.Translate.toString(transform),
         transition: isDragging ? "none" : transition,
         zIndex: isDragging ? 50 : undefined,
     };
@@ -308,99 +358,108 @@ function FolderTile({
             ref={setNodeRef}
             style={style}
         >
-            <button
-                className="w-full overflow-hidden rounded-xl border border-default bg-subtle text-left transition-colors hover:border-primary/50"
-                onClick={onOpen}
-                type="button"
-                {...attributes}
-                {...listeners}
-            >
-                <div className="relative aspect-[4/3] bg-surface-hover">
-                    {heroPoster ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                            alt=""
-                            className="h-full w-full object-cover"
-                            height={450}
-                            src={heroPoster}
-                            width={600}
-                        />
-                    ) : sourceCount === 0 || items.length === 0 ? (
-                        <div className="flex h-full w-full items-center justify-center">
-                            {previewLoading ? (
-                                <div className="h-5 w-5 animate-spin rounded-full border-2 border-subtle border-t-transparent" />
-                            ) : (
-                                <FolderIcon className="h-8 w-8 text-subtle" />
-                            )}
-                        </div>
-                    ) : (
-                        <div className="flex h-full w-full items-center justify-center p-2 text-center text-subtle text-xs">
-                            {hero?.name}
-                        </div>
-                    )}
+            <TV onEnter={onOpen}>
+                <button
+                    className="w-full overflow-hidden rounded-xl border border-default bg-subtle text-left transition-colors hover:border-primary/50"
+                    onClick={onOpen}
+                    type="button"
+                    {...attributes}
+                    {...listeners}
+                >
+                    <div className="relative aspect-[4/3] bg-surface-hover">
+                        {heroPoster ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                                alt=""
+                                className="h-full w-full object-cover"
+                                height={300}
+                                src={heroPoster}
+                                width={200}
+                            />
+                        ) : sourceCount === 0 || items.length === 0 ? (
+                            <div className="flex h-full w-full items-center justify-center">
+                                {previewLoading ? (
+                                    <div className="h-5 w-5 animate-spin rounded-full border-2 border-subtle border-t-transparent" />
+                                ) : (
+                                    <FolderIcon className="h-8 w-8 text-subtle" />
+                                )}
+                            </div>
+                        ) : (
+                            <div className="flex h-full w-full items-center justify-center p-2 text-center text-subtle text-xs">
+                                {hero?.name}
+                            </div>
+                        )}
 
-                    {/* Hover overlay - explicit "Preview" label + icon, so the tile
+                        {/* Hover overlay - explicit "Preview" label + icon, so the tile
               unambiguously reads as clickable instead of relying on the
               cursor alone. */}
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/50">
-                        <div className="flex flex-col items-center gap-1.5 text-white opacity-0 transition-opacity group-hover:opacity-100">
-                            <EyeIcon className="h-6 w-6" />
-                            <span className="font-semibold text-xs">Preview</span>
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/50">
+                            <div className="flex flex-col items-center gap-1.5 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                                <EyeIcon className="h-6 w-6" />
+                                <span className="font-semibold text-xs">Preview</span>
+                            </div>
                         </div>
-                    </div>
 
-                    {/* Solid band (not just a gradient) so title/count stay readable
+                        {/* Solid band (not just a gradient) so title/count stay readable
               against any poster's own colors. */}
-                    <div className="absolute inset-x-0 bottom-0 bg-black/85 px-2.5 py-2">
-                        <p className="truncate font-semibold text-sm text-white">{folder.title}</p>
-                        <p className="flex items-center gap-1 text-white/80 text-xs">
-                            {sourceCount} source{sourceCount === 1 ? "" : "s"}
-                            {sourceCount === 0 ? (
-                                <span className="font-medium text-warning">
-                                    · won&apos;t appear in Nuvio yet
-                                </span>
-                            ) : (
-                                hasBrokenSource && (
+                        <div className="absolute inset-x-0 bottom-0 bg-black/85 px-2.5 py-2">
+                            <p className="truncate font-semibold text-sm text-white">
+                                {folder.title}
+                            </p>
+                            <p className="flex items-center gap-1 text-white/80 text-xs">
+                                {sourceCount} source{sourceCount === 1 ? "" : "s"}
+                                {sourceCount === 0 ? (
                                     <span className="font-medium text-warning">
-                                        · needs attention
+                                        · won&apos;t appear in Nuvio yet
                                     </span>
-                                )
-                            )}
-                        </p>
-                    </div>
+                                ) : (
+                                    hasBrokenSource && (
+                                        <span className="font-medium text-warning">
+                                            · needs attention
+                                        </span>
+                                    )
+                                )}
+                            </p>
+                        </div>
 
-                    {/* Always visible, not hover-only - a broken or missing source is
+                        {/* Always visible, not hover-only - a broken or missing source is
               worth noticing at a glance, same reasoning as the old tiny
               preview icon that got missed entirely. A folder with zero
               sources saves fine and round-trips through Nuvio's sync
               correctly, but Nuvio's own apps silently don't render an empty
               folder at all - confirmed live, so this needs to be at least as
               visible as a broken source, not a silent no-op. */}
-                    {(hasBrokenSource || sourceCount === 0) && (
-                        <div
-                            className="absolute top-1.5 left-1.5 rounded-lg bg-warning/90 p-1.5 text-black"
-                            title={
-                                sourceCount === 0
-                                    ? "This folder has no sources yet - it won't show up in Nuvio until you add at least one"
-                                    : "A source in this folder no longer resolves"
-                            }
-                        >
-                            <ExclamationTriangleIcon className="h-4 w-4" />
-                        </div>
-                    )}
-                </div>
-            </button>
-            <button
-                className="absolute top-1.5 right-1.5 rounded-lg bg-black/60 p-1.5 text-white opacity-0 transition-opacity hover:bg-error group-hover:opacity-100"
-                onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete();
-                }}
-                title="Delete folder"
-                type="button"
-            >
-                <TrashIcon className="h-4 w-4" />
-            </button>
+                        {(hasBrokenSource || sourceCount === 0) && (
+                            <div
+                                className="absolute top-1.5 left-1.5 rounded-lg bg-warning/90 p-1.5 text-black"
+                                title={
+                                    sourceCount === 0
+                                        ? "This folder has no sources yet - it won't show up in Nuvio until you add at least one"
+                                        : "A source in this folder no longer resolves"
+                                }
+                            >
+                                <ExclamationTriangleIcon className="h-4 w-4" />
+                            </div>
+                        )}
+                    </div>
+                </button>
+            </TV>
+            {/* Always showing, on every screen: a hover-only bin could not be
+          found on a phone or reached with a TV remote. */}
+            <span className="[&_button]:!p-1.5 [&_button]:!rounded-full [&_button]:!bg-black/65 [&_button]:!border-transparent [&_button]:!text-white absolute top-1.5 right-1.5">
+                <V2MoreMenu
+                    items={[
+                        { icon: <EyeIcon className="h-4 w-4" />, label: "Open", onClick: onOpen },
+                        {
+                            danger: true,
+                            icon: <TrashIcon className="h-4 w-4" />,
+                            label: "Delete folder",
+                            onClick: onDelete,
+                        },
+                    ]}
+                    label={`${folder.title} options`}
+                />
+            </span>
         </div>
     );
 }
@@ -453,32 +512,47 @@ function CollectionActionsMenu({
         onClick: () => void,
         opts?: { disabled?: boolean; danger?: boolean }
     ) => (
-        <button
-            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors disabled:pointer-events-none disabled:opacity-30 ${opts?.danger ? "text-error hover:bg-error/10" : "text-default hover:bg-surface-hover"}`}
-            disabled={opts?.disabled}
-            onClick={() => {
+        <TV
+            key={label}
+            off={opts?.disabled}
+            onEnter={() => {
                 onClick();
                 setOpen(false);
             }}
-            type="button"
         >
-            {icon}
-            {label}
-        </button>
+            <button
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors disabled:pointer-events-none disabled:opacity-30 ${opts?.danger ? "text-error hover:bg-error/10" : "text-default hover:bg-surface-hover"}`}
+                data-mh-item={opts?.danger ? "" : undefined}
+                disabled={opts?.disabled}
+                onClick={() => {
+                    onClick();
+                    setOpen(false);
+                }}
+                type="button"
+            >
+                {icon}
+                {label}
+            </button>
+        </TV>
     );
 
     return (
         <div className="relative shrink-0" ref={ref}>
-            <button
-                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-default"
-                onClick={() => setOpen((v) => !v)}
-                title="Collection actions"
-                type="button"
-            >
-                <EllipsisVerticalIcon className="h-5 w-5" />
-            </button>
+            <TV onEnter={() => setOpen((v) => !v)}>
+                <button
+                    className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-default"
+                    onClick={() => setOpen((v) => !v)}
+                    title="Collection actions"
+                    type="button"
+                >
+                    <EllipsisVerticalIcon className="h-5 w-5" />
+                </button>
+            </TV>
             {open && (
-                <div className="absolute top-full right-0 z-20 mt-1 w-56 rounded-xl border border-default bg-surface p-1.5 shadow-xl">
+                <div
+                    className="absolute top-full right-0 z-20 mt-1 w-56 rounded-xl border border-default bg-surface p-1.5 shadow-xl"
+                    data-mh-root=""
+                >
                     {item(
                         isPinned ? "Unpin from top" : "Pin to top of home screen",
                         isPinned ? (
@@ -592,10 +666,11 @@ function CollectionSection({
             etc - see FolderTile's own cover picker for that). Removed
             2026-08-05, not just restyled - a folder-level-only earlier
             pass here missed the actual ask twice before landing on this. */}
-                <input
+                <TVField
                     className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1.5 font-semibold text-base text-default hover:border-default focus:border-primary focus:outline-none"
                     onChange={(e) => onRename(e.target.value)}
                     value={collection.title}
+                    wrapClassName="flex-1 min-w-0"
                 />
                 <span className="mr-1 shrink-0 text-subtle text-xs">
                     {folders.length} folder{folders.length === 1 ? "" : "s"}
@@ -621,14 +696,16 @@ function CollectionSection({
             {folders.length === 0 ? (
                 <div className="rounded-xl border border-default border-dashed p-6 text-center">
                     <p className="mb-3 text-muted text-sm">No folders yet.</p>
-                    <Button
-                        leftIcon={<PlusIcon className="h-4 w-4" />}
-                        onClick={onAddFolder}
-                        size="sm"
-                        variant="secondary"
-                    >
-                        Add folder
-                    </Button>
+                    <TV className="inline-block" onEnter={onAddFolder}>
+                        <Button
+                            leftIcon={<PlusIcon className="h-4 w-4" />}
+                            onClick={onAddFolder}
+                            size="sm"
+                            variant="secondary"
+                        >
+                            Add folder
+                        </Button>
+                    </TV>
                 </div>
             ) : (
                 <DndContext
@@ -659,14 +736,16 @@ function CollectionSection({
                                     previewLoading={previewLoadingIds.has(folder.id)}
                                 />
                             ))}
-                            <button
-                                className="flex aspect-[4/3] flex-col items-center justify-center gap-1.5 rounded-xl border border-default border-dashed text-subtle transition-colors hover:border-primary/50 hover:text-default"
-                                onClick={onAddFolder}
-                                type="button"
-                            >
-                                <PlusIcon className="h-6 w-6" />
-                                <span className="font-medium text-xs">Add folder</span>
-                            </button>
+                            <TV onEnter={onAddFolder}>
+                                <button
+                                    className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-default border-dashed text-subtle transition-colors hover:border-primary/50 hover:text-default"
+                                    onClick={onAddFolder}
+                                    type="button"
+                                >
+                                    <PlusIcon className="h-6 w-6" />
+                                    <span className="font-medium text-xs">Add folder</span>
+                                </button>
+                            </TV>
                         </div>
                     </SortableContext>
                 </DndContext>
@@ -680,6 +759,13 @@ export default function NuvioCollectionsPage() {
     const fieldId1 = useId();
     const { layoutMode } = useLayoutMode();
     const router = useRouter();
+    // v2 page design (Themes → Layout → Page design); Classic stays as it is.
+    const { design } = usePageDesign();
+    // Themes -> Tap a name to fold: the whole row opens and closes a collection or folder.
+    const nameTap = useNameFolds().on;
+    const isTV = useIsTV();
+    const v2 = design === "v2" && !isTV;
+    const Wrapper = isTV ? TVPageProvider : Fragment;
     // Shared app-wide grid/list preference (Settings -> Themes), same hook
     // Activity/Addons/Users/etc. already use - defaults to 'grid' when unset.
     // Deliberately no page-level toggle for it here - it follows the global
@@ -1040,6 +1126,17 @@ export default function NuvioCollectionsPage() {
         }
     };
 
+    // A pop-up button outlives the render that made it, so it must call the
+    // newest save handler (one that sees the collections just staged), not the
+    // one captured when the pop-up appeared.
+    const saveRef = useRef(handleSave);
+    useEffect(() => {
+        saveRef.current = handleSave;
+    });
+    const saveFromToast = () => {
+        void saveRef.current();
+    };
+
     // --- Mutation helpers - always spread the existing object first so any
     // field this editor doesn't know about (pinToTop, viewMode, ...) survives
     // untouched. ---
@@ -1053,7 +1150,7 @@ export default function NuvioCollectionsPage() {
     // Export downloads exactly the array shape this profile's collections_json
     // holds; Import stages it into the local draft (fresh ids via
     // deepCopyCollection, same as "Copy to another profile") so it goes
-    // through the same review + Save button as any other change, rather than
+    // through the same review + Save button other change, rather than
     // writing straight to the backend unreviewed.
     const exportCollectionsJson = () => {
         const profile = profiles.find((p) => p.profile_index === selectedProfileIndex);
@@ -1093,9 +1190,10 @@ export default function NuvioCollectionsPage() {
                 throw new Error("No valid collections found in that file");
             }
             setCollections((prev) => [...prev, ...valid.map(deepCopyCollection)]);
-            toast.success(
-                `Imported ${valid.length} collection${valid.length === 1 ? "" : "s"} - review, then Save changes`
-            );
+            toast.info(`Imported ${valid.length} collection${valid.length === 1 ? "" : "s"}`, {
+                actions: [{ label: "Save changes", onClick: saveFromToast }],
+                line: "Save to send them to Nuvio.",
+            });
         } catch (e) {
             toast.error(readErrorMessage(e, "That file isn't valid Collections JSON"));
         }
@@ -1119,9 +1217,12 @@ export default function NuvioCollectionsPage() {
         }
         setCollections((prev) => [...prev, { folders, id: newId(), title: GENRE_TEMPLATE.title }]);
         setTemplatesOpen(false);
-        toast.success(
-            `Added "${GENRE_TEMPLATE.title}" (${folders.length} of ${GENRE_TEMPLATE.genres.length} folders matched)`
-        );
+        const matched = `${folders.length} of ${GENRE_TEMPLATE.genres.length} folders matched your addons.`;
+        if (folders.length < GENRE_TEMPLATE.genres.length) {
+            toast.warning(`Added ${GENRE_TEMPLATE.title}`, { line: matched });
+        } else {
+            toast.success(`Added ${GENRE_TEMPLATE.title}`, { line: matched });
+        }
     };
 
     const updateCollection = (id: string, patch: Partial<NuvioCollection>) => {
@@ -1303,7 +1404,7 @@ export default function NuvioCollectionsPage() {
                 if (traxEnabled === false) {
                     await api.setTraxAddon(selectedUserId, true);
                 }
-                toast.success("Installing the SlickTrax Addon on the account (one sync)...");
+                toast.info("Adding the SlickTrax addon", { line: "This takes one sync." });
                 await api.syncUser(selectedUserId);
                 setTraxEnabled(true);
                 try {
@@ -1329,9 +1430,10 @@ export default function NuvioCollectionsPage() {
                 });
             }
             setPickerTarget(null);
-            toast.success(
-                `Linked "${list.name}" - press Save changes to push it. From then on the folder follows the catalog automatically`
-            );
+            toast.info(`Linked ${list.name}`, {
+                actions: [{ label: "Save changes", onClick: saveFromToast }],
+                line: "Save to send it to Nuvio; after that it keeps itself up to date.",
+            });
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Could not link that catalog");
         } finally {
@@ -1479,9 +1581,13 @@ export default function NuvioCollectionsPage() {
             );
             const n = alarm.kind === "layout" ? (r.restoredItems ?? 0) : (r.restoredCount ?? 0);
             toast.success(
-                alarm.kind === "layout"
-                    ? `Restored the home-row layout (${n} row${n === 1 ? "" : "s"}) from the last good snapshot`
-                    : `Restored ${n} collection${n === 1 ? "" : "s"} from the last good snapshot`
+                alarm.kind === "layout" ? "Home-row layout restored" : "Collections restored",
+                {
+                    line:
+                        alarm.kind === "layout"
+                            ? `${n} row${n === 1 ? "" : "s"} back from the last good snapshot.`
+                            : `${n} collection${n === 1 ? "" : "s"} back from the last good snapshot.`,
+                }
             );
             loadGuardAlarms();
             // If the restored profile is on screen, reload it so the grid shows
@@ -1500,7 +1606,7 @@ export default function NuvioCollectionsPage() {
         setGuardBusy(`${alarm.kind}:${alarm.userId}:${alarm.profileId}`);
         try {
             await api.acceptCollectionsState(alarm.userId, alarm.profileId, alarm.kind);
-            toast.success("Current state accepted as the new baseline");
+            toast.success("Current state accepted", { line: "It’s now the baseline." });
             loadGuardAlarms();
         } catch (e) {
             toast.error(readErrorMessage(e, "Accept failed"));
@@ -1652,9 +1758,9 @@ export default function NuvioCollectionsPage() {
             const targetName =
                 profiles.find((p) => p.profile_index === targetProfileIndex)?.name ||
                 `Profile ${targetProfileIndex}`;
-            toast.success(
-                `Home-row layout copied to ${targetName} (${r.copiedItems} row${r.copiedItems === 1 ? "" : "s"})`
-            );
+            toast.success(`Home-row layout copied to ${targetName}`, {
+                line: `${r.copiedItems} row${r.copiedItems === 1 ? "" : "s"} copied.`,
+            });
             setHomeRowsMenuOpen(false);
         } catch (e) {
             toast.error(readErrorMessage(e, "Failed to copy the home-row layout"));
@@ -1666,26 +1772,30 @@ export default function NuvioCollectionsPage() {
     // --- Layout ---
 
     const backButton = (
-        <Button
-            leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
-            onClick={() => router.push("/catalogs")}
-            size="sm"
-            variant="ghost"
-        >
-            Back
-        </Button>
+        <TV onEnter={() => router.push("/catalogs")}>
+            <Button
+                leftIcon={<ArrowLeftIcon className="h-4 w-4" />}
+                onClick={() => router.push("/catalogs")}
+                size="sm"
+                variant="ghost"
+            >
+                Back
+            </Button>
+        </TV>
     );
 
     const saveAction = (
-        <Button
-            disabled={!isDirty || selectedProfileIndex === null}
-            isLoading={saving}
-            onClick={handleSave}
-            size="sm"
-            variant="primary"
-        >
-            Save changes
-        </Button>
+        <TV off={!isDirty || selectedProfileIndex === null} onEnter={handleSave}>
+            <Button
+                disabled={!isDirty || selectedProfileIndex === null}
+                isLoading={saving}
+                onClick={handleSave}
+                size="sm"
+                variant="primary"
+            >
+                Save changes
+            </Button>
+        </TV>
     );
 
     const detailActions = (
@@ -1696,11 +1806,11 @@ export default function NuvioCollectionsPage() {
     );
 
     return (
-        <>
+        <Wrapper>
             {layoutMode !== "nebula" && (
                 <Header
-                    actions={detailActions}
-                    subtitle="Organize a Nuvio account's own home-screen collections"
+                    actions={v2 ? backButton : detailActions}
+                    subtitle={v2 ? "" : "Organize a Nuvio account's own home-screen collections"}
                     title={
                         <Breadcrumbs
                             className="font-semibold text-xl"
@@ -1722,980 +1832,1354 @@ export default function NuvioCollectionsPage() {
                             : undefined
                     }
                 >
-                    {layoutMode === "nebula" && (
-                        <NebulaPageHeading
-                            actions={selectedProfileIndex === null ? undefined : saveAction}
-                            leading={backButton}
-                            subtitle="Organize a Nuvio account's own home-screen collections"
-                            title="Nuvio Collections"
-                        />
-                    )}
+                    {layoutMode === "nebula" &&
+                        (v2 ? (
+                            <NebulaPageHeading leading={backButton} title="Catalogs" />
+                        ) : (
+                            <NebulaPageHeading
+                                actions={selectedProfileIndex === null ? undefined : saveAction}
+                                leading={backButton}
+                                subtitle="Organize a Nuvio account's own home-screen collections"
+                                title="Nuvio Collections"
+                            />
+                        ))}
 
                     {guardBanner}
 
-                    <PageSection>
-                        {/* Grid of Nuvio-connected users, same card-grid pattern as
+                    {v2 && (
+                        <>
+                            <input
+                                accept="application/json"
+                                className="hidden"
+                                onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) {
+                                        handleImportFile(file);
+                                    }
+                                    e.target.value = "";
+                                }}
+                                ref={importFileInputRef}
+                                type="file"
+                            />
+                            <NuvioCollectionsV2
+                                brokenFolderIds={brokenFolderIds}
+                                collections={collections}
+                                collectionsLoading={collectionsLoading}
+                                describeSource={describeSource}
+                                editor={
+                                    homeRowsEditorOpen &&
+                                    selectedUserId &&
+                                    selectedProfileIndex !== null ? (
+                                        <HomeRowsEditor
+                                            onDone={() => setHomeRowsEditorOpen(false)}
+                                            profileId={selectedProfileIndex}
+                                            profileName={
+                                                profiles.find(
+                                                    (p) => p.profile_index === selectedProfileIndex
+                                                )?.name || `Profile ${selectedProfileIndex}`
+                                            }
+                                            userId={selectedUserId}
+                                        />
+                                    ) : null
+                                }
+                                hasCollections={collections.length > 0}
+                                homeRowsArmed={homeRowsArmed}
+                                homeRowsBusy={homeRowsBusy}
+                                isDirty={isDirty}
+                                nuvioUsers={nuvioUsers}
+                                onAddCollection={addCollection}
+                                onAddFolder={addFolder}
+                                onCopyCollection={(c) => setCopyTarget(c)}
+                                onCopyRows={(idx) => {
+                                    const arming = homeRowsArmed !== idx;
+                                    copyHomeRows(idx);
+                                    if (arming) {
+                                        toast.info("Choose it again to overwrite", {
+                                            line: "Open ⋯ and pick the same profile within 5 seconds.",
+                                        });
+                                    }
+                                }}
+                                onCreateCode={openShareCode}
+                                onDeleteCollection={(id) =>
+                                    setDeleting({ collectionId: id, kind: "collection" })
+                                }
+                                onDeleteFolder={(collectionId, folderId) =>
+                                    setDeleting({ collectionId, folderId, kind: "folder" })
+                                }
+                                onEditRows={() => setHomeRowsEditorOpen(true)}
+                                onExport={exportCollectionsJson}
+                                onFolderDragEnd={handleFolderDragEnd}
+                                onImport={() => importFileInputRef.current?.click()}
+                                onOpenFolder={(collectionId, folderId) => {
+                                    setFolderDetail({ collectionId, folderId });
+                                    setFolderDetailTab("sources");
+                                }}
+                                onPasteCode={() => setShowPasteCode(true)}
+                                onPreview={(c) => setPreviewCollection(c)}
+                                onRename={(id, title) => updateCollection(id, { title })}
+                                onReorder={reorderCollection}
+                                onSave={handleSave}
+                                onSelectProfile={handleSelectProfile}
+                                onSelectUser={handleSelectUser}
+                                onTemplates={() => setTemplatesOpen(true)}
+                                onTips={() => setTipsInfoOpen(true)}
+                                onTogglePin={(c) =>
+                                    updateCollection(c.id, { pinToTop: !c.pinToTop })
+                                }
+                                onWhere={() => setImportExportInfoOpen(true)}
+                                otherProfiles={otherProfiles}
+                                previewByFolder={previewByFolder}
+                                previewLoadingIds={previewLoadingIds}
+                                profiles={profiles}
+                                profilesLoading={profilesLoading}
+                                saving={saving}
+                                selectedProfileIndex={selectedProfileIndex}
+                                selectedUser={selectedUser}
+                                selectedUserId={selectedUserId}
+                                usersLoading={usersLoading}
+                            />
+                        </>
+                    )}
+
+                    {!v2 && (
+                        <PageSection>
+                            {/* Grid of Nuvio-connected users, same card-grid pattern as
               Users/Groups, instead of a dropdown - picking an account you
               manage shouldn't feel different here than anywhere else in
               the app. Once one's picked, collapses to a compact summary
               strip (avatar + name + Switch account) so the page doesn't
               keep spending a full grid's worth of vertical space once
               you're actually working on that account's collections. */}
-                        {selectedUserId ? (
-                            <Card className="mb-6" padding="lg">
-                                <div className="flex flex-wrap items-end gap-3">
-                                    <button
-                                        className="flex items-center gap-3 rounded-xl pr-3 text-left transition-colors hover:bg-surface-hover"
-                                        onClick={() => handleSelectUser("")}
-                                        title="Switch account"
-                                        type="button"
-                                    >
-                                        <Avatar
-                                            colorIndex={selectedUser?.colorIndex}
-                                            email={selectedUser?.email}
-                                            name={
-                                                selectedUser?.name ||
-                                                selectedUser?.email ||
-                                                selectedUserId
-                                            }
-                                            size="md"
-                                            src={selectedUser?.avatarUrl || undefined}
-                                            useGravatar={selectedUser?.useGravatar}
-                                        />
-                                        <div className="min-w-0">
-                                            <p className="truncate font-medium text-default text-sm">
-                                                {selectedUser?.name ||
-                                                    selectedUser?.email ||
-                                                    selectedUserId}
-                                            </p>
-                                            <p className="text-primary text-xs">Switch account</p>
-                                        </div>
-                                    </button>
-
-                                    {(profiles.length > 1 || profilesLoading) && (
-                                        <fieldset
-                                            aria-labelledby={`${groupLabelId1}-1`}
-                                            className="mx-0 min-w-0 border-0 p-0"
-                                        >
-                                            <p
-                                                className="mb-1.5 block font-medium text-muted text-xs"
-                                                id={`${groupLabelId1}-1`}
-                                            >
-                                                Profile
-                                            </p>
-                                            {profilesLoading ? (
-                                                <div className="flex gap-2">
-                                                    {Array.from({ length: 3 }).map((_, i) => (
-                                                        <div
-                                                            className="h-9 w-24 animate-pulse rounded-lg bg-surface-hover"
-                                                            key={i}
-                                                        />
-                                                    ))}
-                                                </div>
-                                            ) : (
-                                                <div className="flex flex-wrap gap-2">
-                                                    {profiles.map((p) => (
-                                                        <button
-                                                            className={`flex items-center gap-2 rounded-lg border py-1.5 pr-3 pl-1.5 text-sm transition-colors ${
-                                                                selectedProfileIndex ===
-                                                                p.profile_index
-                                                                    ? "border-primary bg-primary/10 text-default"
-                                                                    : "border-default bg-subtle text-subtle hover:bg-surface-hover hover:text-default"
-                                                            }`}
-                                                            key={p.profile_index}
-                                                            onClick={() =>
-                                                                handleSelectProfile(
-                                                                    selectedUserId,
-                                                                    p.profile_index
-                                                                )
-                                                            }
-                                                            type="button"
-                                                        >
-                                                            <span
-                                                                className="h-5 w-5 shrink-0 rounded-full"
-                                                                style={{
-                                                                    backgroundColor:
-                                                                        p.avatar_color_hex ||
-                                                                        "var(--color-surface-hover)",
-                                                                }}
-                                                            />
-                                                            <span
-                                                                className="truncate"
-                                                                style={{ maxWidth: "120px" }}
-                                                            >
-                                                                {p.name ||
-                                                                    `Profile ${p.profile_index}`}
-                                                            </span>
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                            )}
-                                        </fieldset>
-                                    )}
-
-                                    {selectedUser && (
-                                        <Badge className="mb-2.5" size="sm" variant="nuvio">
-                                            Nuvio
-                                        </Badge>
-                                    )}
-                                </div>
-                            </Card>
-                        ) : (
-                            <Card className="mb-6" padding="lg">
-                                <h3 className="mb-3 block font-medium text-muted text-xs">
-                                    Nuvio account
-                                </h3>
-                                {usersLoading ? (
-                                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                                        {Array.from({ length: 4 }).map((_, i) => (
-                                            <div
-                                                className="h-20 animate-pulse rounded-xl bg-surface-hover"
-                                                key={i}
-                                            />
-                                        ))}
-                                    </div>
-                                ) : nuvioUsers.length === 0 ? (
-                                    <p className="text-subtle text-xs">
-                                        No Nuvio-connected users yet.
-                                    </p>
-                                ) : (
-                                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                                        {nuvioUsers.map((u) => (
+                            {selectedUserId ? (
+                                <Card className="mb-6" padding="lg">
+                                    <div className="flex flex-wrap items-end gap-3">
+                                        <TV onEnter={() => handleSelectUser("")}>
                                             <button
-                                                className="flex items-center gap-3 rounded-xl border border-default bg-subtle p-3 text-left transition-colors hover:border-primary/50 hover:bg-surface-hover"
-                                                key={u.id}
-                                                onClick={() => handleSelectUser(u.id)}
+                                                className="flex items-center gap-3 rounded-xl pr-3 text-left transition-colors hover:bg-surface-hover"
+                                                onClick={() => handleSelectUser("")}
+                                                title="Switch account"
                                                 type="button"
                                             >
                                                 <Avatar
-                                                    colorIndex={u.colorIndex}
-                                                    email={u.email}
-                                                    name={u.name || u.email || u.id}
+                                                    colorIndex={selectedUser?.colorIndex}
+                                                    email={selectedUser?.email}
+                                                    name={
+                                                        selectedUser?.name ||
+                                                        selectedUser?.email ||
+                                                        selectedUserId
+                                                    }
                                                     size="md"
-                                                    src={u.avatarUrl || undefined}
-                                                    useGravatar={u.useGravatar}
+                                                    src={selectedUser?.avatarUrl || undefined}
+                                                    useGravatar={selectedUser?.useGravatar}
                                                 />
                                                 <div className="min-w-0">
                                                     <p className="truncate font-medium text-default text-sm">
-                                                        {u.name || u.email || u.id}
+                                                        {selectedUser?.name ||
+                                                            selectedUser?.email ||
+                                                            selectedUserId}
                                                     </p>
-                                                    {u.email && u.name && (
-                                                        <p className="truncate text-subtle text-xs">
-                                                            {u.email}
-                                                        </p>
-                                                    )}
-                                                    <Badge
-                                                        className="mt-1"
-                                                        size="sm"
-                                                        variant="nuvio"
-                                                    >
-                                                        Nuvio
-                                                    </Badge>
+                                                    <p className="text-primary text-xs">
+                                                        Switch account
+                                                    </p>
                                                 </div>
                                             </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </Card>
-                        )}
+                                        </TV>
 
-                        {/* Home-row editing is a VIEW on this page, not a dialog - the
+                                        {(profiles.length > 1 || profilesLoading) && (
+                                            <div>
+                                                <span className="mb-1.5 block font-medium text-muted text-xs">
+                                                    Profile
+                                                </span>
+                                                {profilesLoading ? (
+                                                    <div className="flex gap-2">
+                                                        {Array.from({ length: 3 }).map((_, i) => (
+                                                            <div
+                                                                className="skeleton-fill h-9 w-24 rounded-lg"
+                                                                key={i}
+                                                            />
+                                                        ))}
+                                                    </div>
+                                                ) : (
+                                                    <div className="flex flex-wrap gap-2">
+                                                        {profiles.map((p) => (
+                                                            <TV
+                                                                key={p.profile_index}
+                                                                onEnter={() =>
+                                                                    handleSelectProfile(
+                                                                        selectedUserId,
+                                                                        p.profile_index
+                                                                    )
+                                                                }
+                                                            >
+                                                                <button
+                                                                    className={`flex items-center gap-2 rounded-lg border py-1.5 pr-3 pl-1.5 text-sm transition-colors ${
+                                                                        selectedProfileIndex ===
+                                                                        p.profile_index
+                                                                            ? "border-primary bg-primary/10 text-default"
+                                                                            : "border-default bg-subtle text-subtle hover:bg-surface-hover hover:text-default"
+                                                                    }`}
+                                                                    onClick={() =>
+                                                                        handleSelectProfile(
+                                                                            selectedUserId,
+                                                                            p.profile_index
+                                                                        )
+                                                                    }
+                                                                    type="button"
+                                                                >
+                                                                    <span
+                                                                        className="h-5 w-5 shrink-0 rounded-full"
+                                                                        style={{
+                                                                            backgroundColor:
+                                                                                p.avatar_color_hex ||
+                                                                                "var(--color-surface-hover)",
+                                                                        }}
+                                                                    />
+                                                                    <span
+                                                                        className="truncate"
+                                                                        style={{
+                                                                            maxWidth: "120px",
+                                                                        }}
+                                                                    >
+                                                                        {p.name ||
+                                                                            `Profile ${p.profile_index}`}
+                                                                    </span>
+                                                                </button>
+                                                            </TV>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {selectedUser && (
+                                            <Badge className="mb-2.5" size="sm" variant="nuvio">
+                                                Nuvio
+                                            </Badge>
+                                        )}
+                                    </div>
+                                </Card>
+                            ) : (
+                                <Card className="mb-6" padding="lg">
+                                    <span className="mb-3 block font-medium text-muted text-xs">
+                                        Nuvio account
+                                    </span>
+                                    {usersLoading ? (
+                                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                                            {Array.from({ length: 4 }).map((_, i) => (
+                                                <div
+                                                    className="skeleton-fill h-20 rounded-xl"
+                                                    key={i}
+                                                />
+                                            ))}
+                                        </div>
+                                    ) : nuvioUsers.length === 0 ? (
+                                        <p className="text-subtle text-xs">
+                                            No Nuvio-connected users yet.
+                                        </p>
+                                    ) : (
+                                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                                            {nuvioUsers.map((u) => (
+                                                <TV
+                                                    key={u.id}
+                                                    onEnter={() => handleSelectUser(u.id)}
+                                                >
+                                                    <button
+                                                        className="flex w-full items-center gap-3 rounded-xl border border-default bg-subtle p-3 text-left transition-colors hover:border-primary/50 hover:bg-surface-hover"
+                                                        onClick={() => handleSelectUser(u.id)}
+                                                        type="button"
+                                                    >
+                                                        <Avatar
+                                                            colorIndex={u.colorIndex}
+                                                            email={u.email}
+                                                            name={u.name || u.email || u.id}
+                                                            size="md"
+                                                            src={u.avatarUrl || undefined}
+                                                            useGravatar={u.useGravatar}
+                                                        />
+                                                        <div className="min-w-0">
+                                                            <p className="truncate font-medium text-default text-sm">
+                                                                {u.name || u.email || u.id}
+                                                            </p>
+                                                            {u.email && u.name && (
+                                                                <p className="truncate text-subtle text-xs">
+                                                                    {u.email}
+                                                                </p>
+                                                            )}
+                                                            <Badge
+                                                                className="mt-1"
+                                                                size="sm"
+                                                                variant="nuvio"
+                                                            >
+                                                                Nuvio
+                                                            </Badge>
+                                                        </div>
+                                                    </button>
+                                                </TV>
+                                            ))}
+                                        </div>
+                                    )}
+                                </Card>
+                            )}
+
+                            {/* Home-row editing is a VIEW on this page, not a dialog - the
               same account -> profile -> content progression the collections
               flow already uses, so it inherits the page's header, profile
               strip and back behaviour instead of stacking a modal over
               them (user's call). */}
-                        {selectedProfileIndex !== null && homeRowsEditorOpen && selectedUserId && (
-                            <HomeRowsEditor
-                                onDone={() => setHomeRowsEditorOpen(false)}
-                                profileId={selectedProfileIndex}
-                                profileName={
-                                    profiles.find((p) => p.profile_index === selectedProfileIndex)
-                                        ?.name || `Profile ${selectedProfileIndex}`
-                                }
-                                userId={selectedUserId}
-                            />
-                        )}
+                            {selectedProfileIndex !== null &&
+                                homeRowsEditorOpen &&
+                                selectedUserId && (
+                                    <HomeRowsEditor
+                                        onDone={() => setHomeRowsEditorOpen(false)}
+                                        profileId={selectedProfileIndex}
+                                        profileName={
+                                            profiles.find(
+                                                (p) => p.profile_index === selectedProfileIndex
+                                            )?.name || `Profile ${selectedProfileIndex}`
+                                        }
+                                        userId={selectedUserId}
+                                    />
+                                )}
 
-                        {selectedProfileIndex !== null &&
-                            !homeRowsEditorOpen &&
-                            (collectionsLoading ? (
-                                <div className="space-y-3">
-                                    {[...new Array(3)].map((_, i) => (
-                                        <div
-                                            className="h-16 animate-pulse rounded-xl bg-surface-hover"
-                                            key={i}
-                                        />
-                                    ))}
-                                </div>
-                            ) : (
-                                <>
-                                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                                        <div className="flex items-center gap-1.5">
-                                            <p className="text-muted text-sm">
-                                                {collections.length} collection
-                                                {collections.length === 1 ? "" : "s"}
-                                                {isDirty && (
-                                                    <span className="ml-2 text-warning">
-                                                        (unsaved changes)
-                                                    </span>
-                                                )}
-                                            </p>
-                                            {/* Both "?" buttons on this page (this one and Export &
+                            {selectedProfileIndex !== null &&
+                                !homeRowsEditorOpen &&
+                                (collectionsLoading ? (
+                                    <div className="space-y-3">
+                                        {[...new Array(3)].map((_, i) => (
+                                            <div
+                                                className="skeleton-fill h-16 rounded-xl"
+                                                key={i}
+                                            />
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <>
+                                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex items-center gap-1.5">
+                                                <p className="text-muted text-sm">
+                                                    {collections.length} collection
+                                                    {collections.length === 1 ? "" : "s"}
+                                                    {isDirty && (
+                                                        <span className="ml-2 text-warning">
+                                                            (unsaved changes)
+                                                        </span>
+                                                    )}
+                                                </p>
+                                                {/* Both "?" buttons on this page (this one and Export &
                         Import's below) went unnoticed for a long time per
                         real feedback - a soft primary-color glow, same
                         visual language the logo badge already uses
                         elsewhere, makes them read as "worth a tap" instead
                         of blending into the muted icon row around them. */}
-                                            <button
-                                                className="rounded-lg p-1.5 text-primary transition-colors hover:bg-surface-hover hover:text-default"
-                                                onClick={() => setTipsInfoOpen(true)}
-                                                style={{
-                                                    boxShadow:
-                                                        "0 0 0 1px color-mix(in srgb, var(--color-primary) 45%, transparent), 0 0 10px -1px var(--color-primary)",
-                                                }}
-                                                title="Tips"
-                                                type="button"
-                                            >
-                                                <QuestionMarkCircleIcon className="h-4 w-4" />
-                                            </button>
-                                        </div>
-                                        <div className="flex items-center gap-2">
-                                            <input
-                                                accept="application/json"
-                                                className="hidden"
-                                                onChange={(e) => {
-                                                    const file = e.target.files?.[0];
-                                                    if (file) {
-                                                        handleImportFile(file);
-                                                    }
-                                                    e.target.value = "";
-                                                }}
-                                                ref={importFileInputRef}
-                                                type="file"
-                                            />
-                                            <div
-                                                className="flex items-center gap-2"
-                                                ref={toolbarMenusRef}
-                                            >
-                                                {/* Nine separate controls had accumulated here (user
+                                                <TV onEnter={() => setTipsInfoOpen(true)}>
+                                                    <button
+                                                        className="rounded-lg p-1.5 text-primary transition-colors hover:bg-surface-hover hover:text-default"
+                                                        onClick={() => setTipsInfoOpen(true)}
+                                                        style={{
+                                                            boxShadow:
+                                                                "0 0 0 1px color-mix(in srgb, var(--color-primary) 45%, transparent), 0 0 10px -1px var(--color-primary)",
+                                                        }}
+                                                        title="Tips"
+                                                        type="button"
+                                                    >
+                                                        <QuestionMarkCircleIcon className="h-4 w-4" />
+                                                    </button>
+                                                </TV>
+                                            </div>
+                                            <div className="flex items-center gap-2">
+                                                <input
+                                                    accept="application/json"
+                                                    className="hidden"
+                                                    onChange={(e) => {
+                                                        const file = e.target.files?.[0];
+                                                        if (file) {
+                                                            handleImportFile(file);
+                                                        }
+                                                        e.target.value = "";
+                                                    }}
+                                                    ref={importFileInputRef}
+                                                    type="file"
+                                                />
+                                                <div
+                                                    className="flex items-center gap-2"
+                                                    ref={toolbarMenusRef}
+                                                >
+                                                    {/* Nine separate controls had accumulated here (user
                         feedback). The related ones now live behind two
                         menus - everything that moves a layout in or out of
                         this profile under "Transfer", everything about the
                         home-screen rows under "Home rows" - leaving the two
                         genuinely primary actions visible. */}
-                                                <div className="relative">
-                                                    <Button
-                                                        leftIcon={
-                                                            <ArrowUpTrayIcon className="h-4 w-4" />
-                                                        }
-                                                        onClick={() => {
-                                                            setTransferMenuOpen((v) => !v);
-                                                            setHomeRowsMenuOpen(false);
-                                                        }}
-                                                        size="sm"
-                                                        variant="ghost"
-                                                    >
-                                                        Transfer
-                                                    </Button>
-                                                    {transferMenuOpen && (
-                                                        <div
-                                                            className="absolute top-full right-0 z-20 mt-2 min-w-[240px] rounded-2xl p-1.5"
-                                                            style={{
-                                                                background:
-                                                                    "linear-gradient(180deg, rgba(12,8,4,0.98), rgba(24,14,4,0.98))",
-                                                                border: "1.5px solid rgba(255,152,0,0.55)",
-                                                                boxShadow:
-                                                                    "0 12px 32px -8px rgba(0,0,0,0.8), 0 0 20px -6px rgba(255,152,0,0.45)",
+                                                    <div className="relative">
+                                                        <TV
+                                                            onEnter={() => {
+                                                                setTransferMenuOpen((v) => !v);
+                                                                setHomeRowsMenuOpen(false);
                                                             }}
                                                         >
-                                                            <p
-                                                                className="px-3 pt-1.5 pb-1 font-semibold text-[10px] uppercase tracking-wider"
-                                                                style={{
-                                                                    color: "rgba(255,152,0,0.75)",
-                                                                }}
-                                                            >
-                                                                As a file
-                                                            </p>
-                                                            <button
-                                                                className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10"
+                                                            <Button
+                                                                leftIcon={
+                                                                    <ArrowUpTrayIcon className="h-4 w-4" />
+                                                                }
                                                                 onClick={() => {
-                                                                    setTransferMenuOpen(false);
-                                                                    importFileInputRef.current?.click();
+                                                                    setTransferMenuOpen((v) => !v);
+                                                                    setHomeRowsMenuOpen(false);
                                                                 }}
-                                                                style={{
-                                                                    color: "rgb(226,232,240)",
-                                                                }}
-                                                                type="button"
+                                                                size="sm"
+                                                                variant="ghost"
                                                             >
-                                                                Import from JSON…
-                                                            </button>
-                                                            <button
-                                                                className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10 disabled:opacity-40"
-                                                                disabled={collections.length === 0}
-                                                                onClick={() => {
-                                                                    setTransferMenuOpen(false);
-                                                                    exportCollectionsJson();
-                                                                }}
+                                                                Transfer
+                                                            </Button>
+                                                        </TV>
+                                                        {transferMenuOpen && (
+                                                            <div
+                                                                className="absolute top-full right-0 z-20 mt-2 min-w-[240px] rounded-2xl p-1.5"
+                                                                data-mh-root=""
                                                                 style={{
-                                                                    color: "rgb(226,232,240)",
-                                                                }}
-                                                                type="button"
-                                                            >
-                                                                Export as JSON
-                                                            </button>
-                                                            <p
-                                                                className="mt-1 px-3 pt-2 pb-1 font-semibold text-[10px] uppercase tracking-wider"
-                                                                style={{
-                                                                    color: "rgba(255,152,0,0.75)",
+                                                                    background:
+                                                                        "linear-gradient(180deg, rgba(12,8,4,0.98), rgba(24,14,4,0.98))",
+                                                                    border: "1.5px solid rgba(255,152,0,0.55)",
+                                                                    boxShadow:
+                                                                        "0 12px 32px -8px rgba(0,0,0,0.8), 0 0 20px -6px rgba(255,152,0,0.45)",
                                                                 }}
                                                             >
-                                                                As a share code
-                                                            </p>
-                                                            <button
-                                                                className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10"
-                                                                onClick={() => {
-                                                                    setTransferMenuOpen(false);
-                                                                    setShowPasteCode(true);
-                                                                }}
-                                                                style={{
-                                                                    color: "rgb(226,232,240)",
-                                                                }}
-                                                                type="button"
-                                                            >
-                                                                Paste a code…
-                                                            </button>
-                                                            <button
-                                                                className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10 disabled:opacity-40"
-                                                                disabled={collections.length === 0}
-                                                                onClick={() => {
-                                                                    setTransferMenuOpen(false);
-                                                                    openShareCode();
-                                                                }}
-                                                                style={{
-                                                                    color: "rgb(226,232,240)",
-                                                                }}
-                                                                type="button"
-                                                            >
-                                                                Create a code…
-                                                            </button>
-                                                            <button
-                                                                className="mt-1 w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10"
-                                                                onClick={() => {
-                                                                    setTransferMenuOpen(false);
-                                                                    setImportExportInfoOpen(true);
-                                                                }}
-                                                                style={{
-                                                                    color: "rgb(147,197,253)",
-                                                                }}
-                                                                type="button"
-                                                            >
-                                                                Where do I use these?
-                                                            </button>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                                <div className="relative">
-                                                    {/* Given the same lockup treatment as the Nuvio
+                                                                <p
+                                                                    className="px-3 pt-1.5 pb-1 font-semibold text-[10px] uppercase tracking-wider"
+                                                                    style={{
+                                                                        color: "rgba(255,152,0,0.75)",
+                                                                    }}
+                                                                >
+                                                                    As a file
+                                                                </p>
+                                                                <TV
+                                                                    onEnter={() => {
+                                                                        setTransferMenuOpen(false);
+                                                                        importFileInputRef.current?.click();
+                                                                    }}
+                                                                >
+                                                                    <button
+                                                                        className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10"
+                                                                        data-mh-item=""
+                                                                        onClick={() => {
+                                                                            setTransferMenuOpen(
+                                                                                false
+                                                                            );
+                                                                            importFileInputRef.current?.click();
+                                                                        }}
+                                                                        style={{
+                                                                            color: "rgb(226,232,240)",
+                                                                        }}
+                                                                        type="button"
+                                                                    >
+                                                                        Import from JSON…
+                                                                    </button>
+                                                                </TV>
+                                                                <TV
+                                                                    off={collections.length === 0}
+                                                                    onEnter={() => {
+                                                                        setTransferMenuOpen(false);
+                                                                        exportCollectionsJson();
+                                                                    }}
+                                                                >
+                                                                    <button
+                                                                        className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10 disabled:opacity-40"
+                                                                        data-mh-item=""
+                                                                        disabled={
+                                                                            collections.length === 0
+                                                                        }
+                                                                        onClick={() => {
+                                                                            setTransferMenuOpen(
+                                                                                false
+                                                                            );
+                                                                            exportCollectionsJson();
+                                                                        }}
+                                                                        style={{
+                                                                            color: "rgb(226,232,240)",
+                                                                        }}
+                                                                        type="button"
+                                                                    >
+                                                                        Export as JSON
+                                                                    </button>
+                                                                </TV>
+                                                                <p
+                                                                    className="mt-1 px-3 pt-2 pb-1 font-semibold text-[10px] uppercase tracking-wider"
+                                                                    style={{
+                                                                        color: "rgba(255,152,0,0.75)",
+                                                                    }}
+                                                                >
+                                                                    As a share code
+                                                                </p>
+                                                                <TV
+                                                                    onEnter={() => {
+                                                                        setTransferMenuOpen(false);
+                                                                        setShowPasteCode(true);
+                                                                    }}
+                                                                >
+                                                                    <button
+                                                                        className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10"
+                                                                        data-mh-item=""
+                                                                        onClick={() => {
+                                                                            setTransferMenuOpen(
+                                                                                false
+                                                                            );
+                                                                            setShowPasteCode(true);
+                                                                        }}
+                                                                        style={{
+                                                                            color: "rgb(226,232,240)",
+                                                                        }}
+                                                                        type="button"
+                                                                    >
+                                                                        Paste a code…
+                                                                    </button>
+                                                                </TV>
+                                                                <TV
+                                                                    off={collections.length === 0}
+                                                                    onEnter={() => {
+                                                                        setTransferMenuOpen(false);
+                                                                        openShareCode();
+                                                                    }}
+                                                                >
+                                                                    <button
+                                                                        className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10 disabled:opacity-40"
+                                                                        data-mh-item=""
+                                                                        disabled={
+                                                                            collections.length === 0
+                                                                        }
+                                                                        onClick={() => {
+                                                                            setTransferMenuOpen(
+                                                                                false
+                                                                            );
+                                                                            openShareCode();
+                                                                        }}
+                                                                        style={{
+                                                                            color: "rgb(226,232,240)",
+                                                                        }}
+                                                                        type="button"
+                                                                    >
+                                                                        Create a code…
+                                                                    </button>
+                                                                </TV>
+                                                                <TV
+                                                                    onEnter={() => {
+                                                                        setTransferMenuOpen(false);
+                                                                        setImportExportInfoOpen(
+                                                                            true
+                                                                        );
+                                                                    }}
+                                                                >
+                                                                    <button
+                                                                        className="mt-1 w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10"
+                                                                        data-mh-item=""
+                                                                        onClick={() => {
+                                                                            setTransferMenuOpen(
+                                                                                false
+                                                                            );
+                                                                            setImportExportInfoOpen(
+                                                                                true
+                                                                            );
+                                                                        }}
+                                                                        style={{
+                                                                            color: "rgb(147,197,253)",
+                                                                        }}
+                                                                        type="button"
+                                                                    >
+                                                                        Where do I use these?
+                                                                    </button>
+                                                                </TV>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                    <div className="relative">
+                                                        {/* Given the same lockup treatment as the Nuvio
                           Collections pill on the Catalogs page (icon chip +
                           wordmark, Nuvio's own two-tone identity rather than
                           the generic palette): this edits a connected Nuvio
                           account's real home screen, and as a plain ghost
                           button it read as an afterthought - same feedback
                           that pill was built from. */}
-                                                    <button
-                                                        className="flex items-center gap-2 rounded-full py-1.5 pr-4 pl-1.5 transition-transform hover:scale-105"
-                                                        onClick={() => {
-                                                            setHomeRowsMenuOpen((v) => !v);
-                                                            setTransferMenuOpen(false);
-                                                            setHomeRowsArmed(null);
-                                                        }}
-                                                        style={{
-                                                            background:
-                                                                "linear-gradient(180deg, rgba(12,8,4,0.92), rgba(24,14,4,0.92))",
-                                                            border: "1.5px solid rgba(255,152,0,0.55)",
-                                                            boxShadow:
-                                                                "0 0 20px -4px rgba(255,152,0,0.45)",
-                                                        }}
-                                                        title="Reorder, rename or hide this profile's Nuvio home-screen rows"
-                                                        type="button"
-                                                    >
-                                                        <span
-                                                            className="flex shrink-0 items-center justify-center rounded-full"
-                                                            style={{
-                                                                background:
-                                                                    "linear-gradient(135deg, #2E9FE0 0%, #6C5CE7 55%, #C24FE0 100%)",
-                                                                height: 28,
-                                                                width: 28,
-                                                            }}
-                                                        >
-                                                            <Bars3BottomLeftIcon className="h-4 w-4 text-white" />
-                                                        </span>
-                                                        <span
-                                                            className="font-bold font-display text-sm tracking-tight"
-                                                            style={{ color: "rgb(147, 197, 253)" }}
-                                                        >
-                                                            Home rows
-                                                        </span>
-                                                    </button>
-                                                    {homeRowsMenuOpen && (
-                                                        <div
-                                                            className="absolute top-full right-0 z-20 mt-2 min-w-[240px] rounded-2xl p-1.5"
-                                                            style={{
-                                                                background:
-                                                                    "linear-gradient(180deg, rgba(12,8,4,0.98), rgba(24,14,4,0.98))",
-                                                                border: "1.5px solid rgba(255,152,0,0.55)",
-                                                                boxShadow:
-                                                                    "0 12px 32px -8px rgba(0,0,0,0.8), 0 0 20px -6px rgba(255,152,0,0.45)",
+                                                        <TV
+                                                            onEnter={() => {
+                                                                setHomeRowsMenuOpen((v) => !v);
+                                                                setTransferMenuOpen(false);
+                                                                setHomeRowsArmed(null);
                                                             }}
                                                         >
                                                             <button
-                                                                className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10"
+                                                                className="flex items-center gap-2 rounded-full py-1.5 pr-4 pl-1.5 transition-transform hover:scale-105"
                                                                 onClick={() => {
-                                                                    setHomeRowsMenuOpen(false);
-                                                                    setHomeRowsEditorOpen(true);
+                                                                    setHomeRowsMenuOpen((v) => !v);
+                                                                    setTransferMenuOpen(false);
+                                                                    setHomeRowsArmed(null);
                                                                 }}
                                                                 style={{
-                                                                    color: "rgb(226,232,240)",
+                                                                    background:
+                                                                        "linear-gradient(180deg, rgba(12,8,4,0.92), rgba(24,14,4,0.92))",
+                                                                    border: "1.5px solid rgba(255,152,0,0.55)",
+                                                                    boxShadow:
+                                                                        "0 0 20px -4px rgba(255,152,0,0.45)",
                                                                 }}
+                                                                title="Reorder, rename or hide this profile's Nuvio home-screen rows"
                                                                 type="button"
                                                             >
-                                                                Edit this profile&apos;s rows…
+                                                                <span
+                                                                    className="flex shrink-0 items-center justify-center rounded-full"
+                                                                    style={{
+                                                                        background:
+                                                                            "linear-gradient(135deg, #2E9FE0 0%, #6C5CE7 55%, #C24FE0 100%)",
+                                                                        height: 28,
+                                                                        width: 28,
+                                                                    }}
+                                                                >
+                                                                    <Bars3BottomLeftIcon className="h-4 w-4 text-white" />
+                                                                </span>
+                                                                <span
+                                                                    className="font-bold font-display text-sm tracking-tight"
+                                                                    style={{
+                                                                        color: "rgb(147, 197, 253)",
+                                                                    }}
+                                                                >
+                                                                    Home rows
+                                                                </span>
                                                             </button>
-                                                            {otherProfiles.length > 0 && (
-                                                                <>
-                                                                    <p
-                                                                        className="mt-1 px-3 pt-2 pb-1 font-semibold text-[10px] uppercase tracking-wider"
-                                                                        style={{
-                                                                            color: "rgba(255,152,0,0.75)",
+                                                        </TV>
+                                                        {homeRowsMenuOpen && (
+                                                            <div
+                                                                className="absolute top-full right-0 z-20 mt-2 min-w-[240px] rounded-2xl p-1.5"
+                                                                data-mh-root=""
+                                                                style={{
+                                                                    background:
+                                                                        "linear-gradient(180deg, rgba(12,8,4,0.98), rgba(24,14,4,0.98))",
+                                                                    border: "1.5px solid rgba(255,152,0,0.55)",
+                                                                    boxShadow:
+                                                                        "0 12px 32px -8px rgba(0,0,0,0.8), 0 0 20px -6px rgba(255,152,0,0.45)",
+                                                                }}
+                                                            >
+                                                                <TV
+                                                                    onEnter={() => {
+                                                                        setHomeRowsMenuOpen(false);
+                                                                        setHomeRowsEditorOpen(true);
+                                                                    }}
+                                                                >
+                                                                    <button
+                                                                        className="w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10"
+                                                                        data-mh-item=""
+                                                                        onClick={() => {
+                                                                            setHomeRowsMenuOpen(
+                                                                                false
+                                                                            );
+                                                                            setHomeRowsEditorOpen(
+                                                                                true
+                                                                            );
                                                                         }}
+                                                                        style={{
+                                                                            color: "rgb(226,232,240)",
+                                                                        }}
+                                                                        type="button"
                                                                     >
-                                                                        Copy rows onto…
-                                                                    </p>
-                                                                    {otherProfiles.map((p) => (
-                                                                        <button
-                                                                            className={`w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10 ${homeRowsArmed === p.profile_index ? "armed-on" : "armed-off"}`}
-                                                                            disabled={homeRowsBusy}
-                                                                            key={p.profile_index}
-                                                                            onClick={() =>
-                                                                                copyHomeRows(
-                                                                                    p.profile_index
-                                                                                )
-                                                                            }
-                                                                            type="button"
+                                                                        Edit this profile&apos;s
+                                                                        rows…
+                                                                    </button>
+                                                                </TV>
+                                                                {otherProfiles.length > 0 && (
+                                                                    <>
+                                                                        <p
+                                                                            className="mt-1 px-3 pt-2 pb-1 font-semibold text-[10px] uppercase tracking-wider"
+                                                                            style={{
+                                                                                color: "rgba(255,152,0,0.75)",
+                                                                            }}
                                                                         >
-                                                                            {homeRowsBusy &&
-                                                                            homeRowsArmed === null
-                                                                                ? "Copying..."
-                                                                                : homeRowsArmed ===
+                                                                            Copy rows onto…
+                                                                        </p>
+                                                                        {otherProfiles.map((p) => (
+                                                                            <TV
+                                                                                key={
                                                                                     p.profile_index
-                                                                                  ? `Click again to overwrite ${p.name || `Profile ${p.profile_index}`}`
-                                                                                  : p.name ||
-                                                                                    `Profile ${p.profile_index}`}
-                                                                        </button>
-                                                                    ))}
-                                                                </>
-                                                            )}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </div>
-                                            <Button
-                                                leftIcon={<SparklesIcon className="h-4 w-4" />}
-                                                onClick={() => setTemplatesOpen(true)}
-                                                size="sm"
-                                                variant="ghost"
-                                            >
-                                                Use a template
-                                            </Button>
-                                            <Button
-                                                leftIcon={<PlusIcon className="h-4 w-4" />}
-                                                onClick={addCollection}
-                                                size="sm"
-                                                variant="secondary"
-                                            >
-                                                Add collection
-                                            </Button>
-                                        </div>
-                                    </div>
-
-                                    {collections.length === 0 ? (
-                                        <Card className="text-center" padding="lg">
-                                            <RectangleStackIcon className="mx-auto mb-3 h-10 w-10 text-subtle" />
-                                            <p className="text-muted text-sm">
-                                                No collections yet on this profile.
-                                            </p>
-                                        </Card>
-                                    ) : viewMode === "grid" ? (
-                                        collections.map((collection, cIndex) => (
-                                            <CollectionSection
-                                                brokenFolderIds={brokenFolderIds}
-                                                cIndex={cIndex}
-                                                collection={collection}
-                                                collectionsLength={collections.length}
-                                                key={collection.id}
-                                                onAddFolder={() => addFolder(collection.id)}
-                                                onCopy={() => setCopyTarget(collection)}
-                                                onDelete={() =>
-                                                    setDeleting({
-                                                        collectionId: collection.id,
-                                                        kind: "collection",
-                                                    })
-                                                }
-                                                onDeleteFolder={(folderId) =>
-                                                    setDeleting({
-                                                        collectionId: collection.id,
-                                                        folderId,
-                                                        kind: "folder",
-                                                    })
-                                                }
-                                                onFolderDragEnd={handleFolderDragEnd(collection.id)}
-                                                onOpenFolder={(folderId) => {
-                                                    setFolderDetail({
-                                                        collectionId: collection.id,
-                                                        folderId,
-                                                    });
-                                                    setFolderDetailTab("sources");
-                                                }}
-                                                onRename={(title) =>
-                                                    updateCollection(collection.id, { title })
-                                                }
-                                                onReorder={(dir) => reorderCollection(cIndex, dir)}
-                                                onTogglePin={() =>
-                                                    updateCollection(collection.id, {
-                                                        pinToTop: !collection.pinToTop,
-                                                    })
-                                                }
-                                                otherProfilesCount={otherProfiles.length}
-                                                previewByFolder={previewByFolder}
-                                                previewLoadingIds={previewLoadingIds}
-                                            />
-                                        ))
-                                    ) : (
-                                        // Original list layout, unchanged - kept for anyone who
-                                        // preferred it, per explicit request. Folder/source
-                                        // reorder uses the up/down arrows (reorderFolder) here
-                                        // instead of grid mode's drag-and-drop, and the
-                                        // collection-level "Preview layout" eye button reads from
-                                        // the same ambient previewByFolder cache grid mode's
-                                        // tiles use rather than doing its own fetch.
-                                        <div className="space-y-3">
-                                            {collections.map((collection, cIndex) => (
-                                                <Card key={collection.id} padding="md">
-                                                    <div className="flex items-center gap-2">
-                                                        <button
-                                                            className="p-1 text-subtle hover:text-default"
-                                                            onClick={() =>
-                                                                toggleExpanded(collection.id)
-                                                            }
-                                                            type="button"
-                                                        >
-                                                            {expanded[collection.id] ? (
-                                                                <ChevronDownIcon className="h-4 w-4" />
-                                                            ) : (
-                                                                <ChevronRightIcon className="h-4 w-4" />
-                                                            )}
-                                                        </button>
-                                                        <input
-                                                            className="flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 font-semibold text-default text-sm hover:border-default focus:border-primary focus:outline-none"
-                                                            onChange={(e) =>
-                                                                updateCollection(collection.id, {
-                                                                    title: e.target.value,
-                                                                })
-                                                            }
-                                                            value={collection.title}
-                                                        />
-                                                        <span className="shrink-0 text-subtle text-xs">
-                                                            {(collection.folders || []).length}{" "}
-                                                            folder
-                                                            {(collection.folders || []).length === 1
-                                                                ? ""
-                                                                : "s"}
-                                                        </span>
-                                                        <button
-                                                            className="p-1 text-subtle hover:text-default disabled:opacity-30"
-                                                            disabled={(
-                                                                collection.folders || []
-                                                            ).every(
-                                                                (f) =>
-                                                                    (f.catalogSources || [])
-                                                                        .length === 0
-                                                            )}
-                                                            onClick={() =>
-                                                                setPreviewCollection(collection)
-                                                            }
-                                                            title="Preview layout"
-                                                            type="button"
-                                                        >
-                                                            <EyeIcon className="h-3.5 w-3.5" />
-                                                        </button>
-                                                        <CollectionActionsMenu
-                                                            canCopy={otherProfiles.length > 0}
-                                                            canMoveDown={
-                                                                cIndex < collections.length - 1
-                                                            }
-                                                            canMoveUp={cIndex > 0}
-                                                            isPinned={!!collection.pinToTop}
-                                                            onCopy={() => setCopyTarget(collection)}
-                                                            onDelete={() =>
-                                                                setDeleting({
-                                                                    collectionId: collection.id,
-                                                                    kind: "collection",
-                                                                })
-                                                            }
-                                                            onMoveDown={() =>
-                                                                reorderCollection(cIndex, 1)
-                                                            }
-                                                            onMoveUp={() =>
-                                                                reorderCollection(cIndex, -1)
-                                                            }
-                                                            onTogglePin={() =>
-                                                                updateCollection(collection.id, {
-                                                                    pinToTop: !collection.pinToTop,
-                                                                })
-                                                            }
-                                                        />
-                                                    </div>
-
-                                                    {expanded[collection.id] && (
-                                                        <div className="mt-3 space-y-2 border-default border-l pl-6">
-                                                            {(collection.folders || []).map(
-                                                                (folder, fIndex) => (
-                                                                    <div
-                                                                        className="rounded-lg border border-default bg-subtle p-2.5"
-                                                                        key={folder.id}
-                                                                    >
-                                                                        <div className="flex items-center gap-2">
-                                                                            <button
-                                                                                className="p-1 text-subtle hover:text-default"
-                                                                                onClick={() =>
-                                                                                    toggleExpanded(
-                                                                                        folder.id
+                                                                                }
+                                                                                off={homeRowsBusy}
+                                                                                onEnter={() =>
+                                                                                    copyHomeRows(
+                                                                                        p.profile_index
                                                                                     )
                                                                                 }
-                                                                                type="button"
                                                                             >
-                                                                                {expanded[
-                                                                                    folder.id
-                                                                                ] ? (
-                                                                                    <ChevronDownIcon className="h-3.5 w-3.5" />
-                                                                                ) : (
-                                                                                    <ChevronRightIcon className="h-3.5 w-3.5" />
-                                                                                )}
-                                                                            </button>
-                                                                            {brokenFolderIds.has(
-                                                                                folder.id
-                                                                            ) ? (
-                                                                                <span
-                                                                                    className="shrink-0"
-                                                                                    title="A source in this folder no longer resolves"
-                                                                                >
-                                                                                    <ExclamationTriangleIcon className="h-4 w-4 text-warning" />
-                                                                                </span>
-                                                                            ) : (
-                                                                                  folder.catalogSources ||
-                                                                                  []
-                                                                              ).length === 0 ? (
-                                                                                <span
-                                                                                    className="shrink-0"
-                                                                                    title="This folder has no sources yet - it won't show up in Nuvio until you add at least one"
-                                                                                >
-                                                                                    <ExclamationTriangleIcon className="h-4 w-4 text-warning" />
-                                                                                </span>
-                                                                            ) : (
-                                                                                <FolderIcon className="h-4 w-4 shrink-0 text-subtle" />
-                                                                            )}
-                                                                            <input
-                                                                                className="flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-default text-sm hover:border-default focus:border-primary focus:outline-none"
-                                                                                onChange={(e) =>
-                                                                                    updateFolder(
-                                                                                        collection.id,
-                                                                                        folder.id,
-                                                                                        {
-                                                                                            title: e
-                                                                                                .target
-                                                                                                .value,
-                                                                                        }
-                                                                                    )
-                                                                                }
-                                                                                value={folder.title}
-                                                                            />
-                                                                            <span
-                                                                                className={`shrink-0 text-xs ${(folder.catalogSources || []).length === 0 ? "text-warning" : "text-subtle"}`}
-                                                                            >
-                                                                                {
-                                                                                    (
-                                                                                        folder.catalogSources ||
-                                                                                        []
-                                                                                    ).length
-                                                                                }{" "}
-                                                                                source
-                                                                                {(
-                                                                                    folder.catalogSources ||
-                                                                                    []
-                                                                                ).length === 1
-                                                                                    ? ""
-                                                                                    : "s"}
-                                                                            </span>
-                                                                            <button
-                                                                                className="p-1 text-subtle hover:text-default disabled:opacity-30"
-                                                                                disabled={
-                                                                                    fIndex === 0
-                                                                                }
-                                                                                onClick={() =>
-                                                                                    reorderFolder(
-                                                                                        collection.id,
-                                                                                        fIndex,
-                                                                                        -1
-                                                                                    )
-                                                                                }
-                                                                                type="button"
-                                                                            >
-                                                                                <ArrowUpIcon className="h-3 w-3" />
-                                                                            </button>
-                                                                            <button
-                                                                                className="p-1 text-subtle hover:text-default disabled:opacity-30"
-                                                                                disabled={
-                                                                                    fIndex ===
-                                                                                    (
-                                                                                        collection.folders ||
-                                                                                        []
-                                                                                    ).length -
-                                                                                        1
-                                                                                }
-                                                                                onClick={() =>
-                                                                                    reorderFolder(
-                                                                                        collection.id,
-                                                                                        fIndex,
-                                                                                        1
-                                                                                    )
-                                                                                }
-                                                                                type="button"
-                                                                            >
-                                                                                <ArrowDownIcon className="h-3 w-3" />
-                                                                            </button>
-                                                                            <button
-                                                                                className="p-1 text-subtle hover:text-error"
-                                                                                onClick={() =>
-                                                                                    setDeleting({
-                                                                                        collectionId:
-                                                                                            collection.id,
-                                                                                        folderId:
-                                                                                            folder.id,
-                                                                                        kind: "folder",
-                                                                                    })
-                                                                                }
-                                                                                type="button"
-                                                                            >
-                                                                                <TrashIcon className="h-3 w-3" />
-                                                                            </button>
-                                                                        </div>
-
-                                                                        {expanded[folder.id] && (
-                                                                            <div className="mt-2 space-y-1.5 pl-6">
-                                                                                {(
-                                                                                    folder.catalogSources ||
-                                                                                    []
-                                                                                ).map(
-                                                                                    (
-                                                                                        source,
-                                                                                        sIndex
-                                                                                    ) => {
-                                                                                        const {
-                                                                                            addonName,
-                                                                                            catalogName,
-                                                                                            found,
-                                                                                            linked,
-                                                                                            linkedHere,
-                                                                                        } =
-                                                                                            describeSource(
-                                                                                                source
-                                                                                            );
-                                                                                        const genreSuffix =
-                                                                                            source.genre &&
-                                                                                            source.genre !==
-                                                                                                "none"
-                                                                                                ? ` — ${source.genre}`
-                                                                                                : "";
-                                                                                        return (
-                                                                                            <div
-                                                                                                className="flex items-center gap-2 rounded-md bg-surface-hover px-2 py-1.5 text-xs"
-                                                                                                key={
-                                                                                                    sIndex
-                                                                                                }
-                                                                                            >
-                                                                                                {!found && (
-                                                                                                    <ExclamationTriangleIcon className="h-3.5 w-3.5 shrink-0 text-warning" />
-                                                                                                )}
-                                                                                                <span className="flex-1 truncate text-default">
-                                                                                                    {found ? (
-                                                                                                        <>
-                                                                                                            {
-                                                                                                                catalogName
-                                                                                                            }
-                                                                                                            {
-                                                                                                                genreSuffix
-                                                                                                            }{" "}
-                                                                                                            <span className="text-subtle">
-                                                                                                                ·{" "}
-                                                                                                                {
-                                                                                                                    addonName
-                                                                                                                }{" "}
-                                                                                                                (
-                                                                                                                {
-                                                                                                                    source.type
-                                                                                                                }
-                                                                                                                )
-                                                                                                            </span>
-                                                                                                            {linked && (
-                                                                                                                <span
-                                                                                                                    className="ml-1.5 rounded px-1.5 py-0.5 font-medium text-[10px]"
-                                                                                                                    style={{
-                                                                                                                        background:
-                                                                                                                            "var(--color-primary-muted)",
-                                                                                                                        color: "var(--color-primary)",
-                                                                                                                    }}
-                                                                                                                >
-                                                                                                                    linked
-                                                                                                                    ·
-                                                                                                                    auto-updates
-                                                                                                                </span>
-                                                                                                            )}
-                                                                                                        </>
-                                                                                                    ) : linked &&
-                                                                                                      linkedHere ? (
-                                                                                                        <span className="text-warning">
-                                                                                                            Linked
-                                                                                                            catalog
-                                                                                                            -
-                                                                                                            SlickTrax
-                                                                                                            Addon
-                                                                                                            not
-                                                                                                            on
-                                                                                                            the
-                                                                                                            account{" "}
-                                                                                                            <span className="text-subtle">
-                                                                                                                ·
-                                                                                                                press
-                                                                                                                Sync
-                                                                                                                on
-                                                                                                                the
-                                                                                                                user
-                                                                                                                to
-                                                                                                                install
-                                                                                                                it,
-                                                                                                                then
-                                                                                                                this
-                                                                                                                resolves
-                                                                                                                by
-                                                                                                                itself
-                                                                                                            </span>
-                                                                                                        </span>
-                                                                                                    ) : linked ? (
-                                                                                                        <span className="text-warning">
-                                                                                                            Linked
-                                                                                                            on
-                                                                                                            another
-                                                                                                            instance{" "}
-                                                                                                            <span className="text-subtle">
-                                                                                                                ·
-                                                                                                                created
-                                                                                                                by
-                                                                                                                a
-                                                                                                                different
-                                                                                                                SlickSync,
-                                                                                                                so
-                                                                                                                this
-                                                                                                                catalog
-                                                                                                                does
-                                                                                                                not
-                                                                                                                exist
-                                                                                                                here
-                                                                                                                -
-                                                                                                                remove
-                                                                                                                it
-                                                                                                                and
-                                                                                                                link
-                                                                                                                the
-                                                                                                                catalog
-                                                                                                                again
-                                                                                                            </span>
-                                                                                                        </span>
-                                                                                                    ) : (
-                                                                                                        <span className="text-warning">
-                                                                                                            Source
-                                                                                                            not
-                                                                                                            found{" "}
-                                                                                                            <span className="text-subtle">
-                                                                                                                ·
-                                                                                                                addon
-                                                                                                                removed
-                                                                                                                or
-                                                                                                                catalog
-                                                                                                                no
-                                                                                                                longer
-                                                                                                                exists
-                                                                                                            </span>
-                                                                                                        </span>
-                                                                                                    )}
-                                                                                                </span>
-                                                                                                <button
-                                                                                                    className="shrink-0 text-subtle hover:text-error"
-                                                                                                    onClick={() =>
-                                                                                                        removeSource(
-                                                                                                            collection.id,
-                                                                                                            folder.id,
-                                                                                                            sIndex
-                                                                                                        )
-                                                                                                    }
-                                                                                                    type="button"
-                                                                                                >
-                                                                                                    <TrashIcon className="h-3 w-3" />
-                                                                                                </button>
-                                                                                            </div>
-                                                                                        );
-                                                                                    }
-                                                                                )}
-                                                                                <Button
-                                                                                    leftIcon={
-                                                                                        <PlusIcon className="h-3.5 w-3.5" />
+                                                                                <button
+                                                                                    className={`w-full rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-white/10 ${homeRowsArmed === p.profile_index ? "armed-on" : "armed-off"}`}
+                                                                                    data-mh-item=""
+                                                                                    disabled={
+                                                                                        homeRowsBusy
                                                                                     }
                                                                                     onClick={() =>
-                                                                                        openPicker(
-                                                                                            collection.id,
+                                                                                        copyHomeRows(
+                                                                                            p.profile_index
+                                                                                        )
+                                                                                    }
+                                                                                    type="button"
+                                                                                >
+                                                                                    {homeRowsBusy &&
+                                                                                    homeRowsArmed ===
+                                                                                        null
+                                                                                        ? "Copying..."
+                                                                                        : homeRowsArmed ===
+                                                                                            p.profile_index
+                                                                                          ? `Click again to overwrite ${p.name || `Profile ${p.profile_index}`}`
+                                                                                          : p.name ||
+                                                                                            `Profile ${p.profile_index}`}
+                                                                                </button>
+                                                                            </TV>
+                                                                        ))}
+                                                                    </>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <TV onEnter={() => setTemplatesOpen(true)}>
+                                                    <Button
+                                                        leftIcon={
+                                                            <SparklesIcon className="h-4 w-4" />
+                                                        }
+                                                        onClick={() => setTemplatesOpen(true)}
+                                                        size="sm"
+                                                        variant="ghost"
+                                                    >
+                                                        Use a template
+                                                    </Button>
+                                                </TV>
+                                                <TV onEnter={addCollection}>
+                                                    <Button
+                                                        leftIcon={<PlusIcon className="h-4 w-4" />}
+                                                        onClick={addCollection}
+                                                        size="sm"
+                                                        variant="secondary"
+                                                    >
+                                                        Add collection
+                                                    </Button>
+                                                </TV>
+                                            </div>
+                                        </div>
+
+                                        {collections.length === 0 ? (
+                                            <Card className="text-center" padding="lg">
+                                                <RectangleStackIcon className="mx-auto mb-3 h-10 w-10 text-subtle" />
+                                                <p className="text-muted text-sm">
+                                                    No collections yet on this profile.
+                                                </p>
+                                            </Card>
+                                        ) : viewMode === "grid" ? (
+                                            collections.map((collection, cIndex) => (
+                                                <CollectionSection
+                                                    brokenFolderIds={brokenFolderIds}
+                                                    cIndex={cIndex}
+                                                    collection={collection}
+                                                    collectionsLength={collections.length}
+                                                    key={collection.id}
+                                                    onAddFolder={() => addFolder(collection.id)}
+                                                    onCopy={() => setCopyTarget(collection)}
+                                                    onDelete={() =>
+                                                        setDeleting({
+                                                            collectionId: collection.id,
+                                                            kind: "collection",
+                                                        })
+                                                    }
+                                                    onDeleteFolder={(folderId) =>
+                                                        setDeleting({
+                                                            collectionId: collection.id,
+                                                            folderId,
+                                                            kind: "folder",
+                                                        })
+                                                    }
+                                                    onFolderDragEnd={handleFolderDragEnd(
+                                                        collection.id
+                                                    )}
+                                                    onOpenFolder={(folderId) => {
+                                                        setFolderDetail({
+                                                            collectionId: collection.id,
+                                                            folderId,
+                                                        });
+                                                        setFolderDetailTab("sources");
+                                                    }}
+                                                    onRename={(title) =>
+                                                        updateCollection(collection.id, { title })
+                                                    }
+                                                    onReorder={(dir) =>
+                                                        reorderCollection(cIndex, dir)
+                                                    }
+                                                    onTogglePin={() =>
+                                                        updateCollection(collection.id, {
+                                                            pinToTop: !collection.pinToTop,
+                                                        })
+                                                    }
+                                                    otherProfilesCount={otherProfiles.length}
+                                                    previewByFolder={previewByFolder}
+                                                    previewLoadingIds={previewLoadingIds}
+                                                />
+                                            ))
+                                        ) : (
+                                            // Original list layout, unchanged - kept for anyone who
+                                            // preferred it, per explicit request. Folder/source
+                                            // reorder uses the up/down arrows (reorderFolder) here
+                                            // instead of grid mode's drag-and-drop, and the
+                                            // collection-level "Preview layout" eye button reads from
+                                            // the same ambient previewByFolder cache grid mode's
+                                            // tiles use rather than doing its own fetch.
+                                            <div className="space-y-3">
+                                                {collections.map((collection, cIndex) => (
+                                                    <Card key={collection.id} padding="md">
+                                                        <div
+                                                            className={`flex items-center gap-2${nameTap ? "cursor-pointer" : ""}`}
+                                                            data-action-area={
+                                                                nameTap ? "" : undefined
+                                                            }
+                                                        >
+                                                            <TV
+                                                                onEnter={() =>
+                                                                    toggleExpanded(collection.id)
+                                                                }
+                                                            >
+                                                                <button
+                                                                    aria-label="Toggle collection"
+                                                                    className="p-1 text-subtle hover:text-default"
+                                                                    data-extended-action=""
+                                                                    onClick={() =>
+                                                                        toggleExpanded(
+                                                                            collection.id
+                                                                        )
+                                                                    }
+                                                                    type="button"
+                                                                >
+                                                                    {expanded[collection.id] ? (
+                                                                        <ChevronDownIcon className="h-4 w-4" />
+                                                                    ) : (
+                                                                        <ChevronRightIcon className="h-4 w-4" />
+                                                                    )}
+                                                                </button>
+                                                            </TV>
+                                                            <TVField
+                                                                className="flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 font-semibold text-default text-sm hover:border-default focus:border-primary focus:outline-none"
+                                                                onChange={(e) =>
+                                                                    updateCollection(
+                                                                        collection.id,
+                                                                        { title: e.target.value }
+                                                                    )
+                                                                }
+                                                                value={collection.title}
+                                                                wrapClassName="flex-1 min-w-0"
+                                                            />
+                                                            <span className="shrink-0 text-subtle text-xs">
+                                                                {(collection.folders || []).length}{" "}
+                                                                folder
+                                                                {(collection.folders || [])
+                                                                    .length === 1
+                                                                    ? ""
+                                                                    : "s"}
+                                                            </span>
+                                                            <TV
+                                                                off={(
+                                                                    collection.folders || []
+                                                                ).every(
+                                                                    (f) =>
+                                                                        (f.catalogSources || [])
+                                                                            .length === 0
+                                                                )}
+                                                                onEnter={() =>
+                                                                    setPreviewCollection(collection)
+                                                                }
+                                                            >
+                                                                <button
+                                                                    className="p-1 text-subtle hover:text-default disabled:opacity-30"
+                                                                    disabled={(
+                                                                        collection.folders || []
+                                                                    ).every(
+                                                                        (f) =>
+                                                                            (f.catalogSources || [])
+                                                                                .length === 0
+                                                                    )}
+                                                                    onClick={() =>
+                                                                        setPreviewCollection(
+                                                                            collection
+                                                                        )
+                                                                    }
+                                                                    title="Preview layout"
+                                                                    type="button"
+                                                                >
+                                                                    <EyeIcon className="h-3.5 w-3.5" />
+                                                                </button>
+                                                            </TV>
+                                                            <CollectionActionsMenu
+                                                                canCopy={otherProfiles.length > 0}
+                                                                canMoveDown={
+                                                                    cIndex < collections.length - 1
+                                                                }
+                                                                canMoveUp={cIndex > 0}
+                                                                isPinned={!!collection.pinToTop}
+                                                                onCopy={() =>
+                                                                    setCopyTarget(collection)
+                                                                }
+                                                                onDelete={() =>
+                                                                    setDeleting({
+                                                                        collectionId: collection.id,
+                                                                        kind: "collection",
+                                                                    })
+                                                                }
+                                                                onMoveDown={() =>
+                                                                    reorderCollection(cIndex, 1)
+                                                                }
+                                                                onMoveUp={() =>
+                                                                    reorderCollection(cIndex, -1)
+                                                                }
+                                                                onTogglePin={() =>
+                                                                    updateCollection(
+                                                                        collection.id,
+                                                                        {
+                                                                            pinToTop:
+                                                                                !collection.pinToTop,
+                                                                        }
+                                                                    )
+                                                                }
+                                                            />
+                                                        </div>
+
+                                                        {expanded[collection.id] && (
+                                                            <div className="mt-3 space-y-2 border-default border-l pl-6">
+                                                                {(collection.folders || []).map(
+                                                                    (folder, fIndex) => (
+                                                                        <div
+                                                                            className="rounded-lg border border-default bg-subtle p-2.5"
+                                                                            key={folder.id}
+                                                                        >
+                                                                            <div
+                                                                                className={`flex items-center gap-2${nameTap ? "cursor-pointer" : ""}`}
+                                                                                data-action-area={
+                                                                                    nameTap
+                                                                                        ? ""
+                                                                                        : undefined
+                                                                                }
+                                                                            >
+                                                                                <TV
+                                                                                    onEnter={() =>
+                                                                                        toggleExpanded(
                                                                                             folder.id
                                                                                         )
                                                                                     }
-                                                                                    size="sm"
-                                                                                    variant="ghost"
                                                                                 >
-                                                                                    Add source
-                                                                                </Button>
+                                                                                    <button
+                                                                                        aria-label="Toggle folder"
+                                                                                        className="p-1 text-subtle hover:text-default"
+                                                                                        data-extended-action=""
+                                                                                        onClick={() =>
+                                                                                            toggleExpanded(
+                                                                                                folder.id
+                                                                                            )
+                                                                                        }
+                                                                                        type="button"
+                                                                                    >
+                                                                                        {expanded[
+                                                                                            folder
+                                                                                                .id
+                                                                                        ] ? (
+                                                                                            <ChevronDownIcon className="h-3.5 w-3.5" />
+                                                                                        ) : (
+                                                                                            <ChevronRightIcon className="h-3.5 w-3.5" />
+                                                                                        )}
+                                                                                    </button>
+                                                                                </TV>
+                                                                                {brokenFolderIds.has(
+                                                                                    folder.id
+                                                                                ) ? (
+                                                                                    <span
+                                                                                        className="shrink-0"
+                                                                                        title="A source in this folder no longer resolves"
+                                                                                    >
+                                                                                        <ExclamationTriangleIcon className="h-4 w-4 text-warning" />
+                                                                                    </span>
+                                                                                ) : (
+                                                                                      folder.catalogSources ||
+                                                                                      []
+                                                                                  ).length === 0 ? (
+                                                                                    <span
+                                                                                        className="shrink-0"
+                                                                                        title="This folder has no sources yet - it won't show up in Nuvio until you add at least one"
+                                                                                    >
+                                                                                        <ExclamationTriangleIcon className="h-4 w-4 text-warning" />
+                                                                                    </span>
+                                                                                ) : (
+                                                                                    <FolderIcon className="h-4 w-4 shrink-0 text-subtle" />
+                                                                                )}
+                                                                                <TVField
+                                                                                    className="flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-default text-sm hover:border-default focus:border-primary focus:outline-none"
+                                                                                    onChange={(e) =>
+                                                                                        updateFolder(
+                                                                                            collection.id,
+                                                                                            folder.id,
+                                                                                            {
+                                                                                                title: e
+                                                                                                    .target
+                                                                                                    .value,
+                                                                                            }
+                                                                                        )
+                                                                                    }
+                                                                                    value={
+                                                                                        folder.title
+                                                                                    }
+                                                                                    wrapClassName="flex-1 min-w-0"
+                                                                                />
+                                                                                <span
+                                                                                    className={`shrink-0 text-xs ${(folder.catalogSources || []).length === 0 ? "text-warning" : "text-subtle"}`}
+                                                                                >
+                                                                                    {
+                                                                                        (
+                                                                                            folder.catalogSources ||
+                                                                                            []
+                                                                                        ).length
+                                                                                    }{" "}
+                                                                                    source
+                                                                                    {(
+                                                                                        folder.catalogSources ||
+                                                                                        []
+                                                                                    ).length === 1
+                                                                                        ? ""
+                                                                                        : "s"}
+                                                                                </span>
+                                                                                <TV
+                                                                                    off={
+                                                                                        fIndex === 0
+                                                                                    }
+                                                                                    onEnter={() =>
+                                                                                        reorderFolder(
+                                                                                            collection.id,
+                                                                                            fIndex,
+                                                                                            -1
+                                                                                        )
+                                                                                    }
+                                                                                >
+                                                                                    <button
+                                                                                        className="p-1 text-subtle hover:text-default disabled:opacity-30"
+                                                                                        disabled={
+                                                                                            fIndex ===
+                                                                                            0
+                                                                                        }
+                                                                                        onClick={() =>
+                                                                                            reorderFolder(
+                                                                                                collection.id,
+                                                                                                fIndex,
+                                                                                                -1
+                                                                                            )
+                                                                                        }
+                                                                                        type="button"
+                                                                                    >
+                                                                                        <ArrowUpIcon className="h-3 w-3" />
+                                                                                    </button>
+                                                                                </TV>
+                                                                                <TV
+                                                                                    off={
+                                                                                        fIndex ===
+                                                                                        (
+                                                                                            collection.folders ||
+                                                                                            []
+                                                                                        ).length -
+                                                                                            1
+                                                                                    }
+                                                                                    onEnter={() =>
+                                                                                        reorderFolder(
+                                                                                            collection.id,
+                                                                                            fIndex,
+                                                                                            1
+                                                                                        )
+                                                                                    }
+                                                                                >
+                                                                                    <button
+                                                                                        className="p-1 text-subtle hover:text-default disabled:opacity-30"
+                                                                                        disabled={
+                                                                                            fIndex ===
+                                                                                            (
+                                                                                                collection.folders ||
+                                                                                                []
+                                                                                            )
+                                                                                                .length -
+                                                                                                1
+                                                                                        }
+                                                                                        onClick={() =>
+                                                                                            reorderFolder(
+                                                                                                collection.id,
+                                                                                                fIndex,
+                                                                                                1
+                                                                                            )
+                                                                                        }
+                                                                                        type="button"
+                                                                                    >
+                                                                                        <ArrowDownIcon className="h-3 w-3" />
+                                                                                    </button>
+                                                                                </TV>
+                                                                                <TV
+                                                                                    onEnter={() =>
+                                                                                        setDeleting(
+                                                                                            {
+                                                                                                collectionId:
+                                                                                                    collection.id,
+                                                                                                folderId:
+                                                                                                    folder.id,
+                                                                                                kind: "folder",
+                                                                                            }
+                                                                                        )
+                                                                                    }
+                                                                                >
+                                                                                    <button
+                                                                                        className="p-1 text-subtle hover:text-error"
+                                                                                        onClick={() =>
+                                                                                            setDeleting(
+                                                                                                {
+                                                                                                    collectionId:
+                                                                                                        collection.id,
+                                                                                                    folderId:
+                                                                                                        folder.id,
+                                                                                                    kind: "folder",
+                                                                                                }
+                                                                                            )
+                                                                                        }
+                                                                                        type="button"
+                                                                                    >
+                                                                                        <TrashIcon className="h-3 w-3" />
+                                                                                    </button>
+                                                                                </TV>
                                                                             </div>
-                                                                        )}
-                                                                    </div>
-                                                                )
-                                                            )}
-                                                            <Button
-                                                                leftIcon={
-                                                                    <PlusIcon className="h-4 w-4" />
-                                                                }
-                                                                onClick={() =>
-                                                                    addFolder(collection.id)
-                                                                }
-                                                                size="sm"
-                                                                variant="ghost"
-                                                            >
-                                                                Add folder
-                                                            </Button>
-                                                        </div>
-                                                    )}
-                                                </Card>
-                                            ))}
-                                        </div>
-                                    )}
-                                </>
-                            ))}
-                    </PageSection>
+
+                                                                            {expanded[
+                                                                                folder.id
+                                                                            ] && (
+                                                                                <div className="mt-2 space-y-1.5 pl-6">
+                                                                                    {(
+                                                                                        folder.catalogSources ||
+                                                                                        []
+                                                                                    ).map(
+                                                                                        (
+                                                                                            source,
+                                                                                            sIndex
+                                                                                        ) => {
+                                                                                            const {
+                                                                                                addonName,
+                                                                                                catalogName,
+                                                                                                found,
+                                                                                                linked,
+                                                                                                linkedHere,
+                                                                                            } =
+                                                                                                describeSource(
+                                                                                                    source
+                                                                                                );
+                                                                                            const genreSuffix =
+                                                                                                source.genre &&
+                                                                                                source.genre !==
+                                                                                                    "none"
+                                                                                                    ? ` — ${source.genre}`
+                                                                                                    : "";
+                                                                                            return (
+                                                                                                <div
+                                                                                                    className="flex items-center gap-2 rounded-md bg-surface-hover px-2 py-1.5 text-xs"
+                                                                                                    key={
+                                                                                                        sIndex
+                                                                                                    }
+                                                                                                >
+                                                                                                    {!found && (
+                                                                                                        <ExclamationTriangleIcon className="h-3.5 w-3.5 shrink-0 text-warning" />
+                                                                                                    )}
+                                                                                                    <span className="flex-1 truncate text-default">
+                                                                                                        {found ? (
+                                                                                                            <>
+                                                                                                                {
+                                                                                                                    catalogName
+                                                                                                                }
+                                                                                                                {
+                                                                                                                    genreSuffix
+                                                                                                                }{" "}
+                                                                                                                <span className="text-subtle">
+                                                                                                                    ·{" "}
+                                                                                                                    {
+                                                                                                                        addonName
+                                                                                                                    }{" "}
+                                                                                                                    (
+                                                                                                                    {
+                                                                                                                        source.type
+                                                                                                                    }
+                                                                                                                    )
+                                                                                                                </span>
+                                                                                                                {linked && (
+                                                                                                                    <span
+                                                                                                                        className="ml-1.5 rounded px-1.5 py-0.5 font-medium text-[10px]"
+                                                                                                                        style={{
+                                                                                                                            background:
+                                                                                                                                "var(--color-primary-muted)",
+                                                                                                                            color: "var(--color-primary)",
+                                                                                                                        }}
+                                                                                                                    >
+                                                                                                                        linked
+                                                                                                                        ·
+                                                                                                                        auto-updates
+                                                                                                                    </span>
+                                                                                                                )}
+                                                                                                            </>
+                                                                                                        ) : linked &&
+                                                                                                          linkedHere ? (
+                                                                                                            <span className="text-warning">
+                                                                                                                Linked
+                                                                                                                catalog
+                                                                                                                -
+                                                                                                                SlickTrax
+                                                                                                                Addon
+                                                                                                                not
+                                                                                                                on
+                                                                                                                the
+                                                                                                                account{" "}
+                                                                                                                <span className="text-subtle">
+                                                                                                                    ·
+                                                                                                                    press
+                                                                                                                    Sync
+                                                                                                                    on
+                                                                                                                    the
+                                                                                                                    user
+                                                                                                                    to
+                                                                                                                    install
+                                                                                                                    it,
+                                                                                                                    then
+                                                                                                                    this
+                                                                                                                    resolves
+                                                                                                                    by
+                                                                                                                    itself
+                                                                                                                </span>
+                                                                                                            </span>
+                                                                                                        ) : linked ? (
+                                                                                                            <span className="text-warning">
+                                                                                                                Linked
+                                                                                                                on
+                                                                                                                another
+                                                                                                                instance{" "}
+                                                                                                                <span className="text-subtle">
+                                                                                                                    ·
+                                                                                                                    created
+                                                                                                                    by
+                                                                                                                    a
+                                                                                                                    different
+                                                                                                                    SlickSync,
+                                                                                                                    so
+                                                                                                                    this
+                                                                                                                    catalog
+                                                                                                                    does
+                                                                                                                    not
+                                                                                                                    exist
+                                                                                                                    here
+                                                                                                                    -
+                                                                                                                    remove
+                                                                                                                    it
+                                                                                                                    and
+                                                                                                                    link
+                                                                                                                    the
+                                                                                                                    catalog
+                                                                                                                    again
+                                                                                                                </span>
+                                                                                                            </span>
+                                                                                                        ) : (
+                                                                                                            <span className="text-warning">
+                                                                                                                Source
+                                                                                                                not
+                                                                                                                found{" "}
+                                                                                                                <span className="text-subtle">
+                                                                                                                    ·
+                                                                                                                    addon
+                                                                                                                    removed
+                                                                                                                    or
+                                                                                                                    catalog
+                                                                                                                    no
+                                                                                                                    longer
+                                                                                                                    exists
+                                                                                                                </span>
+                                                                                                            </span>
+                                                                                                        )}
+                                                                                                    </span>
+                                                                                                    <TV
+                                                                                                        onEnter={() =>
+                                                                                                            removeSource(
+                                                                                                                collection.id,
+                                                                                                                folder.id,
+                                                                                                                sIndex
+                                                                                                            )
+                                                                                                        }
+                                                                                                    >
+                                                                                                        <button
+                                                                                                            className="shrink-0 text-subtle hover:text-error"
+                                                                                                            onClick={() =>
+                                                                                                                removeSource(
+                                                                                                                    collection.id,
+                                                                                                                    folder.id,
+                                                                                                                    sIndex
+                                                                                                                )
+                                                                                                            }
+                                                                                                            type="button"
+                                                                                                        >
+                                                                                                            <TrashIcon className="h-3 w-3" />
+                                                                                                        </button>
+                                                                                                    </TV>
+                                                                                                </div>
+                                                                                            );
+                                                                                        }
+                                                                                    )}
+                                                                                    <TV
+                                                                                        className="inline-block"
+                                                                                        onEnter={() =>
+                                                                                            openPicker(
+                                                                                                collection.id,
+                                                                                                folder.id
+                                                                                            )
+                                                                                        }
+                                                                                    >
+                                                                                        <Button
+                                                                                            leftIcon={
+                                                                                                <PlusIcon className="h-3.5 w-3.5" />
+                                                                                            }
+                                                                                            onClick={() =>
+                                                                                                openPicker(
+                                                                                                    collection.id,
+                                                                                                    folder.id
+                                                                                                )
+                                                                                            }
+                                                                                            size="sm"
+                                                                                            variant="ghost"
+                                                                                        >
+                                                                                            Add
+                                                                                            source
+                                                                                        </Button>
+                                                                                    </TV>
+                                                                                </div>
+                                                                            )}
+                                                                        </div>
+                                                                    )
+                                                                )}
+                                                                <TV
+                                                                    className="inline-block"
+                                                                    onEnter={() =>
+                                                                        addFolder(collection.id)
+                                                                    }
+                                                                >
+                                                                    <Button
+                                                                        leftIcon={
+                                                                            <PlusIcon className="h-4 w-4" />
+                                                                        }
+                                                                        onClick={() =>
+                                                                            addFolder(collection.id)
+                                                                        }
+                                                                        size="sm"
+                                                                        variant="ghost"
+                                                                    >
+                                                                        Add folder
+                                                                    </Button>
+                                                                </TV>
+                                                            </div>
+                                                        )}
+                                                    </Card>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </>
+                                ))}
+                        </PageSection>
+                    )}
                 </div>
             </div>
 
@@ -2716,22 +3200,29 @@ export default function NuvioCollectionsPage() {
                         <div className="flex items-center gap-4 rounded-2xl border border-default bg-surface px-6 py-4 shadow-2xl backdrop-blur-xl">
                             <span className="text-sm text-warning">Unsaved changes</span>
                             <div className="flex items-center gap-2">
-                                <Button
-                                    disabled={saving}
-                                    onClick={() => setCollections(JSON.parse(savedSnapshot))}
-                                    size="sm"
-                                    variant="ghost"
+                                <TV
+                                    off={saving}
+                                    onEnter={() => setCollections(JSON.parse(savedSnapshot))}
                                 >
-                                    Discard
-                                </Button>
-                                <Button
-                                    isLoading={saving}
-                                    onClick={handleSave}
-                                    size="sm"
-                                    variant="primary"
-                                >
-                                    Save changes
-                                </Button>
+                                    <Button
+                                        disabled={saving}
+                                        onClick={() => setCollections(JSON.parse(savedSnapshot))}
+                                        size="sm"
+                                        variant="ghost"
+                                    >
+                                        Discard
+                                    </Button>
+                                </TV>
+                                <TV onEnter={handleSave}>
+                                    <Button
+                                        isLoading={saving}
+                                        onClick={handleSave}
+                                        size="sm"
+                                        variant="primary"
+                                    >
+                                        Save changes
+                                    </Button>
+                                </TV>
                             </div>
                         </div>
                     </motion.div>
@@ -2931,8 +3422,12 @@ export default function NuvioCollectionsPage() {
                         decoded.payload.collections as unknown as NuvioCollection[]
                     ).map(deepCopyCollection);
                     setCollections((prev) => [...prev, ...staged]);
-                    toast.success(
-                        `Added ${staged.length} collection${staged.length === 1 ? "" : "s"} - review, then Save changes`
+                    toast.info(
+                        `Added ${staged.length} collection${staged.length === 1 ? "" : "s"}`,
+                        {
+                            actions: [{ label: "Save changes", onClick: saveFromToast }],
+                            line: "Save to send them to Nuvio.",
+                        }
                     );
                 }}
                 placeholder="Paste an SSN1: collections code…"
@@ -3212,7 +3707,7 @@ export default function NuvioCollectionsPage() {
                                         <div className="flex gap-2">
                                             {[...new Array(6)].map((_, i) => (
                                                 <div
-                                                    className="aspect-[2/3] w-16 animate-pulse rounded-md bg-surface-hover"
+                                                    className="skeleton-fill aspect-[2/3] w-16 rounded-md"
                                                     key={i}
                                                 />
                                             ))}
@@ -3342,7 +3837,7 @@ export default function NuvioCollectionsPage() {
                           discover the thumbnail is clickable. */}
                                         <div
                                             className="absolute right-1 bottom-1 flex h-6 w-6 items-center justify-center rounded-full shadow-sm transition-transform group-hover:scale-110"
-                                            style={{ background: "var(--color-primary)" }}
+                                            style={{ background: "var(--color-primary-solid)" }}
                                         >
                                             <PencilSquareIcon className="h-3.5 w-3.5 text-white" />
                                         </div>
@@ -3533,7 +4028,7 @@ export default function NuvioCollectionsPage() {
                                             <div className="flex flex-wrap gap-2.5">
                                                 {[...new Array(6)].map((_, i) => (
                                                     <div
-                                                        className="aspect-[2/3] w-20 animate-pulse rounded-lg bg-surface-hover"
+                                                        className="skeleton-fill aspect-[2/3] w-20 rounded-lg"
                                                         key={i}
                                                     />
                                                 ))}
@@ -3620,7 +4115,7 @@ export default function NuvioCollectionsPage() {
                                         <div className="flex gap-2">
                                             {[...new Array(6)].map((_, i) => (
                                                 <div
-                                                    className="aspect-[2/3] w-16 animate-pulse rounded-md bg-surface-hover"
+                                                    className="skeleton-fill aspect-[2/3] w-16 rounded-md"
                                                     key={i}
                                                 />
                                             ))}
@@ -3752,6 +4247,6 @@ export default function NuvioCollectionsPage() {
                     onClose={() => setDetail(null)}
                 />
             )}
-        </>
+        </Wrapper>
     );
 }

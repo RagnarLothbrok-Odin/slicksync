@@ -156,6 +156,67 @@ async function readConfig({ serverUrl, account, password }) {
  * configuration on save, so callers change only their own parts of what they
  * just read and send all of it back.
  */
+/**
+ * The AIOStreams this install signs in to for Now Playing (AIOSTREAMS_URL and
+ * its dashboard sign-in, utils/proxyStreamMonitor.js). A protected AIOStreams
+ * only saves configuration changes from someone signed in there, and that
+ * sign-in is one - so on a household's own install, adding household users
+ * and the rest work with nothing more to enter. Never on an instance serving
+ * strangers: the operator's sign-in must not open everyone's configurations.
+ */
+function ownInstanceLogin(base) {
+    const url = process.env.AIOSTREAMS_URL;
+    const username = process.env.AIOSTREAMS_AUTH_USERNAME;
+    const password = process.env.AIOSTREAMS_AUTH_PASSWORD;
+    if (!(url && username && password && base) || restrictsPrivateAddresses()) {
+        return null;
+    }
+    try {
+        if (new URL(url).origin.toLowerCase() !== new URL(base).origin.toLowerCase()) {
+            return null;
+        }
+    } catch {
+        return null;
+    }
+    return { password, username };
+}
+
+const sessions = new Map();
+async function ownInstanceSession(base, { fresh = false } = {}) {
+    const login = ownInstanceLogin(base);
+    if (!login) {
+        return null;
+    }
+    const hit = sessions.get(base);
+    if (hit && !fresh && Date.now() - hit.at < 6 * 60 * 60 * 1000) {
+        return hit.cookie;
+    }
+    try {
+        const res = await fetch(`${base}/api/v1/auth/login`, {
+            body: JSON.stringify(login),
+            headers: { Accept: "application/json", "Content-Type": "application/json" },
+            method: "POST",
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+            sessions.delete(base);
+            return null;
+        }
+        const set =
+            typeof res.headers.getSetCookie === "function"
+                ? res.headers.getSetCookie()
+                : [res.headers.get("set-cookie")].filter(Boolean);
+        const cookie = set.map((c) => String(c).split(";")[0]).join("; ");
+        if (!cookie) {
+            return null;
+        }
+        sessions.set(base, { at: Date.now(), cookie });
+        return cookie;
+    } catch {
+        return null;
+    }
+}
+
 async function writeConfig({ serverUrl, account, password }, config) {
     const base = instanceBase(serverUrl);
     if (!(base && account)) {
@@ -166,23 +227,48 @@ async function writeConfig({ serverUrl, account, password }, config) {
         await assertSafeUrl(base);
     }
     const auth = Buffer.from(`${account}:${password}`).toString("base64");
-    let res;
-    try {
-        res = await guardedFetch(`${base}/api/v1/user`, {
-            body: JSON.stringify({ config }),
-            headers: {
-                Accept: "application/json",
-                Authorization: `Basic ${auth}`,
-                "Content-Type": "application/json",
-            },
-            method: "PUT",
-            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        });
-    } catch (e) {
-        throw Object.assign(new Error(unreachableMessage(e)), { status: 502 });
+    const put = async (sessionCookie) => {
+        try {
+            return await guardedFetch(`${base}/api/v1/user`, {
+                body: JSON.stringify({ config }),
+                headers: {
+                    Accept: "application/json",
+                    Authorization: `Basic ${auth}`,
+                    "Content-Type": "application/json",
+                    ...(sessionCookie ? { Cookie: sessionCookie } : {}),
+                },
+                method: "PUT",
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+            });
+        } catch (e) {
+            throw Object.assign(new Error(unreachableMessage(e)), { status: 502 });
+        }
+    };
+    const cookie = await ownInstanceSession(base);
+    let res = await put(cookie);
+    let body = await res.json().catch(() => null);
+    // A session that ran out: sign in again once.
+    if (cookie && (body?.error?.code === "ADDON_PASSWORD_INVALID" || res.status === 401)) {
+        const again = await ownInstanceSession(base, { fresh: true });
+        if (again) {
+            res = await put(again);
+            body = await res.json().catch(() => null);
+        }
     }
-    const body = await res.json().catch(() => null);
     if (!(res.ok && body?.success)) {
+        // A protected AIOStreams (its own sign-in page switched on) only saves
+        // changes made while signed in there; it calls that an "addon password".
+        if (
+            body?.error?.code === "ADDON_PASSWORD_INVALID" ||
+            /invalid addon password/i.test(body?.error?.message || "")
+        ) {
+            throw Object.assign(
+                new Error(
+                    "Your AIOStreams only saves changes made while signed in on its own page - make this change there instead."
+                ),
+                { protectedInstance: true, status: 409 }
+            );
+        }
         throw Object.assign(
             new Error(body?.error?.message || `AIOStreams answered ${res.status}`),
             { status: res.status >= 500 ? 502 : 400 }
@@ -246,6 +332,79 @@ function stableJson(value) {
     return JSON.stringify(value === undefined ? null : value);
 }
 
+const hashOf = (value) =>
+    crypto.createHash("sha256").update(stableJson(value)).digest("hex").slice(0, 16);
+
+// The household in one shape, so an AIOStreams that moves it to
+// config.profiles isn't reported as a change - nor is the empty household
+// list or empty owner entry that move leaves behind or drops.
+function inOneShape(config) {
+    const out = require("./aioProfiles").inOldShape(config || {});
+    const jellyfin = out.jellyfin;
+    if (!jellyfin || typeof jellyfin !== "object" || Array.isArray(jellyfin)) {
+        return out;
+    }
+    const tidy = { ...jellyfin };
+    if (tidy.primary && typeof tidy.primary === "object" && stableJson(tidy.primary) === "{}") {
+        delete tidy.primary;
+    }
+    if (Array.isArray(tidy.personas) && !tidy.personas.length) {
+        delete tidy.personas;
+    }
+    const { jellyfin: _jellyfin, ...rest } = out;
+    return stableJson(tidy) === "{}" ? rest : { ...rest, jellyfin: tidy };
+}
+
+/**
+ * Whether a stored fingerprint is this configuration. One stored before the
+ * household was compared in one shape is the configuration exactly as read,
+ * so an instance whose AIOStreams had already moved isn't told it changed.
+ */
+function isSameVersion(storedHash, config) {
+    if (!storedHash) {
+        return false;
+    }
+    if (storedHash === hashOf(inOneShape(config)) || storedHash === hashOf(config || {})) {
+        return true;
+    }
+    // A look taken before AIOStreams renamed a service is the same version.
+    const before = withOldServiceIds(config);
+    return !!before && (storedHash === hashOf(inOneShape(before)) || storedHash === hashOf(before));
+}
+
+// Services AIOStreams has renamed: new id -> old id. AIOStreams rewrites the
+// old id everywhere in a configuration it reads (its applyMigrations), so a
+// configuration nobody touched reads back changed; it is not an outside change.
+const RENAMED_SERVICES = { nntp: "stremio_nntp" };
+const RENAMED_SERVICE_ID = new RegExp(`\\b(?:${Object.keys(RENAMED_SERVICES).join("|")})\\b`, "g");
+
+/** The configuration with renamed services under their old ids, as AIOStreams' rename does it in reverse - or null when nothing was renamed. */
+function withOldServiceIds(config) {
+    if (
+        !(Array.isArray(config?.services) && config.services.some((s) => RENAMED_SERVICES[s?.id]))
+    ) {
+        return null;
+    }
+    const back = (value) => {
+        if (typeof value === "string") {
+            return value.replace(RENAMED_SERVICE_ID, (id) => RENAMED_SERVICES[id]);
+        }
+        if (Array.isArray(value)) {
+            return value.map(back);
+        }
+        if (value && typeof value === "object") {
+            const out = {};
+            // Like AIOStreams' own rename, credentials are left as they are.
+            for (const [key, v] of Object.entries(value)) {
+                out[key] = key === "credentials" ? v : back(v);
+            }
+            return out;
+        }
+        return value;
+    };
+    return back(config);
+}
+
 /** What a person would recognise in a configuration, and a hash of all of it. */
 function summarize(config) {
     const addons = (Array.isArray(config?.presets) ? config.presets : []).map((p) => ({
@@ -263,13 +422,12 @@ function summarize(config) {
             .digest("hex")
             .slice(0, 12),
     }));
-    const users = (Array.isArray(config?.jellyfin?.personas) ? config.jellyfin.personas : []).map(
-        (p) => String(p.name || p.id || "")
-    );
+    const { othersOf } = require("./aioProfiles");
+    const users = othersOf(config).map((p) => String(p.name || p.id || ""));
     // Which household users are kept separate, and a fingerprint of their
     // personal address (never the address itself).
     const apart = {};
-    for (const p of Array.isArray(config?.jellyfin?.personas) ? config.jellyfin.personas : []) {
+    for (const p of othersOf(config)) {
         apart[String(p.name || p.id || "")] =
             p.hidden === true
                 ? p.address
@@ -295,28 +453,39 @@ function summarize(config) {
         )
         .digest("hex")
         .slice(0, 12);
-    const hash = crypto
-        .createHash("sha256")
-        .update(stableJson(config || {}))
-        .digest("hex")
-        .slice(0, 16);
+    const hash = hashOf(inOneShape(config));
     return { addons, apart, catalogOrder, hash, services, users };
 }
 
 const SERVICE_NAMES = {
+    aiostreams: "AIOStreams",
     alldebrid: "AllDebrid",
+    altmount: "AltMount",
+    // Named as AIOStreams' own services page names them.
+    debrider: "Debrider",
     debridlink: "Debrid-Link",
     easydebrid: "EasyDebrid",
     easynews: "Easynews",
+    nntp: "NNTP",
+    nzbdav: "NzbDAV",
     offcloud: "Offcloud",
     pikpak: "PikPak",
     premiumize: "Premiumize",
     putio: "put.io",
+    qbittorrent: "qBittorrent",
     realdebrid: "Real-Debrid",
     seedr: "Seedr",
+    stremio_nntp: "NNTP",
+    stremthru_newz: "StremThru Newz",
     torbox: "TorBox",
+    torrin: "Torrin",
 };
 const serviceName = (id) => SERVICE_NAMES[id] || id;
+/** A service's id now, for comparing looks taken before and after AIOStreams renamed it. */
+const OLD_TO_NEW_SERVICE = Object.fromEntries(
+    Object.entries(RENAMED_SERVICES).map(([now, was]) => [was, now])
+);
+const currentServiceId = (id) => OLD_TO_NEW_SERVICE[id] || id;
 
 /** The changes between two looks, in words. */
 function describeChanges(before, after) {
@@ -339,8 +508,8 @@ function describeChanges(before, after) {
             out.push(`${a.enabled ? "turned on" : "turned off"} ${a.name}`);
         }
     }
-    const beforeServices = new Map((before.services || []).map((s) => [s.id, s]));
-    const afterServices = new Map((after.services || []).map((s) => [s.id, s]));
+    const beforeServices = new Map((before.services || []).map((s) => [currentServiceId(s.id), s]));
+    const afterServices = new Map((after.services || []).map((s) => [currentServiceId(s.id), s]));
     for (const [id] of afterServices) {
         if (!beforeServices.has(id)) {
             out.push(`added ${serviceName(id)}`);
@@ -366,12 +535,12 @@ function describeChanges(before, after) {
     const afterUsers = new Set(after.users || []);
     for (const u of afterUsers) {
         if (!beforeUsers.has(u)) {
-            out.push(`added household user ${u}`);
+            out.push(`added profile ${u}`);
         }
     }
     for (const u of beforeUsers) {
         if (!afterUsers.has(u)) {
-            out.push(`removed household user ${u}`);
+            out.push(`removed profile ${u}`);
         }
     }
     // Looks taken before this was recorded carry no `apart`; nothing to compare.
@@ -383,11 +552,11 @@ function describeChanges(before, after) {
             const was = before.apart[u] ?? null;
             const now = after.apart[u] ?? null;
             if (was === null && now !== null) {
-                out.push(`kept household user ${u} separate`);
+                out.push(`kept profile ${u} separate`);
             } else if (was !== null && now === null) {
-                out.push(`stopped keeping household user ${u} separate`);
+                out.push(`stopped keeping profile ${u} separate`);
             } else if (was !== null && was !== now) {
-                out.push(`gave household user ${u} a new sign-in address`);
+                out.push(`gave profile ${u} a new sign-in address`);
             }
         }
     }
@@ -457,6 +626,12 @@ async function alert(prisma, accountId, { title, body, url, dedupeKey }) {
 /** One look at every watched configuration; tells the household about any change. */
 async function checkConfigs(prisma, decrypt) {
     const people = await prisma.user.findMany({
+        // Always the same order. When several people share one configuration the
+        // first of them stands for it, and what is remembered about it (its Live
+        // TV sources and their outages included) is kept under that person. With
+        // no order the database could hand back a different first person on the
+        // next pass, and the memory started over under them.
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: {
             accountId: true,
             aioConfigId: true,
@@ -514,6 +689,18 @@ async function checkConfigs(prisma, decrypt) {
             continue;
         }
         await noteOutsideChanges(prisma, person, config, before);
+        // Live TV: the playlists and IPTV logins this setup carries are checked
+        // by themselves, and the household hears when one stops, comes back or
+        // is about to run out (utils/liveTvWatch.js). Never fatal to this pass.
+        try {
+            const { watchLiveTv, checkSource } = require("./liveTvWatch");
+            const { alerts } = await watchLiveTv(prisma, person, config, { check: checkSource });
+            for (const a of alerts) {
+                await alert(prisma, accountId, a);
+            }
+        } catch (e) {
+            console.warn("[AIOStreamsConfig] Live TV check failed:", e?.message);
+        }
     }
 }
 
@@ -538,7 +725,7 @@ async function noteOutsideChanges(prisma, person, config, initialBefore) {
     }
     const accountId = person.accountId || "default";
     const after = { ...summarize(config), checkedAt: new Date().toISOString() };
-    if (before.hash && before.hash !== after.hash) {
+    if (before.hash && !isSameVersion(before.hash, config)) {
         const changes = describeChanges(before, after);
         const shown =
             changes.slice(0, 4).join(", ") +
@@ -560,26 +747,56 @@ async function noteOutsideChanges(prisma, person, config, initialBefore) {
 }
 
 let timer = null;
+let passRunning = false;
+
+// One pass at a time. Servers that do not answer can stretch a pass past the
+// gap between two of them; the next one then waits for its own turn, where it
+// used to start on top of the one still running and check everything twice.
+async function onePassAtATime(pass) {
+    if (passRunning) {
+        return false;
+    }
+    passRunning = true;
+    try {
+        await pass();
+    } finally {
+        passRunning = false;
+    }
+    return true;
+}
+
 function scheduleConfigGuard(prisma, decrypt) {
     if (timer) {
         clearInterval(timer);
     }
-    const run = async () => {
-        // Profile variants first: a write here re-baselines, so the look that
-        // follows doesn't report SlickSync's own fix as an outside change.
-        await require("./aioProfileVariants")
-            .healProfileVariants(prisma, decrypt)
-            .catch((e) =>
-                console.warn("[AIOStreamsConfig] profile variants check failed:", e?.message)
-            );
-        await checkConfigs(prisma, decrypt).catch((e) =>
-            console.warn("[AIOStreamsConfig] check failed:", e?.message)
-        );
-        // Is their AIOStreams watch history still reaching SlickSync?
-        await require("./aioSlickTrax")
-            .checkSlickTrax(prisma, decrypt)
-            .catch((e) => console.warn("[AIOStreamsConfig] SlickTrax check failed:", e?.message));
-    };
+    const run = () =>
+        onePassAtATime(async () => {
+            let failed = null;
+            // Profile variants first: a write here re-baselines, so the look that
+            // follows doesn't report SlickSync's own fix as an outside change.
+            try {
+                await require("./aioProfileVariants").healProfileVariants(prisma, decrypt);
+            } catch (e) {
+                failed = e?.message || "profile check failed";
+                console.warn("[AIOStreamsConfig] profile variants check failed:", e?.message);
+            }
+            try {
+                await checkConfigs(prisma, decrypt);
+            } catch (e) {
+                failed = e?.message || "configuration check failed";
+                console.warn("[AIOStreamsConfig] check failed:", e?.message);
+            }
+            // Is their AIOStreams watch history still reaching SlickSync?
+            try {
+                await require("./aioSlickTrax").checkSlickTrax(prisma, decrypt);
+            } catch (e) {
+                failed = e?.message || "watch history check failed";
+                console.warn("[AIOStreamsConfig] SlickTrax check failed:", e?.message);
+            }
+            require("./jobStatus").noteRun("aiostreams", { message: failed, ok: !failed });
+        }).catch((e) => {
+            console.warn("[AIOStreamsConfig] pass failed:", e?.message);
+        });
     setTimeout(run, 2 * 60 * 1000);
     timer = setInterval(run, CHECK_INTERVAL_MS);
 }
@@ -590,7 +807,10 @@ module.exports = {
     configAccountFrom,
     describeChanges,
     instanceBase,
+    isSameVersion,
     noteOutsideChanges,
+    onePassAtATime,
+    ownInstanceSession,
     readConfig,
     rebaseline,
     rememberConfigAccess,

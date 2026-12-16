@@ -122,12 +122,16 @@ export function NebulaPageHeading({
     actions,
     stats,
     leading,
+    trailing,
+    phoneRow,
 }: {
     title: string;
     subtitle?: string;
     actions?: ReactNode;
     stats?: ReactNode;
     leading?: ReactNode;
+    trailing?: ReactNode;
+    phoneRow?: boolean;
 }) {
     return (
         <div className="interface-heading flex flex-col gap-5">
@@ -137,8 +141,11 @@ export function NebulaPageHeading({
                     <h1 className="font-display text-default">{title}</h1>
                     {subtitle && <p className="mt-2 text-muted text-sm">{subtitle}</p>}
                 </div>
-                <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-3">
+                <div
+                    className={`ml-auto flex max-w-full flex-wrap items-center justify-end gap-3 ${phoneRow ? "max-sm:basis-full" : ""}`}
+                >
                     {actions}
+                    {trailing}
                     <TopbarActions />
                 </div>
             </div>

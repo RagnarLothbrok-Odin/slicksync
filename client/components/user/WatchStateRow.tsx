@@ -25,8 +25,7 @@ const ISSUE_TEXT: Record<string, string> = {
     missing:
         "SlickTrax isn’t in their AIOStreams configuration any more, or is switched off - what they watch there isn’t arriving.",
     quiet: "Nothing has arrived from AIOStreams for a week.",
-    trackers:
-        "A household user’s tracker list in AIOStreams leaves SlickTrax out - add it back there.",
+    trackers: "A profile’s tracker list in AIOStreams leaves SlickTrax out - add it back there.",
 };
 export function WatchStateRow({ userId }: { userId: string }) {
     const [view, setView] = useState<WatchStateView | null>(null);
@@ -215,15 +214,15 @@ export function WatchStateRow({ userId }: { userId: string }) {
                                 <button
                                     className="mt-1 break-all text-left text-muted text-xs underline underline-offset-2 hover:text-default"
                                     onClick={async () => {
-                                        if (
-                                            view.manifestUrl &&
-                                            (await copyToClipboard(view.manifestUrl))
-                                        ) {
+                                        if (!view.manifestUrl) {
+                                            return;
+                                        }
+                                        if (await copyToClipboard(view.manifestUrl)) {
                                             toast.success("Link copied");
                                         } else {
-                                            toast.error(
-                                                "Copy failed - select and copy the link text directly"
-                                            );
+                                            toast.error("Couldn’t copy the link", {
+                                                line: "Select the text and copy it by hand.",
+                                            });
                                         }
                                     }}
                                     title="Copy link"

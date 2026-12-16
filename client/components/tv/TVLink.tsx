@@ -14,6 +14,8 @@ interface TVLinkProps extends NextLinkProps {
      *  specific size (w-full, h-full, flex-1, etc.), since TVFocusable adds
      *  one extra div between this Link and its parent on TV. */
     focusWrapperClassName?: string;
+    /** A link inside a line of text (a <p>): its TV stop is a span, not a div. */
+    inline?: boolean;
 }
 
 // Drop-in replacement for next/link's <Link> - D-pad focusable and scrolls
@@ -28,6 +30,7 @@ export function TVLink({
     className,
     style,
     focusWrapperClassName,
+    inline,
     ...rest
 }: TVLinkProps) {
     const isTV = useIsTV();
@@ -52,6 +55,7 @@ export function TVLink({
     return (
         <TVFocusable
             className={focusWrapperClassName}
+            inline={inline}
             onEnterPress={() => {
                 if (typeof href === "string") {
                     router.push(href);

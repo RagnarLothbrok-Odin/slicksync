@@ -72,7 +72,7 @@ function SortableRow({
             style={{
                 background: "var(--color-surface-hover)",
                 opacity: isDragging ? 0.5 : row.enabled ? 1 : 0.55,
-                transform: CSS.Transform.toString(transform),
+                transform: CSS.Translate.toString(transform),
                 transition,
             }}
         >
@@ -233,9 +233,9 @@ export function HomeRowsEditor({ userId, profileId, profileName, onDone }: Props
         setSaving(true);
         try {
             const r = await api.saveNuvioHomeLayout(userId, profileId, rows);
-            toast.success(
-                `Home layout saved - ${r.rows} row${r.rows === 1 ? "" : "s"} pushed to ${profileName}`
-            );
+            toast.success("Home layout saved", {
+                line: `${r.rows} row${r.rows === 1 ? "" : "s"} sent to ${profileName}.`,
+            });
             setDirty(false);
             onDone();
         } catch (e) {

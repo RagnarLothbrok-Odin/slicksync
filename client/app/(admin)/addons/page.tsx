@@ -20,6 +20,7 @@ import {
     MagnifyingGlassIcon,
     PlusIcon,
     PuzzlePieceIcon,
+    ServerStackIcon,
     ShieldCheckIcon,
     TagIcon,
     TrashIcon,
@@ -30,15 +31,23 @@ import {
 import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import Head from "next/head";
 import Link from "next/link";
-import { Fragment, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { AddChoiceMenu } from "@/components/addons/AddChoiceMenu";
 import { AddonDirectoryModal } from "@/components/addons/AddonDirectoryModal";
+import { JellyfinServerCard } from "@/components/addons/JellyfinServerCard";
+import { JellyfinServerModal } from "@/components/addons/JellyfinServerModal";
+import { JellyfinServerPill } from "@/components/addons/JellyfinServerPill";
+import { ReloadAllPopup, showReloadAllToast } from "@/components/addons/ReloadAllPopup";
 import { SharedConfigPill } from "@/components/addons/SharedConfigPill";
 import { Header } from "@/components/layout/Header";
 import {
+    NEBULA_GLASS_CLASS,
     NebulaCompactStatCard,
     NebulaGlassStripe,
     NebulaHeaderStats,
     NebulaPageHeading,
+    nebulaGlassStyle,
 } from "@/components/layout/NebulaTopbar";
 import { StaggerContainer, StaggerItem } from "@/components/layout/PageContainer";
 import { useVaultDrag } from "@/components/providers/VaultDragContext";
@@ -58,19 +67,38 @@ import {
     useContextMenu,
     VersionBadge,
 } from "@/components/ui";
+import { ArrangeBar, ArrangeButton, HiddenTray } from "@/components/ui/Arrange";
 import { BeginnerHint } from "@/components/ui/BeginnerHint";
 import { useSortableDragState } from "@/components/ui/DragSortable";
+import { Highlight, HighlightQuery } from "@/components/ui/Highlight";
+import { EmptyState, LoadError } from "@/components/ui/LoadState";
+import { PasteButton, usePasteButton } from "@/components/ui/PasteButton";
+import { ResetSaved } from "@/components/ui/ResetSaved";
+import { CardsSkeleton } from "@/components/ui/Skeleton";
 import { toast } from "@/components/ui/Toast";
 import { showDeletedWithUndo } from "@/components/ui/undoToast";
+import { AddonsV2, type V2Addon, type V2AddonActions } from "@/components/v2/AddonsV2";
+import { V2SelectButton } from "@/components/v2/V2Bits";
 import type { Group } from "@/lib/api";
-import { type Addon, api } from "@/lib/api";
+import {
+    type Addon,
+    api,
+    type ConfigServerLink,
+    type HouseholdServer,
+    type ReloadAllResult,
+} from "@/lib/api";
+import { usePageArrangement, usePageDesign, usePinned, useSavedFilter } from "@/lib/arrange";
 import { readErrorMessage, readErrorName } from "@/lib/errors";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 import { useIsMobile } from "@/lib/hooks/useIsMobile";
 import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
+import { useArriveOnce, useWarmOnRest } from "@/lib/hooks/useListTouches";
 import { useLongPress } from "@/lib/hooks/useLongPress";
+import { usePickToggle } from "@/lib/hooks/usePickToggle";
 import { useLayoutMode } from "@/lib/layout-mode";
-import { configKindOf, type SharedPeer, sharedConfigPeers } from "@/lib/sharedConfig";
+import { useListRefresh } from "@/lib/listRefresh";
+import { configKeyOf, configKindOf, type SharedPeer, sharedConfigPeers } from "@/lib/sharedConfig";
 import type { StremioManifest } from "@/lib/stremio-manifest";
 import { useDefaultViewMode } from "@/lib/viewMode";
 
@@ -153,9 +181,9 @@ function TagPill({
     const tinted = !isActive && color;
     return (
         <div
-            className={`group/tag flex items-center gap-1.5 rounded-full border py-1 pr-1 pl-1.5 font-medium text-xs transition-colors ${
+            className={`group/tag reveal-host flex items-center gap-1.5 rounded-full border py-1 pr-1 pl-1.5 font-medium text-xs transition-colors ${
                 isActive
-                    ? "border-transparent bg-primary text-white"
+                    ? "border-transparent bg-primary-solid text-white"
                     : tinted
                       ? "border-transparent"
                       : "nav-item-hover-pill border-default bg-surface-hover text-muted"
@@ -190,7 +218,7 @@ function TagPill({
             </button>
             <button
                 aria-label={`Delete tag ${tag}`}
-                className={`rounded-full p-0.5 opacity-0 transition-opacity group-hover/tag:opacity-100 ${isActive ? "hover:bg-white/20" : "hover:bg-surface"}`}
+                className={`hover-reveal rounded-full p-0.5 transition-opacity ${isActive ? "hover:bg-white/20" : "hover:bg-surface"}`}
                 onClick={(e) => {
                     e.stopPropagation();
                     onDelete();
@@ -226,8 +254,11 @@ function SortableAddonWrapper({
     );
 }
 
+const NO_SECTIONS: string[] = [];
+
 export default function AddonsPage() {
     const fieldId1 = useId();
+
     const { layoutMode } = useLayoutMode();
     // Desktop-only: gives the 3 stat cards their own full-width row (same
     // grid-cols-3 block Users/Groups/Vault already use) instead of being
@@ -242,8 +273,27 @@ export default function AddonsPage() {
     const [searchQuery, setSearchQuery] = useState("");
     const { viewMode, setViewMode: _setViewMode } = useDefaultViewMode();
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+    // "+ Add" asks what to add: an addon, or a Jellyfin server.
+    const [addMenuAnchor, setAddMenuAnchor] = useState<{ rect: DOMRect; el: Element } | null>(null);
+    const addButtonRef = useRef<HTMLDivElement>(null);
+    const [householdServers, setHouseholdServers] = useState<HouseholdServer[]>([]);
+    const [serverModal, setServerModal] = useState<{ server: HouseholdServer | null } | null>(null);
+    const loadHouseholdServers = useCallback(() => {
+        api.householdServers()
+            .then((r) => setHouseholdServers(r.servers || []))
+            .catch(() => undefined);
+    }, []);
+    useEffect(() => {
+        loadHouseholdServers();
+    }, [loadHouseholdServers]);
+    const openAddMenu = useCallback((el: Element | null) => {
+        if (el) {
+            setAddMenuAnchor({ el, rect: el.getBoundingClientRect() });
+        }
+    }, []);
     const [isDirectoryOpen, setIsDirectoryOpen] = useState(false);
-    const [activeFilter, setActiveFilter] = useState("all");
+    // Kept between visits when "Keep each page's filter" is on (Themes).
+    const [activeFilter, setActiveFilter] = useSavedFilter("addons", "all" as string);
     // Custom tag catalog (account-wide list of names) + which one is active as
     // a filter. null = no tag filter applied (shows every addon regardless of
     // tag, same as activeFilter === 'all' does for the built-in filters).
@@ -258,15 +308,32 @@ export default function AddonsPage() {
     const [addons, setAddons] = useState<Addon[]>([]);
     // Addons whose links open the same AIOStreams/AIOMetadata configuration.
     const sharedPeers = useMemo(() => sharedConfigPeers(addons), [addons]);
+    // AIOStreams/AIOMetadata configurations someone also signs in to as a
+    // Jellyfin server: their addon cards say so.
+    const [serverLinks, setServerLinks] = useState<Map<string, ConfigServerLink>>(new Map());
+    useEffect(() => {
+        api.configServerLinks()
+            .then((r) => setServerLinks(new Map((r.links || []).map((l) => [l.key, l]))))
+            .catch(() => undefined);
+    }, []);
+    const serverLinkOf = (addon: { manifestUrl?: string | null }) => {
+        const key = configKeyOf(addon.manifestUrl);
+        return key ? serverLinks.get(key) : undefined;
+    };
     const [groups, setGroups] = useState<Group[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
 
     // Multi-select state - NO isSelectMode, just selectedIds
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+    // v2: Select mode (a circle on each card); Classic always shows its tick boxes.
+    const [selecting, setSelecting] = useState(false);
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
     const [isReloading, setIsReloading] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
+    // Reload All: what it found, shown in a popup under the button.
+    const reloadAnchorRef = useRef<HTMLSpanElement>(null);
+    const [reloadResult, setReloadResult] = useState<ReloadAllResult | null>(null);
 
     // Single item delete state (for quick action menu)
     const [deleteTarget, setDeleteTarget] = useState<AddonDisplay | null>(null);
@@ -296,6 +363,13 @@ export default function AddonsPage() {
         }
     );
 
+    // Cards arrive in order the first time the list shows; a resting mouse (or a
+    // touch) on an addon's card warms its page.
+    const listBoxRef = useRef<HTMLDivElement>(null);
+    useArriveOnce(listBoxRef, !(isLoading || error));
+    const warmAddon = useCallback((id: string) => api.prefetchAddon(id), []);
+    useWarmOnRest(listBoxRef, "/addons/", warmAddon);
+
     // Fetch addons and groups
     useEffect(() => {
         const fetchData = async () => {
@@ -313,7 +387,6 @@ export default function AddonsPage() {
                 setAddonTagColors(tagsData.tagColors || {});
             } catch (err) {
                 setError(err as Error);
-                toast.error("Failed to load addons");
             } finally {
                 setIsLoading(false);
             }
@@ -321,6 +394,22 @@ export default function AddonsPage() {
 
         fetchData();
     }, []);
+
+    // Pages and cards → Lists refresh when you come back: the same data, quietly.
+    useListRefresh(
+        async () => {
+            const [addonsData, groupsData, tagsData] = await Promise.all([
+                api.getAddons(),
+                api.getGroups(),
+                api.getAddonTags().catch(() => ({ tagColors: {}, tags: [] })),
+            ]);
+            setAddons(addonsData);
+            setGroups(groupsData);
+            setAddonTags(tagsData.tags || []);
+            setAddonTagColors(tagsData.tagColors || {});
+        },
+        { busy: isLoading || selectedIds.size > 0 }
+    );
 
     // Transform addons for display
     const addonsDisplay = useMemo<AddonDisplay[]>(() => {
@@ -405,21 +494,119 @@ export default function AddonsPage() {
         return true;
     });
 
+    // Jellyfin servers show first, under All and Servers - never under a tag or
+    // one of the addon-only filters.
+    const shownServers =
+        (activeFilter === "all" || activeFilter === "servers") && !activeTag
+            ? householdServers.filter((s) => {
+                  const q = searchQuery.toLowerCase();
+                  return (
+                      !q || s.name.toLowerCase().includes(q) || s.address.toLowerCase().includes(q)
+                  );
+              })
+            : [];
+    const shownAddons = activeFilter === "servers" ? [] : filteredAddons;
+
     const protectedCount = addonsDisplay.filter((a) => a.isProtected).length;
     // Nebula's stat row - real total from the same addonsDisplay data already rendered.
     const totalAddonAssignments = addonsDisplay.reduce((sum, a) => sum + (a.userCount || 0), 0);
 
-    const toggleSelect = useCallback((id: string) => {
-        setSelectedIds((prev) => {
-            const next = new Set(prev);
-            if (next.has(id)) {
-                next.delete(id);
-            } else {
-                next.add(id);
+    // v2: every addon together, with which groups have each one. Single addons
+    // pin and hide (lib/arrange.tsx). The page's own arrangement keeps no
+    // sections any more, so an arrangement saved with the old section keys is
+    // ignored and Reset clears it.
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
+    const kindArrange = usePageArrangement("addons", NO_SECTIONS);
+    const addonArrangeOwn = usePageArrangement(
+        "addons-items",
+        useMemo(() => addons.map((a) => a.id), [addons])
+    );
+    const addonArrange = { ...addonArrangeOwn, arranging: kindArrange.arranging };
+    const addonPins = usePinned("addons");
+    const pageArrange = {
+        ...kindArrange,
+        isDefault:
+            kindArrange.isDefault && addonArrangeOwn.isDefault && addonPins.pinned.length === 0,
+        reset: () => {
+            kindArrange.reset();
+            addonArrangeOwn.reset();
+            addonPins.reset();
+        },
+    };
+    const [addonGroups, setAddonGroups] = useState<
+        Record<string, { name: string; colorIndex?: number; avatarUrl?: string | null }[]>
+    >({});
+    const [reloadingIds, setReloadingIds] = useState<Set<string>>(new Set());
+    const groupIdsKey = groups.map((g: { id: string }) => g.id).join(",");
+    useEffect(() => {
+        if (!(v2 && groupIdsKey)) {
+            return;
+        }
+        let cancelled = false;
+        const list = groups as {
+            id: string;
+            name: string;
+            colorIndex?: number;
+            avatarUrl?: string | null;
+        }[];
+        Promise.all(
+            list.map((g) =>
+                api
+                    .getGroupAddons(g.id)
+                    .then((as) => ({ g, ids: as.map((a) => a.id) }))
+                    .catch(() => ({ g, ids: [] as string[] }))
+            )
+        ).then((rows) => {
+            if (cancelled) {
+                return;
             }
-            return next;
+            const next: Record<
+                string,
+                { name: string; colorIndex?: number; avatarUrl?: string | null }[]
+            > = {};
+            for (const { g, ids } of rows) {
+                for (const id of ids) {
+                    next[id] ||= [];
+                    next[id].push({
+                        avatarUrl: g.avatarUrl,
+                        colorIndex: g.colorIndex,
+                        name: g.name,
+                    });
+                }
+            }
+            setAddonGroups(next);
         });
-    }, []);
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [v2, groupIdsKey]);
+    const v2Addons = useMemo<V2Addon[]>(
+        () =>
+            shownAddons.map((a) => ({
+                configUrl: getConfigureUrl(a),
+                groupCount: a.groupCount,
+                groups: addonGroups[a.id] || [],
+                hasCatalogs: a.catalogs.length > 0,
+                healthError: a.healthCheckError,
+                id: a.id,
+                isActive: a.isActive !== false,
+                isOnline: a.isOnline,
+                isProtected: a.isProtected,
+                logo: a.logo,
+                name: a.name,
+                resources: a.resources,
+                tag: a.customTag,
+                version: a.version,
+            })),
+        [shownAddons, addonGroups]
+    );
+    const offlineCount = addonsDisplay.filter((a) => a.isOnline === false).length;
+    const v2Subtitle = `${addons.length} addon${addons.length === 1 ? "" : "s"}${offlineCount ? ` · ${offlineCount} not answering` : ""}`;
+
+    // One card, or with Shift a run of them (Pages and cards → Shift-click picks a range).
+    const toggleSelect = usePickToggle(setSelectedIds);
 
     const selectAll = useCallback(() => {
         setSelectedIds(new Set(filteredAddons.map((a) => a.id)));
@@ -702,7 +889,9 @@ export default function AddonsPage() {
             const reorderedIds = filteredAddons.map((a) => a.id);
             const [movedId] = reorderedIds.splice(oldIndex, 1);
             reorderedIds.splice(newIndex, 0, movedId);
+            let before: Addon[] | null = null;
             setAddons((prev) => {
+                before = prev;
                 const byId = new Map(prev.map((a) => [a.id, a]));
                 const reorderedAddons = reorderedIds
                     .map((id) => byId.get(id))
@@ -710,28 +899,99 @@ export default function AddonsPage() {
                 const rest = prev.filter((a) => !reorderedIds.includes(a.id));
                 return [...reorderedAddons, ...rest];
             });
-            api.reorderAddons(reorderedIds).catch((err: unknown) => {
-                toast.error(readErrorMessage(err, "Failed to save new order"));
+            api.reorderAddons(reorderedIds).catch(() => {
+                // The server kept the old order, so show that one again.
+                if (before) {
+                    setAddons(before);
+                }
+                toast.error(
+                    "Couldn't save the new order, so it's back the way it was. Try again in a moment."
+                );
             });
         };
         return registerDragEndHandler(handleDragEnd);
     }, [filteredAddons, registerDragEndHandler, handleToggleProtect, handleSetTag]);
 
+    // What the v2 card menu does: the same handlers and modals Classic uses.
+    const v2Actions = useMemo<V2AddonActions>(() => {
+        const find = (id: string) => addonsDisplay.find((x) => x.id === id);
+        return {
+            clone: (a) => {
+                const d = find(a.id);
+                if (d) {
+                    setCloneTarget(d);
+                }
+            },
+            createTag: (a, name) => {
+                const d = find(a.id);
+                if (d) {
+                    handleCreateAndSetTag(d, name);
+                }
+            },
+            moveToVault: (a) => {
+                const d = find(a.id);
+                if (d) {
+                    setMoveToVaultTarget(d);
+                }
+            },
+            remove: (a) => {
+                const d = find(a.id);
+                if (d) {
+                    setDeleteTarget(d);
+                }
+            },
+            rename: async (a, name) => {
+                const previous = a.name;
+                setAddons((prev) => prev.map((x) => (x.id === a.id ? { ...x, name } : x)));
+                try {
+                    await api.updateAddon(a.id, { name });
+                    toast.success(`Renamed to ${name}`);
+                } catch (err) {
+                    setAddons((prev) =>
+                        prev.map((x) => (x.id === a.id ? { ...x, name: previous } : x))
+                    );
+                    toast.error(`Couldn’t rename ${previous}`, {
+                        line: err instanceof Error ? err.message : undefined,
+                    });
+                }
+            },
+            setTag: (a, tag) => {
+                const d = find(a.id);
+                if (d) {
+                    handleSetTag(d, tag);
+                }
+            },
+            toggleActive: async (a) => {
+                const next = !a.isActive;
+                try {
+                    await api.toggleAddonStatus(a.id, next);
+                    toast.success(`Addon ${next ? "activated" : "deactivated"}`);
+                    setAddons((prev) =>
+                        prev.map((x) => (x.id === a.id ? ({ ...x, isActive: next } as Addon) : x))
+                    );
+                } catch (err) {
+                    toast.error(err instanceof Error ? err.message : `Failed to toggle ${a.name}`);
+                }
+            },
+            toggleProtect: (a) => {
+                const d = find(a.id);
+                if (d) {
+                    handleToggleProtect(d, !d.isProtected);
+                }
+            },
+        };
+    }, [addonsDisplay, handleToggleProtect, handleSetTag, handleCreateAndSetTag]);
+
+    // One server pass (a few at a time, switched-off addons skipped, groups
+    // synced once); it answers with what changed per addon.
     const handleReloadAllAddons = async () => {
         setIsReloading(true);
+        setReloadResult(null);
         try {
-            const addonIds = addons.map((a) => a.id);
-            let success = 0;
-            for (const id of addonIds) {
-                try {
-                    await api.reloadAddon(id);
-                    success++;
-                } catch (err) {
-                    console.error("Failed to reload addon:", err);
-                }
-            }
-            if (success > 0) {
-                toast.success(`Reloaded ${success} addon${success === 1 ? "" : "s"} successfully`);
+            const result = await api.reloadAllAddons();
+            showReloadAllToast(result);
+            if (result.total > 0) {
+                setReloadResult(result);
             }
             const addonsData = await api.getAddons();
             setAddons(addonsData);
@@ -743,36 +1003,59 @@ export default function AddonsPage() {
     };
 
     const reloadAllButtonInner = (
-        <Button
-            disabled={isReloading}
-            leftIcon={<ArrowPathIcon className={`h-5 w-5 ${isReloading ? "animate-spin" : ""}`} />}
-            onClick={handleReloadAllAddons}
-            variant="secondary"
-        >
-            {isReloading ? "Reloading..." : "Reload All"}
-        </Button>
+        <span className="inline-flex" ref={reloadAnchorRef}>
+            <Button
+                disabled={isReloading}
+                leftIcon={
+                    <ArrowPathIcon className={`h-5 w-5 ${isReloading ? "animate-spin" : ""}`} />
+                }
+                onClick={handleReloadAllAddons}
+                variant="secondary"
+            >
+                {isReloading ? "Reloading..." : "Reload All"}
+            </Button>
+        </span>
     );
     const reloadAllButton = isTV ? (
         <TVFocusable onEnterPress={handleReloadAllAddons}>{reloadAllButtonInner}</TVFocusable>
+    ) : v2 ? (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+            <V2SelectButton
+                on={selecting}
+                onToggle={() => {
+                    if (selecting) {
+                        setSelectedIds(new Set());
+                    }
+                    setSelecting(!selecting);
+                }}
+            />
+            <ArrangeButton arrange={kindArrange} />
+            {reloadAllButtonInner}
+        </div>
     ) : (
         reloadAllButtonInner
     );
+    const reloadPopup = reloadResult ? (
+        <ReloadAllPopup
+            anchorRef={reloadAnchorRef}
+            onClose={() => setReloadResult(null)}
+            result={reloadResult}
+        />
+    ) : null;
+    const subtitle = isLoading
+        ? "Loading..."
+        : v2
+          ? v2Subtitle
+          : `${addons.length} addon${addons.length === 1 ? "" : "s"} • ${protectedCount} protected`;
 
     return (
         <Wrapper>
             <Head>
                 <title>SlickSync - Addons</title>
             </Head>
+            {reloadPopup}
             {layoutMode !== "nebula" && (
-                <Header
-                    actions={reloadAllButton}
-                    subtitle={
-                        isLoading
-                            ? "Loading..."
-                            : `${addons.length} addon${addons.length === 1 ? "" : "s"} • ${protectedCount} protected`
-                    }
-                    title="Addons"
-                />
+                <Header actions={reloadAllButton} subtitle={subtitle} title="Addons" />
             )}
 
             <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-8"}>
@@ -788,7 +1071,7 @@ export default function AddonsPage() {
                         <NebulaPageHeading
                             actions={reloadAllButton}
                             stats={
-                                isMobile ? (
+                                isMobile && !v2 ? (
                                     <NebulaHeaderStats
                                         stats={[
                                             {
@@ -816,15 +1099,11 @@ export default function AddonsPage() {
                                     />
                                 ) : undefined
                             }
-                            subtitle={
-                                isLoading
-                                    ? "Loading..."
-                                    : `${addons.length} addon${addons.length === 1 ? "" : "s"} • ${protectedCount} protected`
-                            }
+                            subtitle={subtitle}
                             title="Addons"
                         />
                     )}
-                    {layoutMode === "nebula" && !isMobile && (
+                    {layoutMode === "nebula" && !isMobile && !v2 && (
                         <div className="mb-5 grid grid-cols-3 gap-2 sm:gap-4">
                             <NebulaCompactStatCard
                                 colorIndex={0}
@@ -846,8 +1125,14 @@ export default function AddonsPage() {
                             />
                         </div>
                     )}
-                    <div className="interface-management-content">
-                        {layoutMode === "nebula" && <NebulaGlassStripe />}
+                    {v2 && <ArrangeBar arrange={pageArrange} />}
+                    <div
+                        className={
+                            layoutMode === "nebula" && !v2 ? `${NEBULA_GLASS_CLASS} p-5` : ""
+                        }
+                        style={layoutMode === "nebula" && !v2 ? nebulaGlassStyle : undefined}
+                    >
+                        {layoutMode === "nebula" && !v2 && <NebulaGlassStripe />}
                         {/* Filters */}
                         <PageToolbar
                             filterTabs={{
@@ -870,6 +1155,7 @@ export default function AddonsPage() {
                                     { key: "subtitles", label: "Subtitles" },
                                     { key: "online", label: "Online" },
                                     { key: "offline", label: "Offline" },
+                                    { key: "servers", label: "Servers" },
                                 ],
                             }}
                             primaryAction={(() => {
@@ -890,39 +1176,61 @@ export default function AddonsPage() {
                                         >
                                             <span className="hidden sm:inline">Browse</span>
                                         </Button>
-                                        <Button
-                                            aria-label="Add addon"
-                                            leftIcon={<PlusIcon className="h-5 w-5" />}
-                                            onClick={() => setIsAddModalOpen(true)}
-                                            title="Add addon"
-                                            variant="primary"
-                                        >
-                                            <span className="hidden sm:inline">Add</span>
-                                        </Button>
+                                        <div ref={addButtonRef}>
+                                            <Button
+                                                aria-expanded={!!addMenuAnchor}
+                                                aria-haspopup="menu"
+                                                aria-label="Add an addon or a Jellyfin server"
+                                                leftIcon={<PlusIcon className="h-5 w-5" />}
+                                                onClick={(e) =>
+                                                    addMenuAnchor
+                                                        ? setAddMenuAnchor(null)
+                                                        : openAddMenu(e.currentTarget)
+                                                }
+                                                title="Add an addon or a Jellyfin server"
+                                                variant="primary"
+                                            >
+                                                <span className="hidden sm:inline">Add</span>
+                                            </Button>
+                                        </div>
                                     </div>
                                 );
                                 return isTV ? (
-                                    <TVFocusable onEnterPress={() => setIsAddModalOpen(true)}>
+                                    <TVFocusable
+                                        onEnterPress={() => openAddMenu(addButtonRef.current)}
+                                    >
                                         {btn}
                                     </TVFocusable>
                                 ) : (
                                     btn
                                 );
                             })()}
+                            rightActions={
+                                <ResetSaved
+                                    atDefault={activeFilter === "all"}
+                                    ids={["addons"]}
+                                    onReset={() => setActiveFilter("all")}
+                                />
+                            }
                             searchConfig={{
                                 onChange: setSearchQuery,
                                 placeholder: "Search addons...",
+                                recentKey: "addons",
                                 value: searchQuery,
                             }}
-                            selectionConfig={{
-                                onDeselectAll: deselectAll,
-                                onSelectAll: selectAll,
-                                selectedCount: selectedIds.size,
-                                totalCount: filteredAddons.length,
-                            }}
+                            selectionConfig={
+                                v2 && !selecting
+                                    ? undefined
+                                    : {
+                                          onDeselectAll: deselectAll,
+                                          onSelectAll: selectAll,
+                                          selectedCount: selectedIds.size,
+                                          totalCount: filteredAddons.length,
+                                      }
+                            }
                         />
 
-                        <BeginnerHint guideId="addons-overview">
+                        <BeginnerHint guideId="sync-mode-basics">
                             Addons are the sources your users stream from. Add one here, then assign
                             it to a user or a group - assigning is what actually pushes it to their
                             Stremio or Nuvio account.
@@ -980,276 +1288,445 @@ export default function AddonsPage() {
                                     </button>
                                 </div>
                             ) : (
-                                <button
-                                    className="nav-item-hover-pill flex items-center gap-1 rounded-full border border-default border-dashed px-2.5 py-1 font-medium text-muted text-xs transition-colors"
-                                    onClick={() => setIsAddingTag(true)}
-                                    type="button"
-                                >
-                                    <PlusIcon className="h-3.5 w-3.5" />
-                                    New Tag
-                                </button>
+                                (() => {
+                                    const btn = (
+                                        <button
+                                            className="nav-item-hover-pill flex items-center gap-1 rounded-full border border-default border-dashed px-2.5 py-1 font-medium text-muted text-xs transition-colors"
+                                            onClick={() => setIsAddingTag(true)}
+                                            type="button"
+                                        >
+                                            <PlusIcon className="h-3.5 w-3.5" />
+                                            New Tag
+                                        </button>
+                                    );
+                                    // TV: a remote stop; OK opens the name field (OK there makes the tag).
+                                    return isTV ? (
+                                        <TVFocusable
+                                            className="inline-flex rounded-full"
+                                            onEnterPress={() => setIsAddingTag(true)}
+                                        >
+                                            {btn}
+                                        </TVFocusable>
+                                    ) : (
+                                        btn
+                                    );
+                                })()
                             )}
                         </div>
 
-                        {/* Loading state */}
-                        {isLoading ? (
-                            <div className="py-16 text-center">
-                                <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-                                </div>
-                                <p className="text-muted">Loading addons...</p>
-                            </div>
-                        ) : error ? (
-                            <div className="py-16 text-center">
-                                <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                    <XMarkIcon className="h-8 w-8 text-error" />
-                                </div>
-                                <h3 className="mb-2 font-medium text-default text-lg">
-                                    Error Loading Addons
-                                </h3>
-                                <p className="mb-4 text-muted">{error.message}</p>
-                                <Button onClick={() => window.location.reload()} variant="primary">
-                                    Retry
-                                </Button>
-                            </div>
-                        ) : (
-                            <>
-                                {/* Addons Grid/List */}
-                                <LayoutGroup>
-                                    <AnimatePresence mode="popLayout">
-                                        {viewMode === "grid" ? (
-                                            <StaggerContainer
-                                                className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3"
-                                                key="grid"
-                                            >
-                                                <AnimatePresence mode="popLayout">
-                                                    <SortableContext
-                                                        items={filteredAddons.map((a) => a.id)}
-                                                        strategy={rectSortingStrategy}
-                                                    >
-                                                        {filteredAddons.map((addon) => (
-                                                            <SortableAddonWrapper
-                                                                id={addon.id}
-                                                                key={addon.id}
-                                                            >
-                                                                {(dragHandleProps) => (
-                                                                    <StaggerItem>
-                                                                        <AddonCard
-                                                                            addon={addon}
-                                                                            addonTagColors={
-                                                                                addonTagColors
-                                                                            }
-                                                                            addonTags={addonTags}
-                                                                            dragHandleProps={
-                                                                                dragHandleProps
-                                                                            }
-                                                                            focusable={isTV}
-                                                                            isSelected={selectedIds.has(
-                                                                                addon.id
-                                                                            )}
-                                                                            onClearTag={() =>
-                                                                                handleSetTag(
-                                                                                    addon,
-                                                                                    null
-                                                                                )
-                                                                            }
-                                                                            onClone={() =>
-                                                                                setCloneTarget(
-                                                                                    addon
-                                                                                )
-                                                                            }
-                                                                            onCreateLabel={(name) =>
-                                                                                handleCreateAndSetTag(
-                                                                                    addon,
-                                                                                    name
-                                                                                )
-                                                                            }
-                                                                            onDelete={() =>
-                                                                                setDeleteTarget(
-                                                                                    addon
-                                                                                )
-                                                                            }
-                                                                            onMoveToVault={() =>
-                                                                                setMoveToVaultTarget(
-                                                                                    addon
-                                                                                )
-                                                                            }
-                                                                            onSetTag={(tag) =>
-                                                                                handleSetTag(
-                                                                                    addon,
-                                                                                    tag
-                                                                                )
-                                                                            }
-                                                                            onToggleProtect={(
-                                                                                next
-                                                                            ) =>
-                                                                                handleToggleProtect(
-                                                                                    addon,
-                                                                                    next
-                                                                                )
-                                                                            }
-                                                                            onToggleSelect={() =>
-                                                                                toggleSelect(
-                                                                                    addon.id
-                                                                                )
-                                                                            }
-                                                                            onToggleStatus={(
-                                                                                addonId,
-                                                                                newStatus
-                                                                            ) => {
-                                                                                setAddons((prev) =>
-                                                                                    prev.map((a) =>
-                                                                                        a.id ===
-                                                                                        addonId
-                                                                                            ? {
-                                                                                                  ...a,
-                                                                                                  isActive:
-                                                                                                      newStatus,
-                                                                                              }
-                                                                                            : a
-                                                                                    )
-                                                                                );
-                                                                            }}
-                                                                            sharedPeers={sharedPeers.get(
-                                                                                addon.id
-                                                                            )}
-                                                                        />
-                                                                    </StaggerItem>
-                                                                )}
-                                                            </SortableAddonWrapper>
-                                                        ))}
-                                                    </SortableContext>
-                                                </AnimatePresence>
-                                            </StaggerContainer>
-                                        ) : (
-                                            <motion.div
-                                                animate={{ opacity: 1 }}
-                                                className="space-y-3"
-                                                exit={{ opacity: 0 }}
-                                                initial={{ opacity: 0 }}
-                                                key="list"
-                                                layout
-                                            >
-                                                <AnimatePresence mode="popLayout">
-                                                    <SortableContext
-                                                        items={filteredAddons.map((a) => a.id)}
-                                                        strategy={verticalListSortingStrategy}
-                                                    >
-                                                        {filteredAddons.map((addon) => (
-                                                            <SortableAddonWrapper
-                                                                id={addon.id}
-                                                                key={addon.id}
-                                                            >
-                                                                {(dragHandleProps) => (
-                                                                    <AddonCard
-                                                                        addon={addon}
-                                                                        addonTagColors={
-                                                                            addonTagColors
-                                                                        }
-                                                                        addonTags={addonTags}
-                                                                        dragHandleProps={
-                                                                            dragHandleProps
-                                                                        }
-                                                                        focusable={isTV}
-                                                                        isSelected={selectedIds.has(
-                                                                            addon.id
-                                                                        )}
-                                                                        layout="row"
-                                                                        onClearTag={() =>
-                                                                            handleSetTag(
-                                                                                addon,
-                                                                                null
-                                                                            )
-                                                                        }
-                                                                        onClone={() =>
-                                                                            setCloneTarget(addon)
-                                                                        }
-                                                                        onCreateLabel={(name) =>
-                                                                            handleCreateAndSetTag(
-                                                                                addon,
-                                                                                name
-                                                                            )
-                                                                        }
-                                                                        onDelete={() =>
-                                                                            setDeleteTarget(addon)
-                                                                        }
-                                                                        onMoveToVault={() =>
-                                                                            setMoveToVaultTarget(
-                                                                                addon
-                                                                            )
-                                                                        }
-                                                                        onSetTag={(tag) =>
-                                                                            handleSetTag(addon, tag)
-                                                                        }
-                                                                        onToggleProtect={(next) =>
-                                                                            handleToggleProtect(
-                                                                                addon,
-                                                                                next
-                                                                            )
-                                                                        }
-                                                                        onToggleSelect={() =>
-                                                                            toggleSelect(addon.id)
-                                                                        }
-                                                                        onToggleStatus={(
-                                                                            addonId,
-                                                                            newStatus
-                                                                        ) => {
-                                                                            setAddons((prev) =>
-                                                                                prev.map((a) =>
-                                                                                    a.id === addonId
-                                                                                        ? {
-                                                                                              ...a,
-                                                                                              isActive:
-                                                                                                  newStatus,
-                                                                                          }
-                                                                                        : a
-                                                                                )
-                                                                            );
-                                                                        }}
-                                                                        sharedPeers={sharedPeers.get(
-                                                                            addon.id
-                                                                        )}
-                                                                    />
-                                                                )}
-                                                            </SortableAddonWrapper>
-                                                        ))}
-                                                    </SortableContext>
-                                                </AnimatePresence>
-                                            </motion.div>
+                        <div ref={listBoxRef}>
+                            <HighlightQuery q={searchQuery}>
+                                {/* Loading state: grey outlines shaped like the cards that are coming. */}
+                                {isLoading ? (
+                                    <CardsSkeleton
+                                        kind="addons"
+                                        label="Loading addons"
+                                        v2={v2}
+                                        view={viewMode === "list" ? "list" : "grid"}
+                                    />
+                                ) : error ? (
+                                    <LoadError error={error} what="your addons" />
+                                ) : (
+                                    <>
+                                        {/* Jellyfin servers, given to groups like an addon */}
+                                        {shownServers.length > 0 && (
+                                            <div className="mb-6 grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+                                                {shownServers.map((server) => (
+                                                    <JellyfinServerCard
+                                                        focusable={isTV}
+                                                        key={server.id}
+                                                        onOpen={() => setServerModal({ server })}
+                                                        server={server}
+                                                    />
+                                                ))}
+                                            </div>
                                         )}
-                                    </AnimatePresence>
-                                </LayoutGroup>
 
-                                {/* Empty state */}
-                                {filteredAddons.length === 0 && (
-                                    <motion.div
-                                        animate={{ opacity: 1, scale: 1 }}
-                                        className="py-16 text-center"
-                                        initial={{ opacity: 0, scale: 0.95 }}
-                                    >
-                                        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                            <PuzzlePieceIcon className="h-8 w-8 text-subtle" />
-                                        </div>
-                                        <h3 className="mb-2 font-medium text-default text-lg">
-                                            No addons found
-                                        </h3>
-                                        <p className="mb-6 text-muted">
-                                            {searchQuery
-                                                ? "Try adjusting your search"
-                                                : "Get started by adding your first addon"}
-                                        </p>
-                                        {!searchQuery && (
-                                            <Button
-                                                onClick={() => setIsAddModalOpen(true)}
-                                                variant="primary"
-                                            >
-                                                Add Addon
-                                            </Button>
+                                        {/* Addons Grid/List - v2 shows them all together. */}
+                                        {v2 ? (
+                                            <>
+                                                <AddonsV2
+                                                    actions={v2Actions}
+                                                    addonArrange={addonArrange}
+                                                    addons={v2Addons}
+                                                    arrange={kindArrange}
+                                                    onReload={async (a) => {
+                                                        setReloadingIds((prev) =>
+                                                            new Set(prev).add(a.id)
+                                                        );
+                                                        try {
+                                                            await api.reloadAddon(a.id);
+                                                            toast.success(`Reloaded ${a.name}`);
+                                                            setAddons(await api.getAddons());
+                                                        } catch (err) {
+                                                            toast.error(
+                                                                `Couldn’t reload ${a.name}`,
+                                                                {
+                                                                    line:
+                                                                        err instanceof Error
+                                                                            ? err.message
+                                                                            : undefined,
+                                                                }
+                                                            );
+                                                        } finally {
+                                                            setReloadingIds((prev) => {
+                                                                const n = new Set(prev);
+                                                                n.delete(a.id);
+                                                                return n;
+                                                            });
+                                                        }
+                                                    }}
+                                                    onToggleSelect={toggleSelect}
+                                                    pins={addonPins}
+                                                    reloading={reloadingIds}
+                                                    selectedIds={selectedIds}
+                                                    selecting={selecting}
+                                                    tagColors={addonTagColors}
+                                                    tags={addonTags}
+                                                    view={viewMode === "list" ? "list" : "grid"}
+                                                />
+                                                <HiddenTray
+                                                    arrange={kindArrange}
+                                                    extra={addonArrangeOwn.hidden.map((id) => ({
+                                                        id: `a:${id}`,
+                                                        label:
+                                                            addonsDisplay.find((a) => a.id === id)
+                                                                ?.name ?? "An addon",
+                                                        show: () => addonArrangeOwn.show(id),
+                                                    }))}
+                                                    labelOf={() => "Section"}
+                                                    note="Hidden only here: addons keep working for everyone who has them. Tap one to bring it back."
+                                                />
+                                            </>
+                                        ) : (
+                                            <LayoutGroup>
+                                                <AnimatePresence mode="popLayout">
+                                                    {viewMode === "grid" ? (
+                                                        <StaggerContainer
+                                                            className="fx-grid grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3"
+                                                            key="grid"
+                                                        >
+                                                            <AnimatePresence mode="popLayout">
+                                                                <SortableContext
+                                                                    items={shownAddons.map(
+                                                                        (a) => a.id
+                                                                    )}
+                                                                    strategy={rectSortingStrategy}
+                                                                >
+                                                                    {shownAddons.map((addon) => (
+                                                                        <SortableAddonWrapper
+                                                                            id={addon.id}
+                                                                            key={addon.id}
+                                                                        >
+                                                                            {(dragHandleProps) => (
+                                                                                <StaggerItem>
+                                                                                    <AddonCard
+                                                                                        addon={
+                                                                                            addon
+                                                                                        }
+                                                                                        addonTagColors={
+                                                                                            addonTagColors
+                                                                                        }
+                                                                                        addonTags={
+                                                                                            addonTags
+                                                                                        }
+                                                                                        dragHandleProps={
+                                                                                            dragHandleProps
+                                                                                        }
+                                                                                        focusable={
+                                                                                            isTV
+                                                                                        }
+                                                                                        isSelected={selectedIds.has(
+                                                                                            addon.id
+                                                                                        )}
+                                                                                        onClearTag={() =>
+                                                                                            handleSetTag(
+                                                                                                addon,
+                                                                                                null
+                                                                                            )
+                                                                                        }
+                                                                                        onClone={() =>
+                                                                                            setCloneTarget(
+                                                                                                addon
+                                                                                            )
+                                                                                        }
+                                                                                        onCreateLabel={(
+                                                                                            name
+                                                                                        ) =>
+                                                                                            handleCreateAndSetTag(
+                                                                                                addon,
+                                                                                                name
+                                                                                            )
+                                                                                        }
+                                                                                        onDelete={() =>
+                                                                                            setDeleteTarget(
+                                                                                                addon
+                                                                                            )
+                                                                                        }
+                                                                                        onMoveToVault={() =>
+                                                                                            setMoveToVaultTarget(
+                                                                                                addon
+                                                                                            )
+                                                                                        }
+                                                                                        onSetTag={(
+                                                                                            tag
+                                                                                        ) =>
+                                                                                            handleSetTag(
+                                                                                                addon,
+                                                                                                tag
+                                                                                            )
+                                                                                        }
+                                                                                        onToggleProtect={(
+                                                                                            next
+                                                                                        ) =>
+                                                                                            handleToggleProtect(
+                                                                                                addon,
+                                                                                                next
+                                                                                            )
+                                                                                        }
+                                                                                        onToggleSelect={(
+                                                                                            e
+                                                                                        ) =>
+                                                                                            toggleSelect(
+                                                                                                addon.id,
+                                                                                                e
+                                                                                            )
+                                                                                        }
+                                                                                        onToggleStatus={(
+                                                                                            addonId,
+                                                                                            newStatus
+                                                                                        ) => {
+                                                                                            setAddons(
+                                                                                                (
+                                                                                                    prev
+                                                                                                ) =>
+                                                                                                    prev.map(
+                                                                                                        (
+                                                                                                            a
+                                                                                                        ) =>
+                                                                                                            a.id ===
+                                                                                                            addonId
+                                                                                                                ? {
+                                                                                                                      ...a,
+                                                                                                                      isActive:
+                                                                                                                          newStatus,
+                                                                                                                  }
+                                                                                                                : a
+                                                                                                    )
+                                                                                            );
+                                                                                        }}
+                                                                                        serverLink={serverLinkOf(
+                                                                                            addon
+                                                                                        )}
+                                                                                        sharedPeers={sharedPeers.get(
+                                                                                            addon.id
+                                                                                        )}
+                                                                                    />
+                                                                                </StaggerItem>
+                                                                            )}
+                                                                        </SortableAddonWrapper>
+                                                                    ))}
+                                                                </SortableContext>
+                                                            </AnimatePresence>
+                                                        </StaggerContainer>
+                                                    ) : (
+                                                        <motion.div
+                                                            animate={{ opacity: 1 }}
+                                                            className="space-y-3"
+                                                            exit={{ opacity: 0 }}
+                                                            initial={{ opacity: 0 }}
+                                                            key="list"
+                                                            layout
+                                                        >
+                                                            <AnimatePresence mode="popLayout">
+                                                                <SortableContext
+                                                                    items={shownAddons.map(
+                                                                        (a) => a.id
+                                                                    )}
+                                                                    strategy={
+                                                                        verticalListSortingStrategy
+                                                                    }
+                                                                >
+                                                                    {shownAddons.map((addon) => (
+                                                                        <SortableAddonWrapper
+                                                                            id={addon.id}
+                                                                            key={addon.id}
+                                                                        >
+                                                                            {(dragHandleProps) => (
+                                                                                <AddonCard
+                                                                                    addon={addon}
+                                                                                    addonTagColors={
+                                                                                        addonTagColors
+                                                                                    }
+                                                                                    addonTags={
+                                                                                        addonTags
+                                                                                    }
+                                                                                    dragHandleProps={
+                                                                                        dragHandleProps
+                                                                                    }
+                                                                                    focusable={isTV}
+                                                                                    isSelected={selectedIds.has(
+                                                                                        addon.id
+                                                                                    )}
+                                                                                    layout="row"
+                                                                                    onClearTag={() =>
+                                                                                        handleSetTag(
+                                                                                            addon,
+                                                                                            null
+                                                                                        )
+                                                                                    }
+                                                                                    onClone={() =>
+                                                                                        setCloneTarget(
+                                                                                            addon
+                                                                                        )
+                                                                                    }
+                                                                                    onCreateLabel={(
+                                                                                        name
+                                                                                    ) =>
+                                                                                        handleCreateAndSetTag(
+                                                                                            addon,
+                                                                                            name
+                                                                                        )
+                                                                                    }
+                                                                                    onDelete={() =>
+                                                                                        setDeleteTarget(
+                                                                                            addon
+                                                                                        )
+                                                                                    }
+                                                                                    onMoveToVault={() =>
+                                                                                        setMoveToVaultTarget(
+                                                                                            addon
+                                                                                        )
+                                                                                    }
+                                                                                    onSetTag={(
+                                                                                        tag
+                                                                                    ) =>
+                                                                                        handleSetTag(
+                                                                                            addon,
+                                                                                            tag
+                                                                                        )
+                                                                                    }
+                                                                                    onToggleProtect={(
+                                                                                        next
+                                                                                    ) =>
+                                                                                        handleToggleProtect(
+                                                                                            addon,
+                                                                                            next
+                                                                                        )
+                                                                                    }
+                                                                                    onToggleSelect={(
+                                                                                        e
+                                                                                    ) =>
+                                                                                        toggleSelect(
+                                                                                            addon.id,
+                                                                                            e
+                                                                                        )
+                                                                                    }
+                                                                                    onToggleStatus={(
+                                                                                        addonId,
+                                                                                        newStatus
+                                                                                    ) => {
+                                                                                        setAddons(
+                                                                                            (
+                                                                                                prev
+                                                                                            ) =>
+                                                                                                prev.map(
+                                                                                                    (
+                                                                                                        a
+                                                                                                    ) =>
+                                                                                                        a.id ===
+                                                                                                        addonId
+                                                                                                            ? {
+                                                                                                                  ...a,
+                                                                                                                  isActive:
+                                                                                                                      newStatus,
+                                                                                                              }
+                                                                                                            : a
+                                                                                                )
+                                                                                        );
+                                                                                    }}
+                                                                                    serverLink={serverLinkOf(
+                                                                                        addon
+                                                                                    )}
+                                                                                    sharedPeers={sharedPeers.get(
+                                                                                        addon.id
+                                                                                    )}
+                                                                                />
+                                                                            )}
+                                                                        </SortableAddonWrapper>
+                                                                    ))}
+                                                                </SortableContext>
+                                                            </AnimatePresence>
+                                                        </motion.div>
+                                                    )}
+                                                </AnimatePresence>
+                                            </LayoutGroup>
                                         )}
-                                    </motion.div>
+
+                                        {activeFilter === "servers" &&
+                                            shownServers.length === 0 && (
+                                                <div className="py-16 text-center">
+                                                    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                                                        <ServerStackIcon className="h-8 w-8 text-subtle" />
+                                                    </div>
+                                                    <h3 className="mb-2 font-medium text-default text-lg">
+                                                        No Jellyfin servers yet
+                                                    </h3>
+                                                    <p className="mb-6 text-muted">
+                                                        {searchQuery
+                                                            ? "Try adjusting your search"
+                                                            : "Add one and give it to a group - everyone in it gets their own account."}
+                                                    </p>
+                                                    {!searchQuery && (
+                                                        <Button
+                                                            onClick={() =>
+                                                                setServerModal({ server: null })
+                                                            }
+                                                            variant="primary"
+                                                        >
+                                                            Add a Jellyfin server
+                                                        </Button>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                        {/* Empty state */}
+                                        {activeFilter !== "servers" &&
+                                            filteredAddons.length === 0 &&
+                                            shownServers.length === 0 && (
+                                                <motion.div
+                                                    animate={{ opacity: 1, scale: 1 }}
+                                                    initial={{ opacity: 0, scale: 0.95 }}
+                                                >
+                                                    <EmptyState
+                                                        action={
+                                                            !searchQuery && (
+                                                                <Button
+                                                                    onClick={() =>
+                                                                        setIsAddModalOpen(true)
+                                                                    }
+                                                                    variant="primary"
+                                                                >
+                                                                    Add Addon
+                                                                </Button>
+                                                            )
+                                                        }
+                                                        icon={
+                                                            <PuzzlePieceIcon className="h-7 w-7" />
+                                                        }
+                                                        line={
+                                                            searchQuery
+                                                                ? "Try adjusting your search"
+                                                                : "Get started by adding your first addon"
+                                                        }
+                                                        title="No addons found"
+                                                    />
+                                                </motion.div>
+                                            )}
+                                    </>
                                 )}
-                            </>
-                        )}
+                            </HighlightQuery>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -1315,6 +1792,7 @@ export default function AddonsPage() {
                             </div>
 
                             <button
+                                aria-label="Clear selection"
                                 className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-hover"
                                 onClick={deselectAll}
                                 type="button"
@@ -1328,9 +1806,12 @@ export default function AddonsPage() {
 
             {/* Floating Add Button - Mobile Only */}
             <button
-                aria-label="Add addon"
+                aria-haspopup="menu"
+                aria-label="Add an addon or a Jellyfin server"
                 className="nav-item-hover-pill fixed right-4 bottom-4 z-50 flex h-14 w-14 items-center justify-center rounded-full border border-default bg-surface shadow-lg lg:hidden"
-                onClick={() => setIsAddModalOpen(true)}
+                onClick={(e) =>
+                    addMenuAnchor ? setAddMenuAnchor(null) : openAddMenu(e.currentTarget)
+                }
                 style={{
                     boxShadow:
                         "0 10px 25px -5px rgba(0, 0, 0, 0.2), 0 8px 10px -6px rgba(0, 0, 0, 0.1)",
@@ -1342,6 +1823,7 @@ export default function AddonsPage() {
 
             {/* Browse the public addon directory - see AddonDirectoryModal */}
             <AddonDirectoryModal
+                existing={addons}
                 isOpen={isDirectoryOpen}
                 onAdded={async () => {
                     try {
@@ -1358,6 +1840,25 @@ export default function AddonsPage() {
                 groups={groups}
                 isOpen={isAddModalOpen}
                 onClose={() => setIsAddModalOpen(false)}
+            />
+
+            {addMenuAnchor && (
+                <AddChoiceMenu
+                    anchor={addMenuAnchor.rect}
+                    anchorEl={addMenuAnchor.el}
+                    isTV={isTV}
+                    onAddon={() => setIsAddModalOpen(true)}
+                    onClose={() => setAddMenuAnchor(null)}
+                    onServer={() => setServerModal({ server: null })}
+                />
+            )}
+
+            <JellyfinServerModal
+                groups={groups}
+                isOpen={!!serverModal}
+                onClose={() => setServerModal(null)}
+                onSaved={loadHouseholdServers}
+                server={serverModal?.server}
             />
 
             {/* Delete Confirmation Modal (bulk) */}
@@ -1592,10 +2093,11 @@ function AddonCard({
     dragHandleProps,
     layout = "grid",
     sharedPeers,
+    serverLink,
 }: {
     addon: AddonDisplay;
     isSelected: boolean;
-    onToggleSelect: () => void;
+    onToggleSelect: (e?: React.MouseEvent) => void;
     onDelete: () => void;
     onClone: () => void;
     onMoveToVault: () => void;
@@ -1625,8 +2127,11 @@ function AddonCard({
     layout?: "grid" | "row";
     /** Other addons opening the same saved configuration (lib/sharedConfig.ts). */
     sharedPeers?: SharedPeer[];
+    /** Its configuration is also signed in to as a Jellyfin server. */
+    serverLink?: ConfigServerLink;
 }) {
-    const [_isReloading, setIsReloading] = useState(false);
+    const router = useRouter();
+    const [, setIsReloading] = useState(false);
     const { isOpen, position, handleContextMenu, close } = useContextMenu();
     const [showActions, setShowActions] = useState(false);
     // Long-press → context menu on mobile - a plain JS timer, not the DOM
@@ -1688,7 +2193,8 @@ function AddonCard({
         if ((e.target as HTMLElement).closest("button")) {
             return;
         }
-        window.location.href = `/addons/${addon.id}`;
+        // Without reloading the app: quicker, and it uses what resting on the card already fetched.
+        router.push(`/addons/${addon.id}`);
     };
 
     const handleClone = (e: React.MouseEvent) => {
@@ -1706,7 +2212,7 @@ function AddonCard({
     const handleOpenConfigure = (e: React.MouseEvent) => {
         e.stopPropagation();
         const configUrl = getConfigureUrl(addon);
-        if (configUrl) {
+        if (configUrl && /^https?:\/\//i.test(configUrl)) {
             window.open(configUrl, "_blank", "noopener,noreferrer");
         }
     };
@@ -1720,7 +2226,7 @@ function AddonCard({
     const nameHead = nameWords.length ? `${nameWords.join(" ")} ` : "";
     const nameTail = (
         <span className="whitespace-nowrap">
-            {nameLast}
+            <Highlight from={nameHead.length} text={nameLast} whole={addon.name} />
             <span className="ml-2 inline-flex items-center gap-2 align-middle">
                 {addon.lastHealthCheck && (
                     <span
@@ -1758,15 +2264,15 @@ function AddonCard({
         </>
     );
     const selectBox = (
-        <div className="shrink-0" onClick={(e) => e.stopPropagation()} role="none">
-            <SelectionCheckbox checked={isSelected} onChange={onToggleSelect} />
+        <div className="shrink-0">
+            <SelectionCheckbox checked={isSelected} onChange={onToggleSelect} pickId={addon.id} />
         </div>
     );
 
     // The label and Shared settings: on a phone they follow the version and
     // counts, everywhere else they lead the tags row - never a row of their own.
     const labelPills =
-        addon.customTag || (sharedPeers && sharedPeers.length > 0) ? (
+        addon.customTag || (sharedPeers && sharedPeers.length > 0) || serverLink ? (
             <>
                 {addon.customTag && (
                     <span
@@ -1793,6 +2299,7 @@ function AddonCard({
                         peers={sharedPeers}
                     />
                 )}
+                {serverLink && <JellyfinServerPill isTV={focusable} link={serverLink} />}
             </>
         ) : null;
 
@@ -1851,12 +2358,12 @@ function AddonCard({
                                 title="Open configure page"
                                 type="button"
                             >
-                                {nameHead}
+                                <Highlight from={0} text={nameHead} whole={addon.name} />
                                 {nameTail}
                             </button>
                         ) : (
                             <h3 className="addon-card-name font-semibold text-default transition-all group-hover:text-primary">
-                                {nameHead}
+                                <Highlight from={0} text={nameHead} whole={addon.name} />
                                 {nameTail}
                             </h3>
                         )}
@@ -1970,10 +2477,12 @@ function AddonCard({
                                 title="Open configure page"
                                 type="button"
                             >
-                                {addon.name}
+                                <Highlight text={addon.name} />
                             </button>
                         ) : (
-                            <h3 className="font-semibold text-default">{addon.name}</h3>
+                            <h3 className="font-semibold text-default">
+                                <Highlight text={addon.name} />
+                            </h3>
                         )}
                         {addon.lastHealthCheck && (
                             <div
@@ -2019,6 +2528,7 @@ function AddonCard({
                                 peers={sharedPeers}
                             />
                         )}
+                        {serverLink && <JellyfinServerPill isTV={focusable} link={serverLink} />}
                         {/* Moved out of its old leading spot (before the drag handle,
                 crowding every row's start on mobile). A flex-basis:100%
                 spacer forces this onto its own line UNCONDITIONALLY - a
@@ -2027,12 +2537,12 @@ function AddonCard({
                 sat inline at the row's right edge instead of moving at all
                 (confirmed live: same line as the version tag, not under it). */}
                         <span aria-hidden="true" className="h-0 basis-full" />
-                        <span
-                            className="ml-auto shrink-0"
-                            onClick={(e) => e.stopPropagation()}
-                            role="none"
-                        >
-                            <SelectionCheckbox checked={isSelected} onChange={onToggleSelect} />
+                        <span className="ml-auto shrink-0">
+                            <SelectionCheckbox
+                                checked={isSelected}
+                                onChange={onToggleSelect}
+                                pickId={addon.id}
+                            />
                         </span>
                     </div>
                     {addon.description && (
@@ -2377,16 +2887,20 @@ function AddAddonModal({
     onClose: () => void;
     groups: Group[];
 }) {
-    const groupLabelId1 = useId();
-    const fieldId2 = useId();
+    // Pages and cards → Back closes the open window.
+    useBackCloses(isOpen, onClose);
     const [isLoading, setIsLoading] = useState(false);
     const [manifestUrl, setManifestUrl] = useState("");
     const [error, setError] = useState("");
+    const fieldId2 = useId();
+    const groupLabelId1 = useId();
     const [manifestData, setManifestData] = useState<Partial<StremioManifest> | null>(null);
     const [isLoadingManifest, setIsLoadingManifest] = useState(false);
     const [urlError, setUrlError] = useState("");
     const [showSuccess, setShowSuccess] = useState(false);
     const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
+    // Helpers → Paste button: an empty link field offers to paste what was copied (it only fills the field).
+    const showPaste = usePasteButton(manifestUrl);
 
     // Reset state when modal closes
     useEffect(() => {
@@ -2515,9 +3029,10 @@ function AddAddonModal({
                         }}
                     />
 
-                    <div className="fixed inset-0 flex items-center justify-center p-4">
+                    <div className="fixed inset-0 flex items-start justify-center overflow-y-auto p-4">
                         <motion.div
                             animate={{ opacity: 1, scale: 1, y: 0 }}
+                            className="my-auto flex w-full justify-center"
                             exit={{ opacity: 0, scale: 0.95, y: 10 }}
                             initial={{ opacity: 0, scale: 0.9, y: 20 }}
                             transition={{ damping: 25, stiffness: 300, type: "spring" }}
@@ -2713,7 +3228,7 @@ function AddAddonModal({
                                                                 <LinkIcon className="h-5 w-5" />
                                                             </div>
                                                             <input
-                                                                className={`w-full rounded-xl py-3.5 pr-4 pl-12 transition-all duration-200 focus:outline-none ${error || urlError ? "bd-err" : "bd-ok"}`}
+                                                                className={`w-full pl-12 ${showPaste ? "pr-24" : "pr-4"} rounded-xl py-3.5 transition-all duration-200 focus:outline-none ${error || urlError ? "bd-err" : "bd-ok"}`}
                                                                 id={`${fieldId2}-3`}
                                                                 onChange={(e) =>
                                                                     setManifestUrl(e.target.value)
@@ -2727,6 +3242,7 @@ function AddAddonModal({
                                                                 type="text"
                                                                 value={manifestUrl}
                                                             />
+                                                            {showPaste && <PasteButton />}
                                                         </div>
                                                         {(error || urlError) && (
                                                             <p
@@ -2891,7 +3407,7 @@ function AddAddonModal({
                                                                                 <div
                                                                                     className={`flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border-2 transition-all duration-200 ${
                                                                                         isSelected
-                                                                                            ? "border-primary bg-primary"
+                                                                                            ? "border-primary-solid bg-primary-solid"
                                                                                             : "border-default group-hover:border-primary/50"
                                                                                     }`}
                                                                                 >

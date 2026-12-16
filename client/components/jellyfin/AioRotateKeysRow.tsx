@@ -58,11 +58,11 @@ export function AioRotateKeysRow({ userId, name }: { userId: string; name: strin
                     </div>
                     <div className="min-w-0">
                         <h4 className="font-semibold text-default">
-                            Update debrid keys in AIOStreams
+                            Update keys and logins in AIOStreams
                         </h4>
                         <p className="text-muted text-sm">
                             {state.canWrite
-                                ? `When a debrid key changes in the Vault - rotated, or a backup taking over - swap it inside ${name}'s AIOStreams setup too. Nothing else there is touched.`
+                                ? `When a debrid key or an IPTV login changes in the Vault - rotated, a backup taking over, or a new password - change it inside ${name}'s AIOStreams setup too. Nothing else there is touched.`
                                 : `Needs ${name}'s AIOStreams configuration password - sign them in again with it to use this.`}
                         </p>
                     </div>
@@ -71,7 +71,7 @@ export function AioRotateKeysRow({ userId, name }: { userId: string; name: strin
                     checked={!!state.enabled}
                     disabled={saving || !state.canWrite}
                     onChange={toggle}
-                    title="Update debrid keys in AIOStreams"
+                    title="Update keys and logins in AIOStreams"
                 />
             </div>
         </>

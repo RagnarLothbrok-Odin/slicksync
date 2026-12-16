@@ -2,13 +2,16 @@ import type { ReactNode } from "react";
 
 interface EmptyStateProps {
     action?: ReactNode;
-    description: string;
+    art?: "screen" | "bell" | "vault" | "catalog";
+    description?: string;
     icon?: ReactNode;
+    line?: string;
+    tight?: boolean;
     title: string;
 }
 
 /** A quiet explanation of what belongs here and how it will appear. */
-export function EmptyState({ icon, title, description, action }: EmptyStateProps) {
+export function EmptyState({ icon, title, description, line, action }: EmptyStateProps) {
     return (
         <div className="interface-empty flex flex-col items-center px-5 py-10 text-center">
             {icon && (
@@ -21,7 +24,7 @@ export function EmptyState({ icon, title, description, action }: EmptyStateProps
             )}
             <p className="font-semibold text-default text-sm">{title}</p>
             <p className="mt-2 text-muted text-sm leading-relaxed" style={{ maxWidth: "19rem" }}>
-                {description}
+                {description ?? line}
             </p>
             {action && <div className="mt-5">{action}</div>}
         </div>

@@ -1,11 +1,110 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
+import { useEffect, useRef } from "react";
+import { TVFocusable } from "@/components/tv/TVFocusable";
 import { useIsMobile } from "@/lib/hooks/useIsMobile";
+import { useIsTV } from "@/lib/hooks/useIsTV";
+import { TOPBAR_TUCK_EVENT, topbarBottom, topbarTucked } from "@/lib/topbarTuck";
 import { Card } from "./Card";
 import { type FilterTabOption, FilterTabs } from "./FilterTabs";
 import { SearchInput } from "./Input";
 import { SelectAllCheckbox } from "./SelectAllCheckbox";
+
+/**
+ * Sticky filters: the toolbar stays under the top bar as the page scrolls,
+ * so the search box and filters are always in reach. Scrolling down quickly
+ * tucks it out of the way; scrolling up a little brings it back. While it is
+ * stuck it gets a solid backing (it normally sits on its panel's own glass).
+ * Where the top bar ends is read as you scroll and again whenever the bar
+ * changes size: it shrinks over a moment when its menu folds away, mostly
+ * after the scroll that set it off has stopped, and a row placed only on
+ * scroll was left about 100px below it.
+ */
+function useStickyToolbar(ref: React.RefObject<HTMLDivElement | null>, off: boolean) {
+    useEffect(() => {
+        const el = ref.current;
+        if (!el || off) {
+            return;
+        }
+        let frame = 0;
+        let last = window.scrollY;
+        let lastAt = performance.now();
+        // Set by a scroll; a resize only places the row again. Speed is measured
+        // between scrolls alone: a resize landing between two of them would make
+        // an ordinary scroll look like a flick and tuck the row away.
+        let moved = false;
+        let watched: HTMLElement | null = null;
+        const resized =
+            typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => onResize());
+        const update = () => {
+            frame = 0;
+            const bar = document.querySelector<HTMLElement>("[data-nebula-topbar]");
+            if (resized && bar !== watched) {
+                if (watched) {
+                    resized.unobserve(watched);
+                }
+                if (bar) {
+                    resized.observe(bar);
+                }
+                watched = bar;
+            }
+            // Snug under the bar's own panel: its outer padding is empty space. With
+            // the bar tucked away on a phone, up into its place, clear of the status bar.
+            const top =
+                bar && topbarTucked()
+                    ? Math.round(Number.parseFloat(getComputedStyle(bar).top) || 0) + 8
+                    : bar
+                      ? Math.max(0, Math.round(topbarBottom(bar)) - 10)
+                      : 8;
+            el.style.top = `${top}px`;
+            const y = window.scrollY;
+            const stuck = y > 0 && el.getBoundingClientRect().top <= top + 1;
+            el.classList.toggle("stuck", stuck);
+            if (!moved) {
+                if (!stuck) {
+                    el.classList.remove("tucked");
+                }
+                return;
+            }
+            moved = false;
+            const now = performance.now();
+            const d = y - last;
+            // Pixels a millisecond: an ordinary wheel turn or a slow drag is well
+            // under one, a flick of the finger or a held Page Down is over it.
+            const speed = d / Math.max(8, now - lastAt);
+            last = y;
+            lastAt = now;
+            if (!stuck || d < -3) {
+                el.classList.remove("tucked");
+            } else if (speed > 1.3) {
+                el.classList.add("tucked");
+            }
+        };
+        const onResize = () => {
+            if (!frame) {
+                frame = requestAnimationFrame(update);
+            }
+        };
+        const onScroll = () => {
+            moved = true;
+            onResize();
+        };
+        update();
+        window.addEventListener("scroll", onScroll, { passive: true });
+        window.addEventListener("resize", onResize);
+        window.addEventListener(TOPBAR_TUCK_EVENT, onResize);
+        return () => {
+            cancelAnimationFrame(frame);
+            resized?.disconnect();
+            window.removeEventListener("scroll", onScroll);
+            window.removeEventListener("resize", onResize);
+            window.removeEventListener(TOPBAR_TUCK_EVENT, onResize);
+            el.classList.remove("stuck", "tucked");
+            el.style.top = "";
+        };
+    }, [ref, off]);
+}
 
 export interface PageToolbarSelectionConfig {
     onDeselectAll: () => void;
@@ -20,6 +119,8 @@ export interface PageToolbarSearchConfig {
      *  AI-backed lookup, say - where typing must not fire the request. */
     onSubmit?: () => void;
     placeholder?: string;
+    /** This page's recent searches show under the empty box (Pages and cards → Recent searches). */
+    recentKey?: string;
     value: string;
 }
 
@@ -89,6 +190,8 @@ export interface PageToolbarProps {
     searchConfig?: PageToolbarSearchConfig;
     /** Selection checkbox configuration */
     selectionConfig?: PageToolbarSelectionConfig;
+    /** Stay under the top bar as the page scrolls (the default). Off where the toolbar sits inside something that scrolls or sticks by itself. */
+    stick?: boolean;
 
     /** Visual variant */
     variant?: "default" | "card";
@@ -154,6 +257,7 @@ export function PageToolbar({
     className = "",
     animate = true,
     animationDelay = 0,
+    stick = true,
 }: PageToolbarProps) {
     const _hasLeftSection = leftContent || selectionConfig || searchConfig;
     const _hasCenterSection = centerContent || primaryTabs || filterTabs;
@@ -167,6 +271,12 @@ export function PageToolbar({
     // under the search and actions, instead of a drop-down. Only one row is
     // ever mounted, so drop targets on the tabs (Addons' Protected) exist once.
     const isMobile = useIsMobile();
+    // TV: Select all and the search box are remote stops (OK on the search box
+    // opens the TV's keyboard).
+    const isTV = useIsTV();
+    const searchBoxRef = useRef<HTMLDivElement>(null);
+    const stickRef = useRef<HTMLDivElement>(null);
+    useStickyToolbar(stickRef, isTV || variant === "card" || !stick);
     const rowOnPhone = !!filterTabs;
     const phoneRow = rowOnPhone && isMobile;
 
@@ -184,40 +294,81 @@ export function PageToolbar({
                     leftContent
                 ) : (
                     <>
-                        {selectionConfig && (
-                            <SelectAllCheckbox
-                                onDeselectAll={selectionConfig.onDeselectAll}
-                                onSelectAll={selectionConfig.onSelectAll}
-                                selectedCount={selectionConfig.selectedCount}
-                                title={
-                                    selectionConfig.selectedCount === 0
-                                        ? "Select all"
-                                        : selectionConfig.selectedCount ===
-                                            selectionConfig.totalCount
-                                          ? "Deselect all"
-                                          : "Deselect all"
-                                }
-                                totalCount={selectionConfig.totalCount}
-                            />
-                        )}
-                        {searchConfig && (
-                            <div
-                                className={`flex h-11 items-center ${filterTabs?.fill ? "w-40" : "w-40 md:w-48 lg:w-56"}`}
-                            >
-                                <SearchInput
-                                    onChange={(e) => searchConfig.onChange(e.target.value)}
-                                    onKeyDown={(e) => {
-                                        if (e.key === "Enter" && searchConfig.onSubmit) {
-                                            e.preventDefault();
-                                            searchConfig.onSubmit();
+                        {selectionConfig &&
+                            (isTV ? (
+                                <TVFocusable
+                                    className="inline-flex rounded-lg"
+                                    onEnterPress={() =>
+                                        selectionConfig.selectedCount ===
+                                            selectionConfig.totalCount &&
+                                        selectionConfig.totalCount > 0
+                                            ? selectionConfig.onDeselectAll()
+                                            : selectionConfig.onSelectAll()
+                                    }
+                                >
+                                    <SelectAllCheckbox
+                                        onDeselectAll={selectionConfig.onDeselectAll}
+                                        onSelectAll={selectionConfig.onSelectAll}
+                                        selectedCount={selectionConfig.selectedCount}
+                                        title={
+                                            selectionConfig.selectedCount === 0
+                                                ? "Select all"
+                                                : "Deselect all"
                                         }
-                                    }}
-                                    placeholder={searchConfig.placeholder || "Search..."}
-                                    size="sm"
-                                    value={searchConfig.value}
+                                        totalCount={selectionConfig.totalCount}
+                                    />
+                                </TVFocusable>
+                            ) : (
+                                <SelectAllCheckbox
+                                    onDeselectAll={selectionConfig.onDeselectAll}
+                                    onSelectAll={selectionConfig.onSelectAll}
+                                    selectedCount={selectionConfig.selectedCount}
+                                    title={
+                                        selectionConfig.selectedCount === 0
+                                            ? "Select all"
+                                            : selectionConfig.selectedCount ===
+                                                selectionConfig.totalCount
+                                              ? "Deselect all"
+                                              : "Deselect all"
+                                    }
+                                    totalCount={selectionConfig.totalCount}
                                 />
-                            </div>
-                        )}
+                            ))}
+                        {searchConfig &&
+                            (() => {
+                                const box = (
+                                    <div
+                                        className={`flex h-11 items-center ${filterTabs?.fill ? "w-40" : "w-40 md:w-48 lg:w-56"}`}
+                                        ref={searchBoxRef}
+                                    >
+                                        <SearchInput
+                                            onChange={(e) => searchConfig.onChange(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === "Enter" && searchConfig.onSubmit) {
+                                                    e.preventDefault();
+                                                    searchConfig.onSubmit();
+                                                }
+                                            }}
+                                            placeholder={searchConfig.placeholder || "Search..."}
+                                            recentKey={searchConfig.recentKey}
+                                            size="sm"
+                                            value={searchConfig.value}
+                                        />
+                                    </div>
+                                );
+                                return isTV ? (
+                                    <TVFocusable
+                                        className="rounded-lg"
+                                        onEnterPress={() =>
+                                            searchBoxRef.current?.querySelector("input")?.focus()
+                                        }
+                                    >
+                                        {box}
+                                    </TVFocusable>
+                                ) : (
+                                    box
+                                );
+                            })()}
                     </>
                 )}
             </div>
@@ -305,6 +456,7 @@ export function PageToolbar({
             invitation, Add/Browse addon - simply did not exist on a phone.
             The only way in was the empty-state button, so once a list had
             anything in it the page became read-only on mobile. */}
+                {/* Grid or list for this page only (Themes sets the default). Phones are always grid. */}
                 {primaryAction && <div>{primaryAction}</div>}
                 {rightContent ? rightContent : rightActions}
             </div>
@@ -331,14 +483,17 @@ export function PageToolbar({
     const animatedContent = animate ? (
         <motion.div
             animate={{ opacity: 1, y: 0 }}
-            className={`mb-8 ${className}`}
+            className={`${stick ? "page-toolbar-stick" : ""}mb-8 ${className}`}
             initial={{ opacity: 0, y: 20 }}
+            ref={stickRef}
             transition={{ delay: animationDelay }}
         >
             {toolbarContent}
         </motion.div>
     ) : (
-        <div className={`mb-8 ${className}`}>{toolbarContent}</div>
+        <div className={`${stick ? "page-toolbar-stick" : ""}mb-8 ${className}`} ref={stickRef}>
+            {toolbarContent}
+        </div>
     );
 
     // Wrap in Card if variant is 'card'
@@ -390,6 +545,7 @@ export function PageToolbarCompact({
                             }
                         }}
                         placeholder={searchConfig.placeholder || "Search..."}
+                        recentKey={searchConfig.recentKey}
                         size="sm"
                         value={searchConfig.value}
                     />

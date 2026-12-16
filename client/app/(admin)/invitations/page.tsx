@@ -14,16 +14,22 @@ import {
     PencilIcon,
     PlusIcon,
     QrCodeIcon,
+    ShareIcon,
     TrashIcon,
     XMarkIcon,
 } from "@heroicons/react/24/outline";
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { EditInvitationForm } from "@/components/invitations/EditInvitationForm";
 import { InviteJellyfinAccountPicker } from "@/components/jellyfin/InviteJellyfinAccountPicker";
 import { Header } from "@/components/layout/Header";
-import { NebulaGlassStripe, NebulaPageHeading } from "@/components/layout/NebulaTopbar";
+import {
+    NEBULA_GLASS_CLASS,
+    NebulaGlassStripe,
+    NebulaPageHeading,
+    nebulaGlassStyle,
+} from "@/components/layout/NebulaTopbar";
 import { StaggerContainer, StaggerItem } from "@/components/layout/PageContainer";
 import { TVFocusable } from "@/components/tv/TVFocusable";
 import { TVPageProvider } from "@/components/tv/TVPageProvider";
@@ -37,25 +43,44 @@ import {
     Modal,
     PageToolbar,
     Select,
-    SelectAllCheckbox,
     SelectionCheckbox,
     UserAvatar,
     useContextMenu,
 } from "@/components/ui";
-import { EmptyState } from "@/components/ui/EmptyState";
+import { ArrangeBar, ArrangeButton, ArrangePanel, HiddenTray } from "@/components/ui/Arrange";
+import { DraftBar } from "@/components/ui/DraftBar";
+import { EmptyState, LoadError } from "@/components/ui/LoadState";
+import { ShareButton, shareNatively, useCanNativeShare } from "@/components/ui/ShareButton";
 import { toast } from "@/components/ui/Toast";
+import { TwoStepButton } from "@/components/ui/TwoStepButton";
+import { showDeletedWithUndo } from "@/components/ui/undoToast";
+import {
+    INVITE_SECTIONS,
+    InvitationsV2,
+    type V2Invite,
+    type V2Request,
+} from "@/components/v2/InvitationsV2";
 import type { InviteRequest } from "@/lib/api";
 import { api, type Group, type Invitation } from "@/lib/api";
+import { useHelperOn, usePageArrangement, usePageDesign } from "@/lib/arrange";
 import { copyToClipboard } from "@/lib/clipboard";
+import { dropDraft, readDraft, useDraftSaver } from "@/lib/drafts";
+import { helperOn } from "@/lib/effects";
 import { readErrorMessage } from "@/lib/errors";
+import { useBackCloses } from "@/lib/hooks/useBackCloses";
 import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
+import { usePickToggle } from "@/lib/hooks/usePickToggle";
+import { autoApproveNote } from "@/lib/inviteAutoApprove";
 import { useLayoutMode } from "@/lib/layout-mode";
+import { useListRefresh } from "@/lib/listRefresh";
 import { displayEmail } from "@/lib/providers";
 import { useDefaultViewMode } from "@/lib/viewMode";
 
 // Invitation display type
 interface InvitationDisplay {
+    /** Approves a sign-in at once; needs a use limit or an end date. */
+    autoApprove?: boolean;
     code: string;
     createdAt: string;
     expiresAt?: string;
@@ -123,7 +148,6 @@ export default function InvitationsPage() {
     const [isDeleting, setIsDeleting] = useState(false);
 
     // Single item delete state (for quick action menu)
-    const [deleteTarget, setDeleteTarget] = useState<InvitationDisplay | null>(null);
 
     // Edit state
     const [editTarget, setEditTarget] = useState<InvitationDisplay | null>(null);
@@ -131,58 +155,67 @@ export default function InvitationsPage() {
     // Duplicate state
     const [duplicateTarget, setDuplicateTarget] = useState<InvitationDisplay | null>(null);
 
+    // QR for an invite chosen from a v2 card's ⋯ menu (Classic's card has its own).
+    const [qrTarget, setQrTarget] = useState<V2Invite | null>(null);
+
     // Fetch invitations, groups, and requests
+    const fetchAll = useCallback(async () => {
+        const [invitationsData, groupsData] = await Promise.all([
+            api.getInvitations(),
+            api.getGroups(),
+        ]);
+        setInvitations(invitationsData);
+        setGroups(groupsData);
+        setGroupsLoaded(true);
+
+        // Extract requests from invitations (they may be embedded)
+        const allRequests: InviteRequest[] = [];
+        for (const inv of invitationsData) {
+            if (inv.requests && Array.isArray(inv.requests)) {
+                allRequests.push(
+                    ...inv.requests.map((req) => ({
+                        ...req,
+                        invitationId: inv.id,
+                    }))
+                );
+            } else {
+                // Try to fetch requests if not embedded
+                try {
+                    const invRequests = await api.getInvitationRequests(inv.id);
+                    if (Array.isArray(invRequests)) {
+                        allRequests.push(
+                            ...invRequests.map((req) => ({
+                                ...req,
+                                invitationId: inv.id,
+                            }))
+                        );
+                    }
+                } catch {
+                    // Skip if requests can't be fetched for this invitation
+                }
+            }
+        }
+        setRequests(allRequests);
+    }, []);
+
     useEffect(() => {
         const fetchData = async () => {
             setIsLoading(true);
             setError(null);
             try {
-                const [invitationsData, groupsData] = await Promise.all([
-                    api.getInvitations(),
-                    api.getGroups(),
-                ]);
-                setInvitations(invitationsData);
-                setGroups(groupsData);
-                setGroupsLoaded(true);
-
-                // Extract requests from invitations (they may be embedded)
-                const allRequests: InviteRequest[] = [];
-                for (const inv of invitationsData) {
-                    if (inv.requests && Array.isArray(inv.requests)) {
-                        allRequests.push(
-                            ...inv.requests.map((req) => ({
-                                ...req,
-                                invitationId: inv.id,
-                            }))
-                        );
-                    } else {
-                        // Try to fetch requests if not embedded
-                        try {
-                            const invRequests = await api.getInvitationRequests(inv.id);
-                            if (Array.isArray(invRequests)) {
-                                allRequests.push(
-                                    ...invRequests.map((req) => ({
-                                        ...req,
-                                        invitationId: inv.id,
-                                    }))
-                                );
-                            }
-                        } catch {
-                            // Skip if requests can't be fetched for this invitation
-                        }
-                    }
-                }
-                setRequests(allRequests);
+                await fetchAll();
             } catch (err) {
                 setError(err as Error);
-                toast.error("Failed to load invitations");
             } finally {
                 setIsLoading(false);
             }
         };
 
         fetchData();
-    }, []);
+    }, [fetchAll]);
+
+    // Pages and cards → Lists refresh when you come back: the same data, quietly.
+    useListRefresh(fetchAll, { busy: isLoading || selectedIds.size > 0 });
 
     // Transform invitations for display
     const invitationsDisplay = useMemo<InvitationDisplay[]>(() => {
@@ -234,6 +267,7 @@ export default function InvitationsPage() {
                       : undefined;
 
             return {
+                autoApprove: inv.autoApprove === true,
                 code,
                 createdAt: inv.createdAt || new Date().toISOString(),
                 expiresAt: inv.expiresAt || undefined,
@@ -270,17 +304,115 @@ export default function InvitationsPage() {
 
     const pendingRequests = requestsDisplay.filter((r) => r.status === "pending");
 
-    const toggleSelect = useCallback((id: string) => {
-        setSelectedIds((prev) => {
-            const next = new Set(prev);
-            if (next.has(id)) {
-                next.delete(id);
+    // v2: one page - people waiting to join first, then the invites. Sections
+    // move, fold and hide; single invites hide (lib/arrange.tsx).
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
+    const sectionArrange = usePageArrangement(
+        "invitations",
+        useMemo(() => INVITE_SECTIONS.map((x) => x.key), [])
+    );
+    const inviteArrangeOwn = usePageArrangement(
+        "invitations-items",
+        useMemo(() => invitationsDisplay.map((i) => i.id), [invitationsDisplay])
+    );
+    const inviteArrange = { ...inviteArrangeOwn, arranging: sectionArrange.arranging };
+    // Classic: its two tabs are the sections. At rest only the open tab shows;
+    // while arranging both show, in order, so they can be moved, folded or hidden.
+    const classicArrange = usePageArrangement(
+        "invitations-classic",
+        useMemo(() => ["invitations", "requests"], [])
+    );
+    const arrangeButton = isTV ? undefined : (
+        <ArrangeButton arrange={v2 ? sectionArrange : classicArrange} />
+    );
+    const pageArrange = {
+        ...sectionArrange,
+        isDefault: sectionArrange.isDefault && inviteArrangeOwn.isDefault,
+        reset: () => {
+            sectionArrange.reset();
+            inviteArrangeOwn.reset();
+        },
+    };
+    const [busyRequests, setBusyRequests] = useState<Set<string>>(new Set());
+    const [renderedAt] = useState(() => Date.now());
+    const v2Requests = useMemo<V2Request[]>(() => {
+        const invById = new Map(invitationsDisplay.map((i) => [i.id, i]));
+        return requestsDisplay
+            .filter((r) => r.status === "pending" || r.status === "accepted")
+            .map((r) => ({
+                createdAt: r.createdAt,
+                email: r.email,
+                groupName: invById.get(String(r.invitationId))?.groupName,
+                id: r.id,
+                invitationId: r.invitationId,
+                name: r.username || displayEmail(r.email) || "Someone",
+                status: r.status === "accepted" ? ("accepted" as const) : ("pending" as const),
+            }));
+    }, [requestsDisplay, invitationsDisplay]);
+    const v2Invites = useMemo<V2Invite[]>(() => {
+        const groupById = new Map(groups.map((g) => [g.id, g]));
+        return invitationsDisplay.map((i) => ({
+            autoApprove: i.autoApprove,
+            code: i.code,
+            expiresAt: i.expiresAt,
+            groupAvatarUrl: i.groupId
+                ? (groupById.get(i.groupId) as { avatarUrl?: string | null } | undefined)?.avatarUrl
+                : undefined,
+            groupColorIndex: i.groupId ? groupById.get(i.groupId)?.colorIndex : undefined,
+            groupMissing: i.groupMissing,
+            groupName: i.groupName,
+            id: i.id,
+            isActive: i.isActive !== false,
+            maxUses: i.maxUses,
+            name: i.name,
+            uses: i.uses,
+        }));
+    }, [invitationsDisplay, groups]);
+    const answerRequest = async (r: V2Request, action: "accept" | "reject") => {
+        setBusyRequests((prev) => new Set(prev).add(r.id));
+        try {
+            if (action === "accept") {
+                await api.acceptInviteRequest(r.id);
             } else {
-                next.add(id);
+                await api.rejectInviteRequest(r.id);
             }
-            return next;
-        });
-    }, []);
+            // Reflect the answer here at once; the full list refreshes behind it.
+            setRequests((prev) =>
+                prev.map((x) =>
+                    x.id === r.id
+                        ? { ...x, status: action === "accept" ? "accepted" : "rejected" }
+                        : x
+                )
+            );
+            toast.success(
+                action === "accept" ? `Approved ${r.name}` : `Rejected ${r.name}`,
+                action === "accept" ? { line: "They can sign in now." } : undefined
+            );
+            api.getInvitations()
+                .then(setInvitations)
+                .catch(() => undefined);
+        } catch (err) {
+            toast.error(
+                action === "accept" ? `Couldn’t approve ${r.name}` : `Couldn’t reject ${r.name}`,
+                { line: err instanceof Error ? err.message : undefined }
+            );
+        } finally {
+            setBusyRequests((prev) => {
+                const n = new Set(prev);
+                n.delete(r.id);
+                return n;
+            });
+        }
+    };
+    const subtitle = isLoading
+        ? "Loading..."
+        : v2
+          ? `${invitations.length} invite${invitations.length === 1 ? "" : "s"}${pendingRequests.length ? ` · ${pendingRequests.length} ${pendingRequests.length === 1 ? "person" : "people"} waiting` : ""}`
+          : `${invitations.length} active invite${invitations.length === 1 ? "" : "s"} • ${pendingRequests.length} pending request${pendingRequests.length === 1 ? "" : "s"}`;
+
+    // One card, or with Shift a run of them (Pages and cards → Shift-click picks a range).
+    const toggleSelect = usePickToggle(setSelectedIds);
 
     const selectAll = useCallback(() => {
         setSelectedIds(new Set(invitationsDisplay.map((i) => i.id)));
@@ -319,30 +451,26 @@ export default function InvitationsPage() {
         setSelectedIds(new Set());
     }, [selectedIds]);
 
-    // Delete single invitation (from quick action menu)
-    const handleDeleteSingle = useCallback(async () => {
-        if (!deleteTarget) {
-            return;
-        }
-        setIsDeleting(true);
-        try {
-            await api.deleteInvitation(deleteTarget.id);
-            toast.success(`Invitation ${deleteTarget.code} deleted successfully`);
-            // Refresh invitations
+    // Delete single invitation (from quick action menu). The menu asked twice
+    // already ("Delete?"), so this goes at once and Undo brings it back from the Trash.
+    const handleDeleteSingle = useCallback(async (target: InvitationDisplay) => {
+        const refresh = async () => {
             try {
                 const invitationsData = await api.getInvitations();
                 setInvitations(invitationsData);
             } catch (err) {
                 console.error("Failed to refresh invitations:", err);
             }
+        };
+        try {
+            const res = await api.deleteInvitation(target.id);
+            showDeletedWithUndo(`invitation ${target.code}`, res?.trashId, refresh);
+            await refresh();
         } catch (err) {
-            toast.error(`Failed to delete invitation ${deleteTarget.code}`);
+            toast.error(`Failed to delete invitation ${target.code}`);
             console.error("Failed to delete invitation:", err);
-        } finally {
-            setIsDeleting(false);
-            setDeleteTarget(null);
         }
-    }, [deleteTarget]);
+    }, []);
 
     // Reset selection when switching tabs
     const handleTabChange = (tab: "invitations" | "requests") => {
@@ -352,17 +480,301 @@ export default function InvitationsPage() {
 
     const hasSelection = selectedIds.size > 0;
 
+    const classicInvitesBody = (
+        <>
+            {isLoading ? (
+                <div className="py-16 text-center">
+                    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                        <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
+                    </div>
+                    <p className="text-muted">Loading invitations...</p>
+                </div>
+            ) : error ? (
+                <LoadError error={error} what="your invitations" />
+            ) : (
+                <LayoutGroup>
+                    <AnimatePresence mode="popLayout">
+                        {viewMode === "grid" ? (
+                            <StaggerContainer
+                                className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3"
+                                key="grid"
+                            >
+                                <AnimatePresence mode="popLayout">
+                                    {invitationsDisplay.map((invite) => (
+                                        <StaggerItem key={invite.id}>
+                                            <InvitationCard
+                                                focusable={isTV}
+                                                invitation={invite}
+                                                isSelected={selectedIds.has(invite.id)}
+                                                onDelete={() => handleDeleteSingle(invite)}
+                                                onDuplicate={() => setDuplicateTarget(invite)}
+                                                onEdit={() => setEditTarget(invite)}
+                                                onToggleSelect={(e) => toggleSelect(invite.id, e)}
+                                            />
+                                        </StaggerItem>
+                                    ))}
+                                </AnimatePresence>
+                            </StaggerContainer>
+                        ) : (
+                            <motion.div
+                                animate={{ opacity: 1 }}
+                                className="overflow-hidden overflow-x-auto rounded-2xl border border-default bg-surface"
+                                exit={{ opacity: 0 }}
+                                initial={{ opacity: 0 }}
+                                key="list"
+                                layout
+                            >
+                                <table className="w-full min-w-[500px]">
+                                    <thead>
+                                        <tr className="border-default border-b">
+                                            <th className="w-12 px-4 py-4 text-left">
+                                                <button
+                                                    aria-label="Select all"
+                                                    aria-pressed={
+                                                        hasSelection &&
+                                                        selectedIds.size ===
+                                                            invitationsDisplay.length
+                                                    }
+                                                    className={`flex h-5 w-5 cursor-pointer items-center justify-center rounded border-2 transition-all ${
+                                                        hasSelection &&
+                                                        selectedIds.size ===
+                                                            invitationsDisplay.length
+                                                            ? "border-primary-solid bg-primary-solid"
+                                                            : "border-default hover:border-primary"
+                                                    }`}
+                                                    onClick={() =>
+                                                        hasSelection &&
+                                                        selectedIds.size ===
+                                                            invitationsDisplay.length
+                                                            ? deselectAll()
+                                                            : selectAll()
+                                                    }
+                                                    type="button"
+                                                >
+                                                    {hasSelection &&
+                                                        selectedIds.size ===
+                                                            invitationsDisplay.length && (
+                                                            <CheckIcon className="h-3 w-3 text-white" />
+                                                        )}
+                                                </button>
+                                            </th>
+                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                Invitation
+                                            </th>
+                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                Group
+                                            </th>
+                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                Uses
+                                            </th>
+                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                Expires
+                                            </th>
+                                            <th className="px-6 py-4 text-left font-medium text-muted text-sm">
+                                                Actions
+                                            </th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <AnimatePresence mode="popLayout">
+                                            {invitationsDisplay.map((invite) => (
+                                                <motion.tr
+                                                    animate={{ opacity: 1 }}
+                                                    className={`cursor-pointer border-default border-b transition-colors ${
+                                                        selectedIds.has(invite.id)
+                                                            ? "bg-primary-muted"
+                                                            : "row-hover"
+                                                    }`}
+                                                    data-pick-id={invite.id}
+                                                    exit={{ opacity: 0 }}
+                                                    initial={{ opacity: 0 }}
+                                                    key={invite.id}
+                                                    onClick={(e) => toggleSelect(invite.id, e)}
+                                                >
+                                                    <td className="px-4 py-4">
+                                                        <div
+                                                            className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-all ${
+                                                                selectedIds.has(invite.id)
+                                                                    ? "border-primary-solid bg-primary-solid"
+                                                                    : "border-default"
+                                                            }`}
+                                                        >
+                                                            {selectedIds.has(invite.id) && (
+                                                                <CheckIcon className="h-3 w-3 text-white" />
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-6 py-4">
+                                                        <div>
+                                                            <p
+                                                                className="truncate font-medium text-default"
+                                                                style={{ maxWidth: "200px" }}
+                                                            >
+                                                                {invite.name || invite.code}
+                                                            </p>
+                                                            <p className="font-mono text-muted text-sm">
+                                                                {invite.code}
+                                                            </p>
+                                                        </div>
+                                                    </td>
+                                                    <td
+                                                        className={`px-6 py-4 ${invite.groupMissing ? "text-warning" : "text-muted"}`}
+                                                    >
+                                                        {invite.groupName || "No group"}
+                                                        {invite.groupMissing ? " (deleted)" : ""}
+                                                    </td>
+                                                    <td className="px-6 py-4 text-muted">
+                                                        {invite.uses}/{invite.maxUses || "∞"}
+                                                    </td>
+                                                    <td className="px-6 py-4 text-muted">
+                                                        {invite.expiresAt
+                                                            ? new Date(
+                                                                  invite.expiresAt
+                                                              ).toLocaleDateString()
+                                                            : "Never"}
+                                                    </td>
+                                                    <td className="px-6 py-4">
+                                                        <Button
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                const origin =
+                                                                    typeof window === "undefined"
+                                                                        ? ""
+                                                                        : window.location.origin;
+                                                                copyToClipboard(
+                                                                    `${origin}/invite/${invite.code}`
+                                                                );
+                                                                toast.success("Invite link copied");
+                                                            }}
+                                                            size="sm"
+                                                            variant="ghost"
+                                                        >
+                                                            <ClipboardIcon className="h-4 w-4" />
+                                                        </Button>
+                                                        <ShareButton
+                                                            payload={{
+                                                                text: invite.name
+                                                                    ? `Join ${invite.name} on SlickSync`
+                                                                    : "Join me on SlickSync",
+                                                                title: "Join my SlickSync",
+                                                                url: `${typeof window === "undefined" ? "" : window.location.origin}/invite/${invite.code}`,
+                                                            }}
+                                                        />
+                                                    </td>
+                                                </motion.tr>
+                                            ))}
+                                        </AnimatePresence>
+                                    </tbody>
+                                </table>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
+                </LayoutGroup>
+            )}
+
+            {!(isLoading || error) && invitationsDisplay.length === 0 && (
+                <EmptyState
+                    action={
+                        <Button onClick={() => setIsCreateModalOpen(true)} variant="primary">
+                            Create Invite
+                        </Button>
+                    }
+                    icon={<EnvelopeIcon className="h-7 w-7" />}
+                    line="Create an invitation to start inviting users"
+                    title="No invitations"
+                />
+            )}
+        </>
+    );
+
+    const classicRequestsBody = (
+        <>
+            {/* Request Status Summary */}
+            {!isLoading && requestsDisplay.length > 0 && (
+                <div className="mb-6">
+                    <Card padding="md">
+                        <div className="flex items-center justify-between">
+                            <h3 className="font-medium text-default">Request Summary</h3>
+                            <div className="flex items-center gap-4">
+                                <div className="flex items-center gap-2">
+                                    <div className="h-3 w-3 rounded-full bg-warning" />
+                                    <span className="text-muted text-sm">
+                                        {
+                                            requestsDisplay.filter((r) => r.status === "pending")
+                                                .length
+                                        }{" "}
+                                        pending
+                                    </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <div className="h-3 w-3 rounded-full bg-success" />
+                                    <span className="text-muted text-sm">
+                                        {
+                                            requestsDisplay.filter(
+                                                (r) =>
+                                                    r.status === "accepted" || r.status === "joined"
+                                            ).length
+                                        }{" "}
+                                        accepted
+                                    </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <div className="h-3 w-3 rounded-full bg-error" />
+                                    <span className="text-muted text-sm">
+                                        {
+                                            requestsDisplay.filter((r) => r.status === "rejected")
+                                                .length
+                                        }{" "}
+                                        rejected
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    </Card>
+                </div>
+            )}
+
+            {isLoading ? (
+                <div className="py-16 text-center">
+                    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                        <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
+                    </div>
+                    <p className="text-muted">Loading requests...</p>
+                </div>
+            ) : (
+                <StaggerContainer className="space-y-4">
+                    {requestsDisplay.map((request) => (
+                        <StaggerItem key={request.id}>
+                            <RequestCard
+                                onUpdate={() => {
+                                    // Refresh invitations to get updated requests
+                                    api.getInvitations().then(setInvitations).catch(console.error);
+                                }}
+                                request={request}
+                            />
+                        </StaggerItem>
+                    ))}
+                </StaggerContainer>
+            )}
+
+            {!isLoading && requestsDisplay.length === 0 && (
+                <div className="py-16 text-center">
+                    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
+                        <EnvelopeIcon className="h-8 w-8 text-subtle" />
+                    </div>
+                    <h3 className="mb-2 font-medium text-default text-lg">No pending requests</h3>
+                    <p className="text-muted">
+                        Invite requests will appear here when users try to join
+                    </p>
+                </div>
+            )}
+        </>
+    );
+
     return (
         <Wrapper>
             {layoutMode !== "nebula" && (
-                <Header
-                    subtitle={
-                        isLoading
-                            ? "Loading..."
-                            : `${invitations.length} active invite${invitations.length === 1 ? "" : "s"} • ${pendingRequests.length} pending request${pendingRequests.length === 1 ? "" : "s"}`
-                    }
-                    title="Invitations"
-                />
+                <Header actions={arrangeButton} subtitle={subtitle} title="Invitations" />
             )}
 
             <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-8"}>
@@ -376,38 +788,49 @@ export default function InvitationsPage() {
                 >
                     {layoutMode === "nebula" && (
                         <NebulaPageHeading
-                            subtitle={
-                                isLoading
-                                    ? "Loading..."
-                                    : `${invitations.length} active invite${invitations.length === 1 ? "" : "s"} • ${pendingRequests.length} pending request${pendingRequests.length === 1 ? "" : "s"}`
-                            }
+                            actions={arrangeButton}
+                            subtitle={subtitle}
                             title="Invitations"
                         />
                     )}
-                    <div className="interface-management-content">
-                        {layoutMode === "nebula" && <NebulaGlassStripe />}
+                    {v2 ? (
+                        <ArrangeBar arrange={pageArrange} />
+                    ) : (
+                        !isTV && <ArrangeBar arrange={classicArrange} />
+                    )}
+                    <div
+                        className={
+                            layoutMode === "nebula" && !v2 ? `${NEBULA_GLASS_CLASS} p-5` : ""
+                        }
+                        style={layoutMode === "nebula" && !v2 ? nebulaGlassStyle : undefined}
+                    >
+                        {layoutMode === "nebula" && !v2 && <NebulaGlassStripe />}
                         {/* Filters */}
                         <PageToolbar
-                            filterTabs={{
-                                activeKey: activeTab,
-                                layoutId: "invitations-filter-tabs",
-                                onChange: (key) =>
-                                    handleTabChange(key as "invitations" | "requests"),
-                                options: [
-                                    { key: "invitations", label: "Invitations" },
-                                    {
-                                        badge:
-                                            pendingRequests.length > 0
-                                                ? {
-                                                      value: pendingRequests.length,
-                                                      variant: "error" as const,
-                                                  }
-                                                : undefined,
-                                        key: "requests",
-                                        label: "Requests",
-                                    },
-                                ],
-                            }}
+                            filterTabs={
+                                v2
+                                    ? undefined
+                                    : {
+                                          activeKey: activeTab,
+                                          layoutId: "invitations-filter-tabs",
+                                          onChange: (key) =>
+                                              handleTabChange(key as "invitations" | "requests"),
+                                          options: [
+                                              { key: "invitations", label: "Invitations" },
+                                              {
+                                                  badge:
+                                                      pendingRequests.length > 0
+                                                          ? {
+                                                                value: pendingRequests.length,
+                                                                variant: "error" as const,
+                                                            }
+                                                          : undefined,
+                                                  key: "requests",
+                                                  label: "Requests",
+                                              },
+                                          ],
+                                      }
+                            }
                             primaryAction={(() => {
                                 const btn = (
                                     <Button
@@ -438,357 +861,153 @@ export default function InvitationsPage() {
                             }
                         />
 
-                        <AnimatePresence mode="wait">
-                            {activeTab === "invitations" ? (
-                                <motion.div
-                                    animate={{ opacity: 1, x: 0 }}
-                                    exit={{ opacity: 0, x: 20 }}
-                                    initial={{ opacity: 0, x: -20 }}
-                                    key="invitations"
-                                >
-                                    {isLoading ? (
-                                        <div className="py-16 text-center">
-                                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                                <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-                                            </div>
-                                            <p className="text-muted">Loading invitations...</p>
-                                        </div>
-                                    ) : error ? (
-                                        <div className="py-16 text-center">
-                                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                                <XMarkIcon className="h-8 w-8 text-error" />
-                                            </div>
-                                            <h3 className="mb-2 font-medium text-default text-lg">
-                                                Error Loading Invitations
-                                            </h3>
-                                            <p className="mb-4 text-muted">{error.message}</p>
-                                            <Button
-                                                onClick={() => window.location.reload()}
-                                                variant="primary"
-                                            >
-                                                Retry
-                                            </Button>
-                                        </div>
-                                    ) : (
-                                        <LayoutGroup>
-                                            <AnimatePresence mode="popLayout">
-                                                {viewMode === "grid" ? (
-                                                    <StaggerContainer
-                                                        className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3"
-                                                        key="grid"
-                                                    >
-                                                        <AnimatePresence mode="popLayout">
-                                                            {invitationsDisplay.map((invite) => (
-                                                                <StaggerItem key={invite.id}>
-                                                                    <InvitationCard
-                                                                        focusable={isTV}
-                                                                        invitation={invite}
-                                                                        isSelected={selectedIds.has(
-                                                                            invite.id
-                                                                        )}
-                                                                        onDelete={() =>
-                                                                            setDeleteTarget(invite)
-                                                                        }
-                                                                        onDuplicate={() =>
-                                                                            setDuplicateTarget(
-                                                                                invite
-                                                                            )
-                                                                        }
-                                                                        onEdit={() =>
-                                                                            setEditTarget(invite)
-                                                                        }
-                                                                        onToggleSelect={() =>
-                                                                            toggleSelect(invite.id)
-                                                                        }
-                                                                    />
-                                                                </StaggerItem>
-                                                            ))}
-                                                        </AnimatePresence>
-                                                    </StaggerContainer>
-                                                ) : (
-                                                    <motion.div
-                                                        animate={{ opacity: 1 }}
-                                                        className="overflow-hidden overflow-x-auto rounded-2xl border border-default bg-surface"
-                                                        exit={{ opacity: 0 }}
-                                                        initial={{ opacity: 0 }}
-                                                        key="list"
-                                                        layout
-                                                    >
-                                                        <table className="w-full min-w-[500px]">
-                                                            <thead>
-                                                                <tr className="border-default border-b">
-                                                                    <th className="w-12 px-4 py-4 text-left">
-                                                                        <SelectAllCheckbox
-                                                                            onDeselectAll={
-                                                                                deselectAll
-                                                                            }
-                                                                            onSelectAll={selectAll}
-                                                                            selectedCount={
-                                                                                selectedIds.size
-                                                                            }
-                                                                            totalCount={
-                                                                                invitationsDisplay.length
-                                                                            }
-                                                                        />
-                                                                    </th>
-                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                        Invitation
-                                                                    </th>
-                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                        Group
-                                                                    </th>
-                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                        Uses
-                                                                    </th>
-                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                        Expires
-                                                                    </th>
-                                                                    <th className="px-6 py-4 text-left font-medium text-muted text-sm">
-                                                                        Actions
-                                                                    </th>
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody>
-                                                                <AnimatePresence mode="popLayout">
-                                                                    {invitationsDisplay.map(
-                                                                        (invite) => (
-                                                                            <motion.tr
-                                                                                animate={{
-                                                                                    opacity: 1,
-                                                                                }}
-                                                                                className={`cursor-pointer border-default border-b transition-colors ${
-                                                                                    selectedIds.has(
-                                                                                        invite.id
-                                                                                    )
-                                                                                        ? "bg-primary-muted"
-                                                                                        : "hover:bg-white/5"
-                                                                                }`}
-                                                                                exit={{
-                                                                                    opacity: 0,
-                                                                                }}
-                                                                                initial={{
-                                                                                    opacity: 0,
-                                                                                }}
-                                                                                key={invite.id}
-                                                                                onClick={() =>
-                                                                                    toggleSelect(
-                                                                                        invite.id
-                                                                                    )
-                                                                                }
-                                                                            >
-                                                                                <td className="px-4 py-4">
-                                                                                    <div
-                                                                                        className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-all ${
-                                                                                            selectedIds.has(
-                                                                                                invite.id
-                                                                                            )
-                                                                                                ? "border-primary bg-primary"
-                                                                                                : "border-default"
-                                                                                        }`}
-                                                                                    >
-                                                                                        {selectedIds.has(
-                                                                                            invite.id
-                                                                                        ) && (
-                                                                                            <CheckIcon className="h-3 w-3 text-white" />
-                                                                                        )}
-                                                                                    </div>
-                                                                                </td>
-                                                                                <td className="px-6 py-4">
-                                                                                    <div>
-                                                                                        <p
-                                                                                            className="truncate font-medium text-default"
-                                                                                            style={{
-                                                                                                maxWidth:
-                                                                                                    "200px",
-                                                                                            }}
-                                                                                        >
-                                                                                            {invite.name ||
-                                                                                                invite.code}
-                                                                                        </p>
-                                                                                        <p className="font-mono text-muted text-sm">
-                                                                                            {
-                                                                                                invite.code
-                                                                                            }
-                                                                                        </p>
-                                                                                    </div>
-                                                                                </td>
-                                                                                <td
-                                                                                    className={`px-6 py-4 ${invite.groupMissing ? "text-warning" : "text-muted"}`}
-                                                                                >
-                                                                                    {invite.groupName ||
-                                                                                        "No group"}
-                                                                                    {invite.groupMissing
-                                                                                        ? " (deleted)"
-                                                                                        : ""}
-                                                                                </td>
-                                                                                <td className="px-6 py-4 text-muted">
-                                                                                    {invite.uses}/
-                                                                                    {invite.maxUses ||
-                                                                                        "∞"}
-                                                                                </td>
-                                                                                <td className="px-6 py-4 text-muted">
-                                                                                    {invite.expiresAt
-                                                                                        ? new Date(
-                                                                                              invite.expiresAt
-                                                                                          ).toLocaleDateString()
-                                                                                        : "Never"}
-                                                                                </td>
-                                                                                <td className="px-6 py-4">
-                                                                                    <Button
-                                                                                        onClick={(
-                                                                                            e
-                                                                                        ) => {
-                                                                                            e.stopPropagation();
-                                                                                            const origin =
-                                                                                                typeof window ===
-                                                                                                "undefined"
-                                                                                                    ? ""
-                                                                                                    : window
-                                                                                                          .location
-                                                                                                          .origin;
-                                                                                            copyToClipboard(
-                                                                                                `${origin}/invite/${invite.code}`
-                                                                                            );
-                                                                                            toast.success(
-                                                                                                "Invite link copied"
-                                                                                            );
-                                                                                        }}
-                                                                                        size="sm"
-                                                                                        variant="ghost"
-                                                                                    >
-                                                                                        <ClipboardIcon className="h-4 w-4" />
-                                                                                    </Button>
-                                                                                </td>
-                                                                            </motion.tr>
-                                                                        )
-                                                                    )}
-                                                                </AnimatePresence>
-                                                            </tbody>
-                                                        </table>
-                                                    </motion.div>
-                                                )}
-                                            </AnimatePresence>
-                                        </LayoutGroup>
-                                    )}
-
-                                    {!(isLoading || error) && invitationsDisplay.length === 0 && (
+                        {v2 ? (
+                            isLoading ? (
+                                <p className="py-16 text-center text-muted">
+                                    Loading invitations...
+                                </p>
+                            ) : (
+                                <>
+                                    <InvitationsV2
+                                        arrange={sectionArrange}
+                                        busy={busyRequests}
+                                        inviteArrange={inviteArrange}
+                                        invites={v2Invites}
+                                        now={renderedAt}
+                                        onApprove={(r) => answerRequest(r, "accept")}
+                                        onCopy={(i) => {
+                                            copyToClipboard(
+                                                `${window.location.origin}/invite/${i.code}`
+                                            );
+                                            toast.success("Invite link copied", { line: i.code });
+                                        }}
+                                        onCopyCode={(i) => {
+                                            copyToClipboard(i.code);
+                                            toast.success("Invitation code copied to clipboard");
+                                        }}
+                                        onDelete={(i) => {
+                                            const d = invitationsDisplay.find((x) => x.id === i.id);
+                                            if (d) {
+                                                handleDeleteSingle(d);
+                                            }
+                                        }}
+                                        onDuplicate={(i) => {
+                                            const d = invitationsDisplay.find((x) => x.id === i.id);
+                                            if (d) {
+                                                setDuplicateTarget(d);
+                                            }
+                                        }}
+                                        onEdit={(i) => {
+                                            const d = invitationsDisplay.find((x) => x.id === i.id);
+                                            if (d) {
+                                                setEditTarget(d);
+                                            }
+                                        }}
+                                        onReject={(r) => answerRequest(r, "reject")}
+                                        onShowQr={(i) => setQrTarget(i)}
+                                        requests={v2Requests}
+                                        view={viewMode === "list" ? "list" : "grid"}
+                                    />
+                                    <HiddenTray
+                                        arrange={sectionArrange}
+                                        extra={inviteArrangeOwn.hidden.map((id) => ({
+                                            id: `i:${id}`,
+                                            label:
+                                                invitationsDisplay.find((i) => i.id === id)?.code ??
+                                                "An invite",
+                                            show: () => inviteArrangeOwn.show(id),
+                                        }))}
+                                        labelOf={(key) =>
+                                            `${INVITE_SECTIONS.find((x) => x.key === key)?.label ?? "Section"} (section)`
+                                        }
+                                        note="Hidden only here: invites keep working. Tap one to bring it back."
+                                    />
+                                    {v2Requests.length === 0 && v2Invites.length === 0 && (
                                         <EmptyState
                                             action={
                                                 <Button
                                                     onClick={() => setIsCreateModalOpen(true)}
                                                     variant="primary"
                                                 >
-                                                    Create invitation
+                                                    Create Invite
                                                 </Button>
                                             }
-                                            description="Create an invitation so someone can join your household with their own sign-in."
-                                            icon={<EnvelopeIcon className="h-6 w-6" />}
-                                            title="A place for your people"
+                                            icon={<EnvelopeIcon className="h-7 w-7" />}
+                                            line="Create an invitation to start inviting people"
+                                            title="No invitations"
                                         />
                                     )}
-                                </motion.div>
-                            ) : (
-                                <motion.div
-                                    animate={{ opacity: 1, x: 0 }}
-                                    exit={{ opacity: 0, x: -20 }}
-                                    initial={{ opacity: 0, x: 20 }}
-                                    key="requests"
-                                >
-                                    {/* Request Status Summary */}
-                                    {!isLoading && requestsDisplay.length > 0 && (
-                                        <div className="mb-6">
-                                            <Card padding="md">
-                                                <div className="flex items-center justify-between">
-                                                    <h3 className="font-medium text-default">
-                                                        Request Summary
-                                                    </h3>
-                                                    <div className="flex items-center gap-4">
-                                                        <div className="flex items-center gap-2">
-                                                            <div className="h-3 w-3 rounded-full bg-warning" />
-                                                            <span className="text-muted text-sm">
-                                                                {
-                                                                    requestsDisplay.filter(
-                                                                        (r) =>
-                                                                            r.status === "pending"
-                                                                    ).length
-                                                                }{" "}
-                                                                pending
-                                                            </span>
-                                                        </div>
-                                                        <div className="flex items-center gap-2">
-                                                            <div className="h-3 w-3 rounded-full bg-success" />
-                                                            <span className="text-muted text-sm">
-                                                                {
-                                                                    requestsDisplay.filter(
-                                                                        (r) =>
-                                                                            r.status ===
-                                                                                "accepted" ||
-                                                                            r.status === "joined"
-                                                                    ).length
-                                                                }{" "}
-                                                                accepted
-                                                            </span>
-                                                        </div>
-                                                        <div className="flex items-center gap-2">
-                                                            <div className="h-3 w-3 rounded-full bg-error" />
-                                                            <span className="text-muted text-sm">
-                                                                {
-                                                                    requestsDisplay.filter(
-                                                                        (r) =>
-                                                                            r.status === "rejected"
-                                                                    ).length
-                                                                }{" "}
-                                                                rejected
-                                                            </span>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </Card>
-                                        </div>
-                                    )}
-
-                                    {isLoading ? (
-                                        <div className="py-16 text-center">
-                                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                                <div className="h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent text-primary" />
-                                            </div>
-                                            <p className="text-muted">Loading requests...</p>
-                                        </div>
-                                    ) : (
-                                        <StaggerContainer className="space-y-4">
-                                            {requestsDisplay.map((request) => (
-                                                <StaggerItem key={request.id}>
-                                                    <RequestCard
-                                                        onUpdate={() => {
-                                                            // Refresh invitations to get updated requests
-                                                            api.getInvitations()
-                                                                .then(setInvitations)
-                                                                .catch(console.error);
-                                                        }}
-                                                        request={request}
-                                                    />
-                                                </StaggerItem>
-                                            ))}
-                                        </StaggerContainer>
-                                    )}
-
-                                    {!isLoading && requestsDisplay.length === 0 && (
-                                        <div className="py-16 text-center">
-                                            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover">
-                                                <EnvelopeIcon className="h-8 w-8 text-subtle" />
-                                            </div>
-                                            <h3 className="mb-2 font-medium text-default text-lg">
-                                                No pending requests
-                                            </h3>
-                                            <p className="text-muted">
-                                                Invite requests will appear here when users try to
-                                                join
-                                            </p>
-                                        </div>
-                                    )}
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
+                                </>
+                            )
+                        ) : classicArrange.arranging ? (
+                            <>
+                                <div className="space-y-6">
+                                    {classicArrange.shown.map((id) => (
+                                        <ArrangePanel
+                                            arrange={classicArrange}
+                                            id={id}
+                                            key={id}
+                                            label={id === "requests" ? "Requests" : "Invitations"}
+                                            ownHeading={false}
+                                        >
+                                            {id === "requests"
+                                                ? classicRequestsBody
+                                                : classicInvitesBody}
+                                        </ArrangePanel>
+                                    ))}
+                                </div>
+                                <HiddenTray
+                                    arrange={classicArrange}
+                                    labelOf={(key) =>
+                                        `${key === "requests" ? "Requests" : "Invitations"} (section)`
+                                    }
+                                />
+                            </>
+                        ) : (
+                            <AnimatePresence mode="wait">
+                                {activeTab === "invitations" ? (
+                                    <motion.div
+                                        animate={{ opacity: 1, x: 0 }}
+                                        exit={{ opacity: 0, x: 20 }}
+                                        initial={{ opacity: 0, x: -20 }}
+                                        key="invitations"
+                                    >
+                                        {isTV
+                                            ? classicInvitesBody
+                                            : classicArrange.shown.includes("invitations") && (
+                                                  <ArrangePanel
+                                                      arrange={classicArrange}
+                                                      id="invitations"
+                                                      label="Invitations"
+                                                      ownHeading={false}
+                                                  >
+                                                      {classicInvitesBody}
+                                                  </ArrangePanel>
+                                              )}
+                                    </motion.div>
+                                ) : (
+                                    <motion.div
+                                        animate={{ opacity: 1, x: 0 }}
+                                        exit={{ opacity: 0, x: -20 }}
+                                        initial={{ opacity: 0, x: 20 }}
+                                        key="requests"
+                                    >
+                                        {isTV
+                                            ? classicRequestsBody
+                                            : classicArrange.shown.includes("requests") && (
+                                                  <ArrangePanel
+                                                      arrange={classicArrange}
+                                                      id="requests"
+                                                      label="Requests"
+                                                      ownHeading={false}
+                                                  >
+                                                      {classicRequestsBody}
+                                                  </ArrangePanel>
+                                              )}
+                                    </motion.div>
+                                )}
+                            </AnimatePresence>
+                        )}
                     </div>
                 </div>
             </div>
@@ -824,6 +1043,7 @@ export default function InvitationsPage() {
                             </div>
 
                             <button
+                                aria-label="Clear selection"
                                 className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-hover"
                                 onClick={deselectAll}
                                 type="button"
@@ -868,18 +1088,6 @@ export default function InvitationsPage() {
                 variant="danger"
             />
 
-            {/* Delete Confirmation Modal (single) */}
-            <ConfirmModal
-                confirmText={isDeleting ? "Deleting..." : "Delete Invitation"}
-                description={`Are you sure you want to delete invitation "${deleteTarget?.code}"? This will invalidate the invite code.`}
-                isLoading={isDeleting}
-                isOpen={!!deleteTarget}
-                onClose={() => setDeleteTarget(null)}
-                onConfirm={handleDeleteSingle}
-                title="Delete Invitation"
-                variant="danger"
-            />
-
             {/* Edit Invitation Modal */}
             <Modal
                 description={`Update settings for invitation ${editTarget?.code}`}
@@ -895,6 +1103,37 @@ export default function InvitationsPage() {
                         onClose={() => setEditTarget(null)}
                     />
                 )}
+            </Modal>
+
+            <Modal
+                isOpen={!!qrTarget}
+                onClose={() => setQrTarget(null)}
+                size="sm"
+                title="Scan to join"
+            >
+                {qrTarget &&
+                    (() => {
+                        const url = `${typeof window === "undefined" ? "" : window.location.origin}/invite/${qrTarget.code}`;
+                        return (
+                            <div className="space-y-3 text-center">
+                                <div className="inline-block rounded-xl bg-white p-3">
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                        alt={`QR code for invitation ${qrTarget.name || qrTarget.code}`}
+                                        height={240}
+                                        src={`/api/qr?data=${encodeURIComponent(url)}`}
+                                        width={240}
+                                    />
+                                </div>
+                                <p className="text-muted text-sm">
+                                    Point a phone camera at this. It opens the invite, they connect
+                                    their own account, and sync sets them up - nothing to type, no
+                                    credentials through you.
+                                </p>
+                                <code className="block break-all text-subtle text-xs">{url}</code>
+                            </div>
+                        );
+                    })()}
             </Modal>
 
             {/* Duplicate Invitation Modal */}
@@ -929,7 +1168,7 @@ function InvitationCard({
 }: {
     invitation: InvitationDisplay;
     isSelected: boolean;
-    onToggleSelect: () => void;
+    onToggleSelect: (e?: React.MouseEvent) => void;
     onDelete: () => void;
     onEdit: () => void;
     onDuplicate: () => void;
@@ -940,6 +1179,7 @@ function InvitationCard({
     const router = useRouter();
     const [_copiedLink, setCopiedLink] = useState(false);
     const [copiedCode, setCopiedCode] = useState(false);
+    const canShare = useCanNativeShare();
     const { isOpen, position, handleContextMenu, close } = useContextMenu();
 
     // Add touch handling for mobile context menu
@@ -948,9 +1188,16 @@ function InvitationCard({
     // the invitation underneath.
     const longPressedRef = useRef(false);
 
+    // Where the finger went down: moving it (a scroll) drops the hold, as on every other card.
+    const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
     const handleTouchStart = (e: React.TouchEvent) => {
         const touch = e.touches[0];
+        if (!touch) {
+            return;
+        }
         longPressedRef.current = false;
+        touchStartRef.current = { x: touch.clientX, y: touch.clientY };
         touchTimerRef.current = setTimeout(() => {
             longPressedRef.current = true;
             // Create a synthetic mouse event-like object for handleContextMenu
@@ -968,6 +1215,17 @@ function InvitationCard({
         if (touchTimerRef.current) {
             clearTimeout(touchTimerRef.current);
             touchTimerRef.current = null;
+        }
+    };
+
+    const handleTouchMove = (e: React.TouchEvent) => {
+        const t = e.touches[0];
+        const from = touchStartRef.current;
+        if (!(t && from && touchTimerRef.current)) {
+            return;
+        }
+        if (Math.abs(t.clientX - from.x) > 10 || Math.abs(t.clientY - from.y) > 10) {
+            handleTouchEnd();
         }
     };
 
@@ -1022,12 +1280,6 @@ function InvitationCard({
         onDuplicate();
     };
 
-    const handleDelete = (e: React.MouseEvent) => {
-        e.stopPropagation();
-        close();
-        onDelete();
-    };
-
     const handleViewDetail = (e: React.MouseEvent) => {
         e.stopPropagation();
         close();
@@ -1048,14 +1300,21 @@ function InvitationCard({
         >
             <div
                 className="h-full w-full"
+                data-hold=""
                 onContextMenu={handleContextMenu}
+                onTouchCancel={handleTouchEnd}
                 onTouchEnd={handleTouchEnd}
+                onTouchMove={handleTouchMove}
                 onTouchStart={handleTouchStart}
                 role="none"
             >
                 {/* Selection indicator */}
                 <div className="absolute top-4 right-4 z-10">
-                    <SelectionCheckbox checked={isSelected} onChange={onToggleSelect} />
+                    <SelectionCheckbox
+                        checked={isSelected}
+                        onChange={onToggleSelect}
+                        pickId={invitation.id}
+                    />
                 </div>
 
                 {/* Header + usage (addon-card style) */}
@@ -1184,6 +1443,7 @@ function InvitationCard({
                 <div className="flex items-center justify-between border-default border-t px-6 py-4">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted text-xs">
                         {[
+                            invitation.autoApprove && "Lets people straight in",
                             invitation.syncOnJoin && "Auto-sync",
                             invitation.jellyfinServerKey && "Makes a Jellyfin account",
                             invitation.expiresAt
@@ -1266,6 +1526,26 @@ function InvitationCard({
                     <ClipboardIcon className="h-4 w-4" />
                     Copy Link
                 </button>
+                {canShare && (
+                    <button
+                        className="flex w-full items-center gap-2 px-3 py-2 text-default text-sm transition-colors hover:bg-surface-hover"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            close();
+                            shareNatively({
+                                text: invitation.name
+                                    ? `Join ${invitation.name} on SlickSync`
+                                    : "Join me on SlickSync",
+                                title: "Join my SlickSync",
+                                url: inviteUrl,
+                            }).catch(() => toast.error("Couldn’t open the share sheet"));
+                        }}
+                        type="button"
+                    >
+                        <ShareIcon className="h-4 w-4" />
+                        Share
+                    </button>
+                )}
                 <button
                     className="flex w-full items-center gap-2 px-3 py-2 text-default text-sm transition-colors hover:bg-surface-hover"
                     onClick={(e) => {
@@ -1279,14 +1559,15 @@ function InvitationCard({
                     Show QR
                 </button>
                 <div className="my-1 border-default border-t" />
-                <button
+                <TwoStepButton
                     className="flex w-full items-center gap-2 px-3 py-2 text-error text-sm transition-colors hover:bg-error-muted"
-                    onClick={handleDelete}
-                    type="button"
-                >
-                    <TrashIcon className="h-4 w-4" />
-                    Delete
-                </button>
+                    icon={<TrashIcon className="h-4 w-4" />}
+                    label="Delete"
+                    onConfirm={() => {
+                        close();
+                        onDelete();
+                    }}
+                />
             </ContextMenu>
 
             <Modal isOpen={qrOpen} onClose={() => setQrOpen(false)} size="sm" title="Scan to join">
@@ -1637,6 +1918,8 @@ const membershipPresets = [
 ];
 
 // Create Invitation Modal - Premium styled
+const INVITE_DRAFT = "invitation-new";
+
 function CreateInvitationModal({
     isOpen,
     onClose,
@@ -1648,9 +1931,12 @@ function CreateInvitationModal({
 }) {
     const groupLabelId1 = useId();
     const fieldId1 = useId();
-    const reduceMotion = useReducedMotion();
+
     const [isLoading, setIsLoading] = useState(false);
+    // Pages and cards → Back closes the open window.
+    useBackCloses(isOpen, onClose);
     const [formData, setFormData] = useState({
+        autoApprove: false,
         expiresAt: "",
         groupId: "",
         maxUses: "",
@@ -1663,11 +1949,68 @@ function CreateInvitationModal({
     const [selectedPreset, setSelectedPreset] = useState<number | null>(null);
     const [showSuccess, setShowSuccess] = useState(false);
 
+    // Pages and cards → Half-filled windows come back.
+    const [restored, setRestored] = useState(false);
+    const draftsOn = useHelperOn("drafts");
+    // Opening puts back what was typed last time; closing forgets that it did.
+    const [wasOpen, setWasOpen] = useState(isOpen);
+    if (wasOpen !== isOpen) {
+        setWasOpen(isOpen);
+        const d =
+            isOpen && helperOn("drafts")
+                ? readDraft<{
+                      formData: typeof formData;
+                      useCustomExpiration: boolean;
+                      selectedPreset: number | null;
+                  }>(INVITE_DRAFT)
+                : null;
+        if (d?.formData) {
+            setFormData((prev) => ({ ...prev, ...d.formData }));
+            setUseCustomExpiration(!!d.useCustomExpiration);
+            setSelectedPreset(d.selectedPreset ?? null);
+        }
+        setRestored(!!d?.formData);
+    }
+    const inviteDraft = useMemo(
+        () => ({ formData, selectedPreset, useCustomExpiration }),
+        [formData, useCustomExpiration, selectedPreset]
+    );
+    useDraftSaver(
+        INVITE_DRAFT,
+        isOpen && !showSuccess,
+        inviteDraft,
+        (d) =>
+            !(
+                d.formData.name.trim() ||
+                d.formData.groupId ||
+                d.formData.maxUses ||
+                d.formData.expiresAt ||
+                d.formData.membershipDuration
+            ),
+        draftsOn
+    );
+    const startOver = () => {
+        dropDraft(INVITE_DRAFT);
+        setRestored(false);
+        setFormData({
+            autoApprove: false,
+            expiresAt: "",
+            groupId: "",
+            maxUses: "",
+            membershipDuration: "",
+            name: "",
+            syncOnJoin: true,
+        });
+        setUseCustomExpiration(false);
+        setSelectedPreset(null);
+    };
+
     // Reset state when modal closes
     useEffect(() => {
         if (!isOpen) {
             setTimeout(() => {
                 setFormData({
+                    autoApprove: false,
                     expiresAt: "",
                     groupId: "",
                     maxUses: "",
@@ -1695,11 +2038,15 @@ function CreateInvitationModal({
         setFormData({ ...formData, membershipDuration: days === 0 ? "" : days.toString() });
     };
 
+    const autoApproveNeedsLimit =
+        formData.autoApprove && !(Number.parseInt(formData.maxUses, 10) > 0) && !formData.expiresAt;
+
     const handleSubmit = async () => {
         setIsLoading(true);
         try {
             const selectedGroup = groups.find((g) => g.id === formData.groupId);
-            const _created = await api.createInvitation({
+            await api.createInvitation({
+                autoApprove: formData.autoApprove,
                 expiresAt: formData.expiresAt || undefined,
                 groupId: formData.groupId || undefined,
                 groupName: selectedGroup?.name || undefined,
@@ -1711,6 +2058,7 @@ function CreateInvitationModal({
                 name: formData.name || undefined,
                 syncOnJoin: formData.syncOnJoin,
             });
+            dropDraft(INVITE_DRAFT);
             setShowSuccess(true);
             setTimeout(() => {
                 onClose();
@@ -1738,16 +2086,15 @@ function CreateInvitationModal({
                         }}
                     />
 
-                    <div className="fixed inset-0 flex items-center justify-center overflow-y-auto p-4">
+                    {/* Top-aligned and scrollable: a centred panel taller than a phone
+              would start above the screen with no way to reach its top. */}
+                    <div className="fixed inset-0 flex items-start justify-center overflow-y-auto p-4">
                         <motion.div
                             animate={{ opacity: 1, scale: 1, y: 0 }}
-                            className="w-full"
-                            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: 8 }}
-                            initial={
-                                reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: 8 }
-                            }
-                            style={{ maxWidth: "512px" }}
-                            transition={{ bounce: 0, duration: 0.3, type: "spring" }}
+                            className="my-auto flex w-full justify-center"
+                            exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                            initial={{ opacity: 0, scale: 0.9, y: 20 }}
+                            transition={{ damping: 25, stiffness: 300, type: "spring" }}
                         >
                             <DialogPanel
                                 className="interface-modal relative my-8 max-h-[85dvh] w-full overflow-hidden overflow-y-auto"
@@ -1845,6 +2192,8 @@ function CreateInvitationModal({
                                                         Generate an invite code for new users
                                                     </p>
                                                 </div>
+
+                                                {restored && <DraftBar onStartOver={startOver} />}
 
                                                 {/* Form */}
                                                 <div className="space-y-5">
@@ -2096,6 +2445,70 @@ function CreateInvitationModal({
                                                         </div>
                                                     </motion.button>
 
+                                                    {/* Let people in right away */}
+                                                    <motion.button
+                                                        className={`flex w-full cursor-pointer items-center gap-3 rounded-xl p-4 transition-all ${formData.autoApprove ? "opt-row-on" : "opt-row-off"}`}
+                                                        onClick={() =>
+                                                            setFormData({
+                                                                ...formData,
+                                                                autoApprove: !formData.autoApprove,
+                                                            })
+                                                        }
+                                                        type="button"
+                                                        whileHover={{ scale: 1.01 }}
+                                                        whileTap={{ scale: 0.99 }}
+                                                    >
+                                                        <div
+                                                            className={`flex h-5 w-5 items-center justify-center rounded-md transition-all ${formData.autoApprove ? "opt-box-on" : "opt-box-off"}`}
+                                                        >
+                                                            {formData.autoApprove && (
+                                                                <CheckIcon className="h-3 w-3 text-white" />
+                                                            )}
+                                                        </div>
+                                                        <div className="text-left">
+                                                            <p
+                                                                className="font-medium"
+                                                                style={{
+                                                                    color: "var(--color-text)",
+                                                                }}
+                                                            >
+                                                                Let people in right away
+                                                            </p>
+                                                            <p
+                                                                className="text-xs"
+                                                                style={{
+                                                                    color: "var(--color-text-muted)",
+                                                                }}
+                                                            >
+                                                                No Approve needed: they get their
+                                                                group and end date as soon as they
+                                                                sign in
+                                                            </p>
+                                                        </div>
+                                                    </motion.button>
+                                                    {formData.autoApprove &&
+                                                        (() => {
+                                                            const note = autoApproveNote(
+                                                                Number.parseInt(
+                                                                    formData.maxUses,
+                                                                    10
+                                                                ) || undefined,
+                                                                formData.expiresAt || undefined
+                                                            );
+                                                            return (
+                                                                <p
+                                                                    className="-mt-1 px-1 text-xs"
+                                                                    style={{
+                                                                        color: note.warn
+                                                                            ? "var(--color-warning,#f59e0b)"
+                                                                            : "var(--color-text-muted)",
+                                                                    }}
+                                                                >
+                                                                    {note.text}
+                                                                </p>
+                                                            );
+                                                        })()}
+
                                                     <InviteJellyfinAccountPicker
                                                         onChange={setJellyfinServerKey}
                                                         value={jellyfinServerKey}
@@ -2106,7 +2519,10 @@ function CreateInvitationModal({
                                                 <div className="mt-8 flex gap-3">
                                                     <button
                                                         className="flex-1 rounded-xl py-3.5 font-medium text-sm transition-colors"
-                                                        onClick={onClose}
+                                                        onClick={() => {
+                                                            dropDraft(INVITE_DRAFT);
+                                                            onClose();
+                                                        }}
                                                         style={{
                                                             background: "var(--color-subtle)",
                                                             color: "var(--color-text)",
@@ -2117,6 +2533,8 @@ function CreateInvitationModal({
                                                     </button>
                                                     <Button
                                                         className="flex-1"
+                                                        data-save-window=""
+                                                        disabled={autoApproveNeedsLimit}
                                                         isLoading={isLoading}
                                                         onClick={handleSubmit}
                                                         variant="primary"
@@ -2194,7 +2612,7 @@ function DuplicateInvitationForm({
     };
 
     return (
-        <form className="space-y-6" onSubmit={handleSubmit}>
+        <form className="space-y-6" data-save-window="" onSubmit={handleSubmit}>
             <div className="rounded-xl border border-default bg-subtle p-4">
                 <p className="mb-1 text-muted text-sm">Based on</p>
                 <code className="font-mono text-lg text-primary">{invitation.code}</code>

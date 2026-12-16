@@ -701,6 +701,79 @@ test('Jellyfin with "stop what\'s playing": a warning ten minutes before, then s
     assert.deepEqual(screens[1], ["Streaming is paused until midnight.", true]);
 });
 
+test('AIOMetadata 4.0 with "stop what\'s playing": a warning ten minutes before, then stopped, the same as Jellyfin', async () => {
+    st.forgetWarningsForTests();
+    const limits = { mia: { days: [], minutes: 90, onReach: "pause", stopPlaying: true } };
+    const activity = [row("mia", 82, MON_NOON_LA)];
+    const w = world({ activity, limits });
+    const mia = {
+        id: "mia",
+        jellyfinServerKind: "aiometadata",
+        providerType: "jellyfin",
+        username: "Mia",
+    };
+    w.prisma.user.findMany = async () => [mia];
+    w.prisma.user.findFirst = async () => mia;
+    const screens = [];
+    const deps = {
+        messageAiomScreens: async (_p, _a, person, opts) => {
+            screens.push([person.id, opts.text, !!opts.stop]);
+            return 1;
+        },
+        messageScreens: async () => {
+            throw new Error("the Jellyfin way is not used for AIOMetadata");
+        },
+        setAiomPaused: async () => ({ address: "x", main: null, users: [] }),
+    };
+    await st.checkScreenTime(w.prisma, { deps, emit: quiet, now: MON_NOON_LA });
+    await st.checkScreenTime(w.prisma, {
+        deps,
+        emit: quiet,
+        now: new Date(MON_NOON_LA.getTime() + 60_000),
+    });
+    assert.deepEqual(screens, [["mia", "8 minutes of watching left today.", false]], "warned once");
+    activity.push(row("mia", 10, MON_NOON_LA));
+    await st.checkScreenTime(w.prisma, {
+        deps,
+        emit: quiet,
+        now: new Date(MON_NOON_LA.getTime() + 120_000),
+    });
+    assert.deepEqual(screens[1], ["mia", "Streaming is paused until midnight.", true]);
+});
+
+test('AIOStreams has no "stop what\'s playing": nothing is put on a screen', async () => {
+    st.forgetWarningsForTests();
+    const limits = { mia: { days: [], minutes: 90, onReach: "pause", stopPlaying: true } };
+    const activity = [row("mia", 82, MON_NOON_LA)];
+    const w = world({ activity, limits });
+    const mia = {
+        id: "mia",
+        jellyfinServerKind: "aiostreams",
+        providerType: "jellyfin",
+        username: "Mia",
+    };
+    w.prisma.user.findMany = async () => [mia];
+    w.prisma.user.findFirst = async () => mia;
+    const screens = [];
+    const deps = {
+        messageAiomScreens: async () => {
+            screens.push("aiom");
+        },
+        messageScreens: async () => {
+            screens.push("jellyfin");
+        },
+        setAioPaused: async () => ({ users: [] }),
+    };
+    await st.checkScreenTime(w.prisma, { deps, emit: quiet, now: MON_NOON_LA });
+    activity.push(row("mia", 10, MON_NOON_LA));
+    await st.checkScreenTime(w.prisma, {
+        deps,
+        emit: quiet,
+        now: new Date(MON_NOON_LA.getTime() + 120_000),
+    });
+    assert.deepEqual(screens, []);
+});
+
 test('switching the limit off forgets a "Resume now", so switching it on again applies at once', async () => {
     const w = world({
         activity: [],

@@ -231,8 +231,8 @@ async function gateFor(prisma, accountId, user) {
     if (providerType === "jellyfin") {
         return null;
     }
-    const { readSync } = require("./screenTime");
-    const { cfg } = await readSync(prisma, accountId);
+    // Their groups' limits count too (utils/groupLimits.js).
+    const { cfg } = await require("./groupLimits").readEffective(prisma, accountId);
     if (!wantsGateFor(cfg, user.id)) {
         return null;
     }
@@ -341,48 +341,52 @@ async function wrapProfile(prisma, accountId, person, want, { decrypt } = {}) {
         gate = { base: usable.base, token: await tokenOf(prisma, owner.id, owner.traxToken) };
     }
     const { fetchManifest } = require("./nuvioHomeLayout");
-    const { addons } = await provider.getAddons();
-    const next = [];
-    let changed = false;
-    for (const a of Array.isArray(addons) ? addons : []) {
-        const url = a?.transportUrl || a?.manifestUrl || a?.url || "";
-        const gated = parseGateUrl(url);
-        if (want) {
-            if (!url || gated) {
-                next.push(a);
-                continue;
-            }
-            const manifest = await fetchManifest(url).catch(() => null);
-            if (!servesStreams({ manifest })) {
-                next.push(a);
-                continue;
-            }
-            const wrap = await wrapFor(prisma, accountId, {
-                realUrl: url,
-                subjectId: person.id,
-                userId: owner.id,
-            });
-            next.push({ ...a, transportUrl: gateUrl(gate, `w-${wrap.id}`, url) });
-            changed = true;
-        } else {
-            const wrap = gated?.addonId.startsWith("w-")
-                ? await prisma.streamGateWrap.findFirst({
-                      where: { id: gated.addonId.slice(2), subjectId: person.id },
-                  })
-                : null;
-            const real = wrap ? wrapAddress(wrap, dec) : null;
-            if (real) {
-                next.push({ ...a, transportUrl: real });
+    // Read, rewrite and write back in the owner's queue (utils/syncLock.js).
+    const { withPersonSync, personKey } = require("./syncLock");
+    return withPersonSync(personKey(accountId, owner.id), async () => {
+        const { addons } = await provider.getAddons();
+        const next = [];
+        let changed = false;
+        for (const a of Array.isArray(addons) ? addons : []) {
+            const url = a?.transportUrl || a?.manifestUrl || a?.url || "";
+            const gated = parseGateUrl(url);
+            if (want) {
+                if (!url || gated) {
+                    next.push(a);
+                    continue;
+                }
+                const manifest = await fetchManifest(url).catch(() => null);
+                if (!servesStreams({ manifest })) {
+                    next.push(a);
+                    continue;
+                }
+                const wrap = await wrapFor(prisma, accountId, {
+                    realUrl: url,
+                    subjectId: person.id,
+                    userId: owner.id,
+                });
+                next.push({ ...a, transportUrl: gateUrl(gate, `w-${wrap.id}`, url) });
                 changed = true;
             } else {
-                next.push(a);
+                const wrap = gated?.addonId.startsWith("w-")
+                    ? await prisma.streamGateWrap.findFirst({
+                          where: { id: gated.addonId.slice(2), subjectId: person.id },
+                      })
+                    : null;
+                const real = wrap ? wrapAddress(wrap, dec) : null;
+                if (real) {
+                    next.push({ ...a, transportUrl: real });
+                    changed = true;
+                } else {
+                    next.push(a);
+                }
             }
         }
-    }
-    if (changed) {
-        await provider.setAddons(next);
-    }
-    return { changed };
+        if (changed) {
+            await provider.setAddons(next);
+        }
+        return { changed };
+    });
 }
 
 /**
@@ -602,8 +606,8 @@ async function resolveGate(prisma, token, addonId) {
 
 /** What the gate answers a stream request with right now: 'pass', 'paused', or 'age' (rated above their limit). */
 async function streamVerdict(prisma, found, resourcePath, deps = {}) {
-    const { readSync, pauseInForce } = require("./screenTime");
-    const { cfg } = await readSync(prisma, found.accountId);
+    const { pauseInForce } = require("./screenTime");
+    const { cfg } = await require("./groupLimits").readEffective(prisma, found.accountId);
     if (pauseInForce(cfg.screenTimePauses?.[found.subjectId])) {
         return "paused";
     }

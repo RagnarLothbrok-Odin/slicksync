@@ -72,7 +72,7 @@ export function MarkPlayedRow({ userId }: { userId: string }) {
                             Watchlist and ratings too
                         </p>
                         <p className="text-muted text-xs">
-                            The household watchlist becomes their Jellyfin favourites, and ratings
+                            The household watchlist becomes their Jellyfin favorites, and ratings
                             their ratings. Only what SlickSync adds is ever taken away again.
                         </p>
                     </div>

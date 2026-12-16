@@ -15,15 +15,16 @@ import {
     DocumentDuplicateIcon,
     EyeIcon,
     EyeSlashIcon,
+    MagnifyingGlassIcon,
     PencilIcon,
     PlusIcon,
     PuzzlePieceIcon,
-    ShieldCheckIcon,
     TrashIcon,
+    XMarkIcon,
 } from "@heroicons/react/24/outline";
 import Head from "next/head";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Fragment, Suspense, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Header } from "@/components/layout/Header";
 import {
     NEBULA_GLASS_CLASS,
@@ -41,61 +42,59 @@ import {
     Card,
     ContextMenu,
     FilterTabsResponsive,
-    Input,
     Modal,
     ToggleSwitch,
     useContextMenu,
 } from "@/components/ui";
+import { ArrangeBar, ArrangeButton, ArrangePanel, HiddenTray } from "@/components/ui/Arrange";
 import { useSortableDragState } from "@/components/ui/DragSortable";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { Glide } from "@/components/ui/Glide";
+import { RecentSearches } from "@/components/ui/RecentSearches";
 import { toast } from "@/components/ui/Toast";
-import type { VaultEntryInput } from "@/lib/api";
-import { api, type VaultCategory, type VaultEntry, type VaultTestType } from "@/lib/api";
+import { TwoStepButton } from "@/components/ui/TwoStepButton";
+import { showDeletedWithUndo } from "@/components/ui/undoToast";
+import { WorkLine } from "@/components/ui/WorkLine";
+import { VAULT_SECTIONS, VaultV2 } from "@/components/v2/VaultV2";
+import { UsedByChip, VaultStatusBadge } from "@/components/vault/VaultBits";
+import { VaultEntryForm } from "@/components/vault/VaultEntryForm";
+import { VaultHistoryButton, VaultHistoryPopup } from "@/components/vault/VaultHistory";
+import { api, type VaultCategory, type VaultEntry, type VaultEntryInput } from "@/lib/api";
+import { usePageArrangement, usePageDesign, useSavedFilter, useVaultOpensOn } from "@/lib/arrange";
 import { copyToClipboard } from "@/lib/clipboard";
 import { readErrorMessage } from "@/lib/errors";
 import { useIsTV } from "@/lib/hooks/useIsTV";
 import { useLastKnown } from "@/lib/hooks/useLastKnown";
 import { useLongPress } from "@/lib/hooks/useLongPress";
 import { useLayoutMode } from "@/lib/layout-mode";
+import { useListRefresh } from "@/lib/listRefresh";
+import { fromEntry, KIND_LABELS, type VaultFormValues, type VaultPayload } from "@/lib/vaultKinds";
+import {
+    canMarkRenewed,
+    costSummary,
+    daysUntil,
+    isNote,
+    isSnoozed,
+    judgeEntry,
+    matchesSearch,
+    monthlyCost,
+    shortDay,
+} from "@/lib/vaultStatus";
+import { useDefaultViewMode } from "@/lib/viewMode";
 
-const CATEGORY_LABELS: Record<VaultCategory, string> = {
-    ai: "AI Services",
-    aiostreams: "AIOStreams",
-    custom: "Custom",
-    debrid: "Debrid Services",
-    metadata: "Metadata & Trackers",
-    nuvio: "Nuvio",
-    stremio: "Stremio",
-    usenet_indexer: "Usenet Indexers",
-    usenet_provider: "Usenet Providers",
-    vpn: "VPN",
-};
-
-// AI Services also has its own dedicated front door in Settings -> External
-// API Keys (with a real verify-on-save check this generic Vault form
-// doesn't run) - but it's still the same underlying VaultEntry row
-// (category: 'ai'), so it stays visible here too rather than hidden from
-// Vault's own tabs/Add Entry picker. Managing it from Settings gets you
-// live verification; managing it here gets you the same expiry/cost
-// tracking and drag-to-reorder every other entry has - both write to the
-// same place.
+// What each kind is called on its tab and on a card (lib/vaultKinds).
+const CATEGORY_LABELS: Record<VaultCategory, string> = KIND_LABELS;
 const VAULT_UI_CATEGORY_LABELS = CATEGORY_LABELS;
-
-const TEST_TYPE_LABELS: Record<VaultTestType, string> = {
-    generic_http: "Generic HTTP request",
-    manual: "Manual (no automated check)",
-    newznab_caps: "Newznab indexer",
-    nuvio_auth: "Nuvio login",
-    openai_compatible: "AI provider (OpenAI-compatible)",
-    real_debrid: "Real-Debrid",
-    stremio_auth: "Stremio login",
-    tcp_reachability: "TCP reachability",
-    torbox: "TorBox",
-};
 
 // Common currency codes for the Vault cost selector. Intl.NumberFormat
 // renders the correct symbol/placement for each, so only the ISO code is
 // stored - no hardcoded "$".
+const CLASSIC_SECTION_LABELS: Record<string, string> = {
+    cost: "Cost summary",
+    entries: "Entries",
+    renewals: "Upcoming renewals",
+};
+const CLASSIC_SECTION_KEYS = Object.keys(CLASSIC_SECTION_LABELS);
 const CURRENCY_OPTIONS = [
     "USD",
     "EUR",
@@ -115,81 +114,6 @@ const CURRENCY_OPTIONS = [
     "NZD",
     "ZAR",
 ];
-
-function daysUntil(dateStr?: string | null): number | null {
-    if (!dateStr) {
-        return null;
-    }
-    return Math.round((new Date(dateStr).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-}
-
-function StatusBadge({ entry }: { entry: VaultEntry }) {
-    if (entry.testType === "manual" || !entry.lastCheckStatus) {
-        return (
-            <Badge size="sm" variant="neutral">
-                Not checked
-            </Badge>
-        );
-    }
-    if (entry.lastCheckStatus === "ok") {
-        return (
-            <Badge size="sm" variant="success">
-                Active
-            </Badge>
-        );
-    }
-    if (entry.lastCheckStatus === "error") {
-        return (
-            <Badge size="sm" variant="error">
-                Error
-            </Badge>
-        );
-    }
-    return (
-        <Badge size="sm" variant="neutral">
-            Unknown
-        </Badge>
-    );
-}
-
-// Whether this entry's expiry-warning alert is currently snoozed (7-day
-// window set via the Snooze button - see handleSnooze).
-function isSnoozed(entry: VaultEntry): boolean {
-    return !!entry.snoozedUntil && new Date(entry.snoozedUntil) > new Date();
-}
-
-function ExpiryBadge({ entry }: { entry: VaultEntry }) {
-    const days = daysUntil(entry.expiresAt);
-    if (days === null) {
-        return null;
-    }
-    if (isSnoozed(entry)) {
-        return (
-            <Badge className="!text-sm" size="md" variant="neutral">
-                Snoozed
-            </Badge>
-        );
-    }
-    if (days < 0) {
-        return (
-            <Badge className="!text-sm" size="md" variant="error">
-                Expired
-            </Badge>
-        );
-    }
-    if (days <= entry.notifyDaysBefore) {
-        return (
-            <Badge className="!text-sm" size="md" variant="warning">
-                {days}d left
-            </Badge>
-        );
-    }
-    return (
-        <Badge className="!text-sm" size="md" variant="outline">
-            {days}d left
-        </Badge>
-    );
-}
 
 // Live Real-Debrid/TorBox usage (active downloads, premium days left) plus
 // the auto-remove toggle - own component (not inlined in renderEntryCard, a
@@ -242,15 +166,10 @@ function DebridUsageBadge({
     }
 
     const parts: string[] = [];
-    if (usage) {
-        if (typeof usage.activeDownloads === "number") {
-            parts.push(
-                `${usage.activeDownloads} active download${usage.activeDownloads === 1 ? "" : "s"}`
-            );
-        }
-        if (typeof usage.premiumDaysLeft === "number") {
-            parts.push(`${usage.premiumDaysLeft}d premium left`);
-        }
+    if (usage && typeof usage.activeDownloads === "number") {
+        parts.push(
+            `${usage.activeDownloads} active download${usage.activeDownloads === 1 ? "" : "s"}`
+        );
     }
 
     const handleToggleAutoRemove = async () => {
@@ -417,91 +336,6 @@ function BackupKeySelect({
     );
 }
 
-interface EntryFormState {
-    // "ai" category only - the endpoint/model an entry's key talks to (see
-    // server/utils/nlCatalog.js, which reads these back out of testConfig for
-    // natural-language Catalogs). Optional: left blank, the server defaults to
-    // OpenAI's own endpoint + a small fast model - only needs filling in for a
-    // different OpenAI-compatible provider (OpenRouter, Groq, a local proxy).
-    aiBaseUrl: string;
-    aiModel: string;
-    category: VaultCategory;
-    cost: string;
-    costCycle: "monthly" | "yearly";
-    dashboardUrl: string;
-    expiresAt: string;
-    name: string;
-    notifyDaysBefore: string;
-    provider: string;
-    secret: string;
-    secretLabel: string;
-    secretUsername: string; // only used for usenet_provider mode (combined into JSON on save)
-    testDataCap: string;
-    testHost: string;
-    testPort: string;
-    testSsl: boolean;
-    testType: VaultTestType;
-    testUrl: string;
-}
-
-const EMPTY_FORM: EntryFormState = {
-    aiBaseUrl: "",
-    aiModel: "",
-    category: "custom",
-    cost: "",
-    costCycle: "monthly",
-    dashboardUrl: "",
-    expiresAt: "",
-    name: "",
-    notifyDaysBefore: "3",
-    provider: "",
-    secret: "",
-    secretLabel: "API Key",
-    secretUsername: "",
-    testDataCap: "",
-    testHost: "",
-    testPort: "",
-    testSsl: true,
-    testType: "manual",
-    testUrl: "",
-};
-
-// Which specialized form to show for a given category
-function categoryFieldMode(
-    category: VaultCategory
-): "credentials" | "indexer" | "provider" | "generic" {
-    if (category === "stremio" || category === "nuvio") {
-        return "credentials";
-    }
-    if (category === "usenet_indexer") {
-        return "indexer";
-    }
-    if (category === "usenet_provider") {
-        return "provider";
-    }
-    return "generic";
-}
-
-// Sensible defaults applied automatically when switching to a specialized category
-function categoryDefaults(category: VaultCategory): Partial<EntryFormState> {
-    if (category === "ai") {
-        return { secretLabel: "API Key", testType: "manual" };
-    }
-    switch (categoryFieldMode(category)) {
-        case "credentials":
-            return {
-                secretLabel: "Password",
-                testType: category === "nuvio" ? "nuvio_auth" : "stremio_auth",
-            };
-        case "indexer":
-            return { secretLabel: "API Key", testType: "newznab_caps" };
-        case "provider":
-            return { secretLabel: "Password", testType: "tcp_reachability" };
-        default:
-            return {};
-    }
-}
-
 // Wraps a card with dnd-kit's sortable drag state AND a right-click context
 // menu — both live here (rather than in renderEntryCard) since hooks can't
 // be called conditionally or inside a .map() callback directly.
@@ -510,8 +344,10 @@ function SortableEntryCard({
     renderEntryCard,
     onTest,
     onEdit,
+    onDuplicate,
     onMoveToAddons,
     onDelete,
+    plain = false,
 }: {
     entry: VaultEntry;
     renderEntryCard: (
@@ -521,8 +357,12 @@ function SortableEntryCard({
     ) => React.ReactNode;
     onTest: (entry: VaultEntry) => void;
     onEdit: (entry: VaultEntry) => void;
+    /** Opens the add form filled in like this one, without the secret. */
+    onDuplicate: (entry: VaultEntry) => void;
     onMoveToAddons: (entry: VaultEntry) => void;
     onDelete: (entry: VaultEntry) => void;
+    /** A search result: it can be anywhere in the Vault, so it is not dragged from here. */
+    plain?: boolean;
 }) {
     const { dragHandleProps, itemProps, isDragging } = useSortableDragState(entry.id);
     const { isOpen, position, handleContextMenu, close } = useContextMenu();
@@ -541,21 +381,23 @@ function SortableEntryCard({
             style={itemProps.style}
             {...longPress}
         >
-            {renderEntryCard(entry, dragHandleProps, isDragging)}
+            {renderEntryCard(entry, plain ? undefined : dragHandleProps, isDragging)}
 
             <ContextMenu isOpen={isOpen} onClose={close} position={position}>
-                <button
-                    className="flex w-full items-center gap-2 px-3 py-2 text-default text-sm transition-colors hover:bg-surface-hover disabled:opacity-40"
-                    disabled={entry.testType === "manual"}
-                    onClick={() => {
-                        close();
-                        onTest(entry);
-                    }}
-                    type="button"
-                >
-                    <ArrowPathIcon className="h-4 w-4" />
-                    Run Check Now
-                </button>
+                {entry.category !== "note" && (
+                    <button
+                        className="flex w-full items-center gap-2 px-3 py-2 text-default text-sm transition-colors hover:bg-surface-hover disabled:opacity-40"
+                        disabled={entry.testType === "manual"}
+                        onClick={() => {
+                            close();
+                            onTest(entry);
+                        }}
+                        type="button"
+                    >
+                        <ArrowPathIcon className="h-4 w-4" />
+                        Run Check Now
+                    </button>
+                )}
                 <button
                     className="flex w-full items-center gap-2 px-3 py-2 text-default text-sm transition-colors hover:bg-surface-hover"
                     onClick={() => {
@@ -566,6 +408,17 @@ function SortableEntryCard({
                 >
                     <PencilIcon className="h-4 w-4" />
                     Edit
+                </button>
+                <button
+                    className="flex w-full items-center gap-2 px-3 py-2 text-default text-sm transition-colors hover:bg-surface-hover"
+                    onClick={() => {
+                        close();
+                        onDuplicate(entry);
+                    }}
+                    type="button"
+                >
+                    <DocumentDuplicateIcon className="h-4 w-4" />
+                    Duplicate
                 </button>
                 {entry.dashboardUrl && (
                     <a
@@ -598,30 +451,32 @@ function SortableEntryCard({
                         Rotate Now
                     </button>
                 )}
+                {entry.category !== "note" && (
+                    <>
+                        <div className="my-1 border-default border-t" />
+                        <button
+                            className="flex w-full items-center gap-2 px-3 py-2 text-default text-sm transition-colors hover:bg-surface-hover"
+                            onClick={() => {
+                                close();
+                                onMoveToAddons(entry);
+                            }}
+                            type="button"
+                        >
+                            <PuzzlePieceIcon className="h-4 w-4" />
+                            Move to Addons
+                        </button>
+                    </>
+                )}
                 <div className="my-1 border-default border-t" />
-                <button
-                    className="flex w-full items-center gap-2 px-3 py-2 text-default text-sm transition-colors hover:bg-surface-hover"
-                    onClick={() => {
-                        close();
-                        onMoveToAddons(entry);
-                    }}
-                    type="button"
-                >
-                    <PuzzlePieceIcon className="h-4 w-4" />
-                    Move to Addons
-                </button>
-                <div className="my-1 border-default border-t" />
-                <button
+                <TwoStepButton
                     className="flex w-full items-center gap-2 px-3 py-2 text-error text-sm transition-colors hover:bg-error-muted"
-                    onClick={() => {
+                    icon={<TrashIcon className="h-4 w-4" />}
+                    label="Delete"
+                    onConfirm={() => {
                         close();
                         onDelete(entry);
                     }}
-                    type="button"
-                >
-                    <TrashIcon className="h-4 w-4" />
-                    Delete
-                </button>
+                />
             </ContextMenu>
         </div>
     );
@@ -631,8 +486,6 @@ function SortableEntryCard({
 // boundary above it in the App Router - same pattern Activity's page
 // already uses for its own search-param-driven state.
 function VaultPageContent() {
-    const accessibleFieldId1 = useId();
-    const fieldId1 = useId();
     const { layoutMode } = useLayoutMode();
     const isTV = useIsTV();
     const Wrapper = isTV ? TVPageProvider : Fragment;
@@ -641,7 +494,22 @@ function VaultPageContent() {
     const [entries, setEntries] = useState<VaultEntry[]>([]);
     const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
     const [total, setTotal] = useState(0);
-    const [activeCategory, setActiveCategory] = useState("debrid"); // 'all' tab removed - defaults to first real category
+    // Where the Vault opens (Themes → Layout → Vault opens on): See all, the way
+    // it was left, or one kind's tab. Its tab and its See all are kept for "the
+    // way it was left" whatever "Keep each page's filter" says.
+    const { opensOn } = useVaultOpensOn();
+    const openKind =
+        opensOn !== "all" && opensOn !== "last" && opensOn in CATEGORY_LABELS ? opensOn : null;
+    const [keptTab, keepTab] = useSavedFilter("vault", "debrid" as string, undefined, true);
+    const [pickedTab, setPickedTab] = useState<string | null>(null);
+    const activeCategory = pickedTab ?? openKind ?? keptTab;
+    const setActiveCategory = useCallback(
+        (kind: string) => {
+            setPickedTab(kind);
+            keepTab(kind);
+        },
+        [keepTab]
+    );
     const [isLoading, setIsLoading] = useState(true);
 
     // Instant navigation: the last-known entries of the category this page
@@ -656,6 +524,20 @@ function VaultPageContent() {
         }
     );
     const [revealed, setRevealed] = useState<Record<string, string>>({});
+    // A secret shown on a card hides itself again after 30 seconds. The stamp
+    // restarts the line that runs out under it.
+    const [revealStamp, setRevealStamp] = useState<Record<string, number>>({});
+    const hideTimers = useRef<Record<string, number>>({});
+    useEffect(() => {
+        const timers = hideTimers.current;
+        return () => {
+            Object.values(timers).forEach((t) => {
+                window.clearTimeout(t);
+            });
+        };
+    }, []);
+    // v2: the entry whose History is open from its card's menu.
+    const [historyFor, setHistoryFor] = useState<{ id: string; name: string } | null>(null);
     const [testingId, setTestingId] = useState<string | null>(null);
     const [movingToAddonsId, setMovingToAddonsId] = useState<string | null>(null);
 
@@ -664,8 +546,39 @@ function VaultPageContent() {
     // (?edit=<id>), so the "rotate now" banner (open the dashboard right from
     // inside the form) only shows in that context, not on every manual edit.
     const [arrivedViaAlert, setArrivedViaAlert] = useState(false);
-    const [editingId, setEditingId] = useState<string | null>(null);
-    const [form, setForm] = useState<EntryFormState>(EMPTY_FORM);
+    // The entry being edited, with its details; null while adding.
+    const [editingEntry, setEditingEntry] = useState<VaultEntry | null>(null);
+    // Duplicate: the add form starts filled in like another entry, without its secret.
+    const [startWith, setStartWith] = useState<VaultFormValues | null>(null);
+    // A new form each time it opens, so nothing typed last time is still in it.
+    const [formKey, setFormKey] = useState(0);
+    // Search across every kind at once, and only what needs a look.
+    const [query, setQuery] = useState("");
+    const searchRef = useRef<HTMLInputElement>(null);
+    const [needOnly, setNeedOnly] = useState(false);
+    // See all: every entry from every tab at once, the tabs stepping aside the
+    // way they do for a search. The Vault opens on it unless Vault opens on says otherwise.
+    const [keptView, keepView] = useSavedFilter<"all" | "tabs">(
+        "vault:view",
+        "all",
+        ["all", "tabs"],
+        true
+    );
+    const [pickedAll, setPickedAll] = useState<boolean | null>(null);
+    const seeAll = pickedAll ?? (openKind ? false : opensOn === "last" ? keptView === "all" : true);
+    const setSeeAll = useCallback(
+        (on: boolean) => {
+            setPickedAll(on);
+            keepView(on ? "all" : "tabs");
+        },
+        [keepView]
+    );
+    // Test all: how far along it is.
+    const [testAll, setTestAll] = useState<{ at: number; of: number } | null>(null);
+    // How many addons carry each key, by entry id.
+    const [usedBy, setUsedBy] = useState<Record<string, number>>({});
+    // TorBox's plan + list price, offered once for an empty Cost field.
+    const [planOffer, setPlanOffer] = useState<{ name: string; monthlyUsd: number } | null>(null);
     const [isSaving, setIsSaving] = useState(false);
 
     // Cost summary - needs ALL entries (not just the active category tab's) plus
@@ -673,6 +586,8 @@ function VaultPageContent() {
     // Re-fetched via `costRefreshKey` whenever an entry is saved/deleted so the
     // summary stays in sync with edits.
     const [allCostEntries, setAllCostEntries] = useState<VaultEntry[]>([]);
+    // Until every kind has come in once, See all and a search say "Loading", not "nothing matches".
+    const [allLoaded, setAllLoaded] = useState(false);
     const [hoursLast30, setHoursLast30] = useState<number | null>(null);
     const [currency, setCurrency] = useState("USD");
     const [costRefreshKey, setCostRefreshKey] = useState(0);
@@ -689,6 +604,11 @@ function VaultPageContent() {
                     setCurrency(d.currency);
                 }
             })
+            .catch(() => undefined)
+            .finally(() => setAllLoaded(true));
+        // Which keys addons carry. Nothing shows when this cannot be read.
+        api.getVaultUsageCounts()
+            .then((r) => setUsedBy(r.counts || {}))
             .catch(() => undefined);
         // Sum hours from the last 30 days of watchTime.byDay - a monthly spend
         // figure divided by ~a month of hours keeps cost/hour dimensionally
@@ -734,11 +654,14 @@ function VaultPageContent() {
         }
     };
 
-    // Normalize each entry to a monthly figure (yearly ÷ 12) before totaling, so
-    // monthly and yearly-billed services sum correctly together.
-    const toMonthly = (e: VaultEntry) => (e.cost || 0) / (e.costCycle === "yearly" ? 12 : 1);
-    const monthlyTotal = allCostEntries.reduce((sum, e) => sum + toMonthly(e), 0);
-    const trackedCount = allCostEntries.filter((e) => e.cost != null && e.cost > 0).length;
+    // A yearly price is spread over twelve months; a lifetime plan is paid once
+    // and stays out of the monthly and yearly totals (lib/vaultStatus).
+    const {
+        monthly: monthlyTotal,
+        tracked: trackedCount,
+        paidOnce,
+        lifetimeCount,
+    } = useMemo(() => costSummary(allCostEntries), [allCostEntries]);
     const costPerHour = hoursLast30 && hoursLast30 > 0 ? monthlyTotal / hoursLast30 : null;
 
     // Renewal calendar: projects each cost-tracked entry's OWN renewal cycle
@@ -756,7 +679,7 @@ function VaultPageContent() {
         const occurrences: Array<{ entryId: string; name: string; date: Date; amount: number }> =
             [];
         for (const e of allCostEntries) {
-            if (!e.cost || e.cost <= 0 || !e.expiresAt || !e.isActive) {
+            if (!e.cost || e.cost <= 0 || !e.expiresAt || !e.isActive || monthlyCost(e) === 0) {
                 continue;
             }
             const cycleDays = e.costCycle === "yearly" ? 365 : 30;
@@ -801,39 +724,65 @@ function VaultPageContent() {
         load();
     }, [load]);
 
+    // Pages and cards → Lists refresh when you come back: the entries again, quietly.
+    // Nothing happens while the tab is hidden (the hook only runs when it is shown).
+    useListRefresh(
+        async () => {
+            const data = await api.getVaultEntries(activeCategory);
+            setEntries(data.entries);
+            setCategoryCounts(data.categories);
+            setTotal(data.total);
+            setCostRefreshKey((k) => k + 1);
+        },
+        { busy: isLoading }
+    );
+
     const openAddModal = () => {
-        setEditingId(null);
-        setForm(EMPTY_FORM);
+        setEditingEntry(null);
+        setStartWith(null);
+        setPlanOffer(null);
         setArrivedViaAlert(false);
+        setFormKey((k) => k + 1);
         setIsAddOpen(true);
     };
 
     const openEditModal = async (entry: VaultEntry) => {
-        setEditingId(entry.id);
+        // A card carries only what it shows; the form needs the rest (addresses, the form picked).
+        let full = entry;
+        if (entry.testConfig === undefined) {
+            try {
+                full = await api.getVaultEntry(entry.id);
+            } catch (err) {
+                toast.error(readErrorMessage(err, "Could not open that entry"));
+                return;
+            }
+        }
+        setEditingEntry(full);
+        setStartWith(null);
+        setPlanOffer(null);
+        if (full.testType === "torbox" && full.cost == null) {
+            api.getVaultEntryUsage(full.id)
+                .then((r) => setPlanOffer(r.usage?.plan || null))
+                .catch(() => undefined);
+        }
         setArrivedViaAlert(false);
-        const cfg = entry.testConfig || {};
-        setForm({
-            aiBaseUrl: cfg.baseUrl || "",
-            aiModel: cfg.model || "",
-            category: entry.category,
-            cost: entry.cost === null ? "" : String(entry.cost),
-            costCycle: entry.costCycle === "yearly" ? "yearly" : "monthly",
-            dashboardUrl: entry.dashboardUrl || "",
-            expiresAt: entry.expiresAt ? entry.expiresAt.split("T")[0] : "",
-            name: entry.name,
-            notifyDaysBefore: String(entry.notifyDaysBefore ?? 3),
-            provider: entry.provider || "",
-            secret: "", // left blank — only sent if user types a new value
-            secretLabel: entry.secretLabel,
-            secretUsername: "", // same — usenet_provider username isn't returned decrypted either
-            testDataCap: cfg.dataCapGB ? String(cfg.dataCapGB) : "",
-            testHost: cfg.host || "",
-            testPort: cfg.port ? String(cfg.port) : "",
-            testSsl: cfg.ssl ?? true,
-            testType: entry.testType,
-            testUrl: cfg.url || "",
-        });
+        setFormKey((k) => k + 1);
         setIsAddOpen(true);
+    };
+
+    // Duplicate: the add form, filled in like this entry, without its secret.
+    const handleDuplicate = async (entry: VaultEntry) => {
+        try {
+            const full = await api.getVaultEntry(entry.id);
+            setEditingEntry(null);
+            setStartWith({ ...fromEntry(full), name: `${full.name} (copy)`, secret: "" });
+            setPlanOffer(null);
+            setArrivedViaAlert(false);
+            setFormKey((k) => k + 1);
+            setIsAddOpen(true);
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Could not open that entry"));
+        }
     };
 
     // Deep link from a Vault alert's "Fix now" button (?edit=<entryId>) - jump
@@ -850,9 +799,9 @@ function VaultPageContent() {
             return;
         }
         api.getVaultEntry(editId)
-            .then((entry) => {
+            .then(async (entry) => {
                 setActiveCategory(entry.category);
-                openEditModal(entry);
+                await openEditModal(entry);
                 setArrivedViaAlert(true);
             })
             .catch(() => toast.error("Could not find that Vault entry"))
@@ -867,155 +816,140 @@ function VaultPageContent() {
         if (searchParams.get("open") !== "add") {
             return;
         }
-        setIsAddOpen(true);
+        openAddModal();
         router.replace("/vault");
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [searchParams]);
 
-    const handleCategoryChange = (category: VaultCategory) => {
-        setForm((f) => ({ ...f, category, ...categoryDefaults(category) }));
-    };
-
-    const buildTestConfig = (f: EntryFormState) => {
-        const mode = categoryFieldMode(f.category);
-        if (f.category === "ai") {
-            return f.aiBaseUrl.trim() || f.aiModel.trim()
-                ? { baseUrl: f.aiBaseUrl.trim() || undefined, model: f.aiModel.trim() || undefined }
-                : undefined;
-        }
-        if (mode === "indexer") {
-            return f.testUrl ? { url: f.testUrl } : undefined;
-        }
-        if (mode === "provider") {
-            return f.testHost && f.testPort
-                ? {
-                      dataCapGB: f.testDataCap ? Number(f.testDataCap) : undefined,
-                      host: f.testHost,
-                      port: Number(f.testPort),
-                      ssl: f.testSsl,
-                  }
-                : undefined;
-        }
-        // generic mode falls back to the manually-picked testType
-        if (f.testType === "generic_http" || f.testType === "newznab_caps") {
-            return f.testUrl ? { url: f.testUrl } : undefined;
-        }
-        if (f.testType === "tcp_reachability") {
-            return f.testHost && f.testPort
-                ? { host: f.testHost, port: Number(f.testPort) }
-                : undefined;
-        }
-    };
-
-    const handleSave = async () => {
-        const mode = categoryFieldMode(form.category);
-
-        if (!(form.name.trim() && form.category)) {
-            toast.error("Name and category are required");
-            return;
-        }
-        // Mode-specific required-field validation
-        if (mode === "credentials" && !editingId && !(form.provider.trim() && form.secret.trim())) {
-            toast.error("Email/username and password are required");
-            return;
-        }
-        if (
-            mode === "provider" &&
-            !editingId &&
-            !(
-                form.testHost.trim() &&
-                form.testPort.trim() &&
-                form.secretUsername.trim() &&
-                form.secret.trim()
-            )
-        ) {
-            toast.error("Host, port, username, and password are required");
-            return;
-        }
-        if (mode === "indexer" && !editingId && !(form.testUrl.trim() && form.secret.trim())) {
-            toast.error("Newznab URL and API key are required");
-            return;
-        }
-        if (mode === "generic" && !editingId && !form.secret.trim()) {
-            toast.error("Secret is required");
-            return;
-        }
-
+    const handleSubmit = async (payload: VaultPayload, opts: { test: boolean }) => {
         setIsSaving(true);
         try {
-            const payload: Omit<VaultEntryInput, "secret"> & { secret?: string } = {
-                category: form.category,
-                cost:
-                    form.cost.trim() !== "" && Number(form.cost) >= 0
-                        ? Number(form.cost)
-                        : undefined,
-                costCycle: form.costCycle,
-                dashboardUrl: form.dashboardUrl.trim() || undefined,
-                expiresAt: form.expiresAt || undefined,
-                name: form.name.trim(),
-                notifyDaysBefore: form.notifyDaysBefore ? Number(form.notifyDaysBefore) : 3,
-                secretLabel: form.secretLabel.trim() || "API Key",
-                testConfig: buildTestConfig(form),
-                testType: form.testType,
-            };
-
-            if (mode === "provider") {
-                // Host/port already live in testConfig; provider field stays free for a friendly label
-                payload.provider = form.provider.trim() || undefined;
-                if (form.secretUsername.trim() || form.secret.trim()) {
-                    payload.secret = JSON.stringify({
-                        password: form.secret,
-                        username: form.secretUsername.trim(),
-                    });
-                }
-            } else {
-                payload.provider = form.provider.trim() || undefined;
-                if (form.secret.trim()) {
-                    payload.secret = form.secret.trim();
-                }
-            }
-
-            if (editingId) {
-                const result = await api.updateVaultEntry(editingId, payload);
-                // Rotation propagation ran (opt-in) and touched something - say
-                // exactly what, since addon configs and user accounts just changed
-                // as a side effect of saving a key.
+            if (editingEntry) {
+                const result = await api.updateVaultEntry(
+                    editingEntry.id,
+                    payload as Partial<VaultEntryInput>
+                );
+                // The key changed and SlickSync put the new one where the old one
+                // was: say exactly what, since addon settings and people's accounts
+                // just changed as a side effect of saving a key.
                 const aio = result?.rotation?.aioConfigsUpdated?.length || 0;
                 const aioNote = aio ? `${aio} AIOStreams setup${aio === 1 ? "" : "s"}` : "";
                 if (result?.rotation && result.rotation.addonsUpdated.length > 0) {
                     const r = result.rotation;
-                    toast.success(
-                        `Key rotated - updated ${r.addonsUpdated.length} addon${r.addonsUpdated.length === 1 ? "" : "s"}${aioNote ? `, ${aioNote}` : ""} and re-synced ${r.usersSynced} user${r.usersSynced === 1 ? "" : "s"}${r.userFailures.length ? ` (${r.userFailures.length} sync failure${r.userFailures.length === 1 ? "" : "s"} - see notifications)` : ""}`
-                    );
+                    const updated = `Updated ${r.addonsUpdated.length} addon${r.addonsUpdated.length === 1 ? "" : "s"}${aioNote ? `, ${aioNote}` : ""} and re-synced ${r.usersSynced} ${r.usersSynced === 1 ? "person" : "people"}.`;
+                    if (r.userFailures.length) {
+                        toast.warning("Key rotated", {
+                            line: `${updated} ${r.userFailures.length} couldn’t be re-synced. Details are in your notifications.`,
+                        });
+                    } else {
+                        toast.success("Key rotated", { line: updated });
+                    }
                 } else if (aioNote) {
-                    toast.success(`Key rotated - updated ${aioNote}`);
+                    toast.success("Key rotated", { line: `Updated ${aioNote}.` });
                 } else {
-                    toast.success("Vault entry updated");
+                    toast.success(`${payload.name} saved`);
                 }
             } else {
-                await api.createVaultEntry({ ...payload, secret: payload.secret ?? "" });
-                toast.success("Vault entry added");
+                const made = await api.createVaultEntry(payload as unknown as VaultEntryInput);
+                // "Add and test": its check runs straight away, and the answer is said with it.
+                let checked: { ok: boolean | null; message: string } | null = null;
+                if (opts.test) {
+                    try {
+                        checked = await api.testVaultEntry(made.id);
+                    } catch {
+                        checked = null;
+                    }
+                }
+                if (checked?.ok === false) {
+                    toast.warning(`${payload.name} added, but its check failed`, {
+                        line: checked.message,
+                    });
+                } else if (checked) {
+                    toast.success(`${payload.name} added`, { line: checked.message });
+                } else {
+                    toast.success(`${payload.name} added`);
+                }
+                // Land on its own tab, so what was just added is in view.
+                if (payload.category !== activeCategory) {
+                    setActiveCategory(payload.category);
+                }
             }
             setIsAddOpen(false);
             load();
         } catch (err) {
-            toast.error(readErrorMessage(err, "Failed to save vault entry"));
+            toast.error(readErrorMessage(err, "Could not save it"));
         } finally {
             setIsSaving(false);
         }
     };
 
-    const handleDelete = async (entry: VaultEntry) => {
-        if (
-            !confirm(
-                `Delete "${entry.name}"? It goes to the Trash on the Tasks page and can be restored for 30 days.`
-            )
-        ) {
+    // "I renewed it": the end date moves on one billing period; Undo puts it back.
+    const handleRenewed = async (entry: VaultEntry) => {
+        try {
+            const r = await api.markVaultRenewed(entry.id);
+            toast.success(`${entry.name} now ends ${shortDay(r.expiresAt)}`, {
+                actions: [
+                    {
+                        label: "Undo",
+                        onClick: async () => {
+                            try {
+                                await api.updateVaultEntry(entry.id, {
+                                    expiresAt: r.previousExpiresAt,
+                                });
+                                load();
+                            } catch (e) {
+                                toast.error(
+                                    e instanceof Error ? e.message : "Could not put the date back"
+                                );
+                            }
+                        },
+                    },
+                ],
+            });
+            load();
+        } catch (err) {
+            toast.error(readErrorMessage(err, "Could not move the date"));
+        }
+    };
+
+    // Test all: every entry that has a check, one after another, counting as it goes.
+    const checkable = useMemo(
+        () => allCostEntries.filter((e) => e.isActive && !isNote(e) && e.testType !== "manual"),
+        [allCostEntries]
+    );
+    const handleTestAll = async () => {
+        if (testAll || checkable.length === 0) {
             return;
         }
+        let failed = 0;
+        for (let i = 0; i < checkable.length; i++) {
+            setTestAll({ at: i + 1, of: checkable.length });
+            try {
+                const r = await api.testVaultEntry(checkable[i].id);
+                if (r.ok === false) {
+                    failed++;
+                }
+            } catch {
+                failed++;
+            }
+        }
+        setTestAll(null);
+        if (failed) {
+            toast.warning(`${checkable.length} checked`, {
+                line: `${failed} ${failed === 1 ? "is" : "are"} not working. ${failed === 1 ? "It is" : "They are"} under Needs a look.`,
+            });
+        } else {
+            toast.success(`${checkable.length} checked`, { line: "All working." });
+        }
+        load();
+    };
+
+    // The buttons ask twice (TwoStepButton, or the menu's "Delete?"), so by
+    // here it is decided; Undo brings the entry back from the Trash.
+    const handleDelete = async (entry: VaultEntry) => {
         try {
-            await api.deleteVaultEntry(entry.id);
-            toast.success("Deleted");
+            const res = await api.deleteVaultEntry(entry.id);
+            showDeletedWithUndo(`"${entry.name}"`, res?.trashId, load);
             load();
         } catch (err) {
             toast.error(readErrorMessage(err, "Failed to delete"));
@@ -1028,16 +962,16 @@ function VaultPageContent() {
         }
         setMovingToAddonsId(entry.id);
         try {
-            const { secret } = await api.revealVaultSecret(entry.id);
+            const { secret } = await api.revealVaultSecret(entry.id, "move");
             if (!(secret && /^https?:\/\//i.test(secret.trim()))) {
-                toast.error(
-                    "This entry's secret doesn't look like an addon manifest URL (must start with http:// or https://)"
-                );
+                toast.error("That isn’t an addon address", {
+                    line: "The secret has to be a link starting with http:// or https://.",
+                });
                 return;
             }
             await api.createAddon({ manifestUrl: secret.trim(), name: entry.name });
             await api.deleteVaultEntry(entry.id);
-            toast.success(`Moved "${entry.name}" to Addons`);
+            toast.success(`Moved ${entry.name} to Addons`);
             load();
         } catch (err) {
             toast.error(readErrorMessage(err, "Failed to move to Addons"));
@@ -1138,18 +1072,27 @@ function VaultPageContent() {
         }
     };
 
+    const hideSecret = (id: string) => {
+        window.clearTimeout(hideTimers.current[id]);
+        delete hideTimers.current[id];
+        setRevealed((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+        });
+    };
+
     const handleReveal = async (entry: VaultEntry) => {
         if (revealed[entry.id]) {
-            setRevealed((prev) => {
-                const next = { ...prev };
-                delete next[entry.id];
-                return next;
-            });
+            hideSecret(entry.id);
             return;
         }
         try {
             const result = await api.revealVaultSecret(entry.id);
             setRevealed((prev) => ({ ...prev, [entry.id]: result.secret }));
+            setRevealStamp((prev) => ({ ...prev, [entry.id]: Date.now() }));
+            window.clearTimeout(hideTimers.current[entry.id]);
+            hideTimers.current[entry.id] = window.setTimeout(() => hideSecret(entry.id), 30_000);
         } catch (err) {
             toast.error(readErrorMessage(err, "Failed to reveal secret"));
         }
@@ -1160,24 +1103,25 @@ function VaultPageContent() {
     // onRevealClick comment) - only when the field is still exactly the
     // placeholder-blank "leave empty to keep current" state, so it never
     // clobbers something the user already started typing to replace it with.
-    const handleRevealInEditForm = async () => {
-        if (!editingId || form.secret) {
-            return;
+    // The eye in the edit form's secret box: the secret on file, fetched only then.
+    const revealForForm = async (): Promise<string | null> => {
+        if (!editingEntry) {
+            return null;
         }
         try {
-            const result = await api.revealVaultSecret(editingId);
-            setForm((f) => ({ ...f, secret: result.secret }));
+            return (await api.revealVaultSecret(editingEntry.id)).secret;
         } catch (err) {
             toast.error(readErrorMessage(err, "Failed to reveal secret"));
+            return null;
         }
     };
 
-    // Copies the secret without requiring "Reveal" first - reuses whatever's
-    // already revealed on screen if present, otherwise fetches it quietly
-    // (never stores it into `revealed`, so the card stays masked).
+    // Copies the secret without requiring "Reveal" first, and never stores it
+    // into `revealed`, so the card stays masked. Always asked of the server,
+    // even when it is on screen already, so the key's History says Copied.
     const handleCopy = async (entry: VaultEntry) => {
         try {
-            const value = revealed[entry.id] ?? (await api.revealVaultSecret(entry.id)).secret;
+            const value = (await api.revealVaultSecret(entry.id, "copy")).secret;
             await copyToClipboard(value);
             toast.success("Copied to clipboard");
         } catch (err) {
@@ -1203,6 +1147,31 @@ function VaultPageContent() {
         }
     };
 
+    // v2: what needs you first, then the rest; Arrange moves, folds and hides
+    // the two sections and hides single entries (lib/arrange.tsx).
+    const { design } = usePageDesign();
+    const v2 = design === "v2" && !isTV;
+    const { viewMode } = useDefaultViewMode();
+    const [renderedAt] = useState(() => Date.now());
+    const sectionArrange = usePageArrangement(
+        "vault",
+        useMemo(() => VAULT_SECTIONS.map((x) => x.key), [])
+    );
+    const entryArrangeOwn = usePageArrangement(
+        "vault-items",
+        useMemo(() => allCostEntries.map((e) => e.id), [allCostEntries])
+    );
+    const classicArrange = usePageArrangement("vault-classic", CLASSIC_SECTION_KEYS);
+    const entryArrange = { ...entryArrangeOwn, arranging: sectionArrange.arranging };
+    const pageArrange = {
+        ...sectionArrange,
+        isDefault: sectionArrange.isDefault && entryArrangeOwn.isDefault,
+        reset: () => {
+            sectionArrange.reset();
+            entryArrangeOwn.reset();
+        },
+    };
+
     const filterOptions = [
         ...Object.entries(VAULT_UI_CATEGORY_LABELS).map(([key, label]) => ({
             count: categoryCounts[key] || 0,
@@ -1211,33 +1180,218 @@ function VaultPageContent() {
         })),
     ];
 
-    const renderEntryCard = (
+    // A note is not a key: no status, no test, no backup key, no billing.
+    const renderNoteCard = (
         entry: VaultEntry,
         dragHandleProps?: Record<string, unknown>,
         isDragging?: boolean
     ) => (
         <Card
             className={`flex h-full flex-col ${isDragging ? "scale-[1.01] shadow-lg shadow-primary/25" : ""}`}
+            data-vault-card=""
+            data-vault-note=""
             variant="bordered"
         >
+            <div className="mb-3 flex min-w-0 items-center gap-2">
+                {dragHandleProps && (
+                    <div
+                        {...dragHandleProps}
+                        className="-ml-1 shrink-0 cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
+                    >
+                        <Bars3Icon
+                            className="h-4 w-4"
+                            style={{ color: "var(--color-text-muted)" }}
+                        />
+                    </div>
+                )}
+                <div className="min-w-0">
+                    <h3
+                        className="break-words font-semibold"
+                        style={{ color: "var(--color-text)" }}
+                    >
+                        {entry.name}
+                    </h3>
+                    <p className="mt-0.5 text-xs" style={{ color: "var(--color-text-muted)" }}>
+                        {CATEGORY_LABELS[entry.category]}
+                    </p>
+                </div>
+            </div>
+            <div
+                className="mb-3 flex items-start justify-between gap-2 rounded-lg p-3"
+                style={{ background: "var(--color-subtle)" }}
+            >
+                <div className="min-w-0 flex-1">
+                    {revealed[entry.id] ? (
+                        <p
+                            className="whitespace-pre-wrap break-words text-sm"
+                            style={{ color: "var(--color-text)" }}
+                        >
+                            {revealed[entry.id]}
+                        </p>
+                    ) : (
+                        <code
+                            className="block truncate text-xs"
+                            style={{ color: "var(--color-text)" }}
+                        >
+                            ••••••••••••••••
+                        </code>
+                    )}
+                    {revealed[entry.id] && (
+                        <div
+                            aria-hidden="true"
+                            className="vault-reveal-line"
+                            key={revealStamp[entry.id] ?? 0}
+                        />
+                    )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                    {(() => {
+                        const btn = (
+                            <button
+                                aria-label="Copy to clipboard"
+                                onClick={() => handleCopy(entry)}
+                                style={{ color: "var(--color-text-muted)" }}
+                                title="Copy to clipboard"
+                                type="button"
+                            >
+                                <DocumentDuplicateIcon className="h-4 w-4" />
+                            </button>
+                        );
+                        return isTV ? (
+                            <TVFocusable onEnterPress={() => handleCopy(entry)}>{btn}</TVFocusable>
+                        ) : (
+                            btn
+                        );
+                    })()}
+                    {(() => {
+                        const btn = (
+                            <button
+                                aria-label={revealed[entry.id] ? "Hide value" : "Reveal value"}
+                                onClick={() => handleReveal(entry)}
+                                style={{ color: "var(--color-text-muted)" }}
+                                title={revealed[entry.id] ? "Hide value" : "Reveal value"}
+                                type="button"
+                            >
+                                {revealed[entry.id] ? (
+                                    <EyeSlashIcon className="h-4 w-4" />
+                                ) : (
+                                    <EyeIcon className="h-4 w-4" />
+                                )}
+                            </button>
+                        );
+                        return isTV ? (
+                            <TVFocusable onEnterPress={() => handleReveal(entry)}>
+                                {btn}
+                            </TVFocusable>
+                        ) : (
+                            btn
+                        );
+                    })()}
+                </div>
+            </div>
+            <div
+                className="mt-auto flex flex-wrap items-center gap-2 pt-2"
+                style={{ borderTop: "1px solid var(--color-surface-border)" }}
+            >
+                {(() => {
+                    const btn = (
+                        <button
+                            aria-label="Edit"
+                            className="rounded-lg p-2 transition-colors"
+                            onClick={() => openEditModal(entry)}
+                            style={{ background: "var(--color-surface-hover)" }}
+                            title="Edit"
+                            type="button"
+                        >
+                            <PencilIcon
+                                className="h-4 w-4"
+                                style={{ color: "var(--color-text)" }}
+                            />
+                        </button>
+                    );
+                    return isTV ? (
+                        <TVFocusable onEnterPress={() => openEditModal(entry)}>{btn}</TVFocusable>
+                    ) : (
+                        btn
+                    );
+                })()}
+                <VaultHistoryButton entryId={entry.id} name={entry.name} />
+                {(() => {
+                    // A remote cannot do a quick second press, so the TV keeps asking first.
+                    if (isTV) {
+                        return (
+                            <TVFocusable
+                                onEnterPress={() => {
+                                    if (
+                                        window.confirm(
+                                            `Delete "${entry.name}"? It goes to the Trash and can be restored for 30 days.`
+                                        )
+                                    ) {
+                                        handleDelete(entry);
+                                    }
+                                }}
+                            >
+                                <button
+                                    aria-label="Delete"
+                                    className="ml-auto rounded-lg p-2 transition-colors"
+                                    style={{ background: "var(--color-surface-hover)" }}
+                                    title="Delete"
+                                    type="button"
+                                >
+                                    <TrashIcon
+                                        className="h-4 w-4"
+                                        style={{ color: "var(--color-error)" }}
+                                    />
+                                </button>
+                            </TVFocusable>
+                        );
+                    }
+                    return (
+                        <TwoStepButton
+                            ariaLabel="Delete"
+                            className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-surface-hover p-2 text-sm transition-colors"
+                            icon={
+                                <TrashIcon
+                                    className="h-4 w-4"
+                                    style={{ color: "var(--color-error)" }}
+                                />
+                            }
+                            onConfirm={() => handleDelete(entry)}
+                            title="Delete"
+                        />
+                    );
+                })()}
+            </div>
+        </Card>
+    );
+
+    const renderKeyCard = (
+        entry: VaultEntry,
+        dragHandleProps?: Record<string, unknown>,
+        isDragging?: boolean
+    ) => (
+        <Card
+            className={`flex h-full flex-col ${isDragging ? "scale-[1.01] shadow-lg shadow-primary/25" : ""}`}
+            data-vault-card=""
+            variant="bordered"
+        >
+            <WorkLine on={testingId === entry.id} />
             <div className="mb-3 flex items-start justify-between">
                 <div className="flex min-w-0 items-center gap-2">
                     {dragHandleProps && (
-                        <button
-                            aria-label="Drag to reorder"
-                            type="button"
+                        <div
                             {...dragHandleProps}
-                            className="-ml-1 shrink-0 cursor-grab rounded border-0 bg-transparent p-0 p-1 hover:bg-surface-hover active:cursor-grabbing"
+                            className="-ml-1 shrink-0 cursor-grab rounded p-1 hover:bg-surface-hover active:cursor-grabbing"
                         >
                             <Bars3Icon
                                 className="h-4 w-4"
                                 style={{ color: "var(--color-text-muted)" }}
                             />
-                        </button>
+                        </div>
                     )}
                     <div className="min-w-0">
                         <h3
-                            className="truncate font-semibold"
+                            className="break-words font-semibold"
                             style={{ color: "var(--color-text)" }}
                         >
                             {entry.name}
@@ -1249,16 +1403,22 @@ function VaultPageContent() {
                     </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                    <StatusBadge entry={entry} />
-                    <ExpiryBadge entry={entry} />
+                    {isSnoozed(entry, renderedAt) && (
+                        <Badge size="sm" variant="neutral">
+                            Snoozed
+                        </Badge>
+                    )}
+                    <VaultStatusBadge judged={judgeEntry(entry, renderedAt)} />
                     {/* Only worth offering once the badge is actually alert-worthy
               (expired, or inside the warning window) and not already
               snoozed - a plain "12d left" badge has nothing to snooze. */}
                     {(() => {
-                        const days = daysUntil(entry.expiresAt);
+                        const days = daysUntil(entry.expiresAt, renderedAt);
                         const alertWorthy =
-                            days !== null && (days < 0 || days <= entry.notifyDaysBefore);
-                        if (!alertWorthy || isSnoozed(entry)) {
+                            days !== null &&
+                            !entry.autoRenew &&
+                            (days < 0 || days <= entry.notifyDaysBefore);
+                        if (!alertWorthy || isSnoozed(entry, renderedAt)) {
                             return null;
                         }
                         const btn = (
@@ -1287,13 +1447,23 @@ function VaultPageContent() {
                 className="mb-3 flex items-center justify-between gap-2 rounded-lg p-3"
                 style={{ background: "var(--color-subtle)" }}
             >
-                <code className="truncate text-xs" style={{ color: "var(--color-text)" }}>
-                    {revealed[entry.id] || "••••••••••••••••"}
-                </code>
+                <div className="min-w-0 flex-1">
+                    <code className="block truncate text-xs" style={{ color: "var(--color-text)" }}>
+                        {revealed[entry.id] || "••••••••••••••••"}
+                    </code>
+                    {revealed[entry.id] && (
+                        <div
+                            aria-hidden="true"
+                            className="vault-reveal-line"
+                            key={revealStamp[entry.id] ?? 0}
+                        />
+                    )}
+                </div>
                 <div className="flex shrink-0 items-center gap-2">
                     {(() => {
                         const btn = (
                             <button
+                                aria-label="Copy to clipboard"
                                 onClick={() => handleCopy(entry)}
                                 style={{ color: "var(--color-text-muted)" }}
                                 title="Copy to clipboard"
@@ -1340,6 +1510,48 @@ function VaultPageContent() {
                     {entry.lastCheckMessage}
                 </p>
             )}
+            {(() => {
+                // When it ends (or that it never does), unless the badge or the message already says so.
+                const j = judgeEntry(entry, renderedAt);
+                const said =
+                    j.need === "fix" ||
+                    !j.line ||
+                    j.line === entry.lastCheckMessage ||
+                    j.line === "Last check passed" ||
+                    j.line === "No automatic check";
+                return said ? null : (
+                    <p
+                        className={entry.lastCheckMessage ? "-mt-1.5 mb-3 text-xs" : "mb-3 text-xs"}
+                        style={{ color: "var(--color-text-muted)" }}
+                    >
+                        {j.line}
+                    </p>
+                );
+            })()}
+            {(usedBy[entry.id] || 0) > 0 && (
+                <div className="mb-3">
+                    <UsedByChip count={usedBy[entry.id]} entryId={entry.id} name={entry.name} />
+                </div>
+            )}
+            {canMarkRenewed(entry, renderedAt) &&
+                (() => {
+                    const btn = (
+                        <Button onClick={() => handleRenewed(entry)} size="sm" variant="primary">
+                            I renewed it
+                        </Button>
+                    );
+                    return (
+                        <div className="mb-3 flex flex-wrap gap-2">
+                            {isTV ? (
+                                <TVFocusable onEnterPress={() => handleRenewed(entry)}>
+                                    {btn}
+                                </TVFocusable>
+                            ) : (
+                                btn
+                            )}
+                        </div>
+                    );
+                })()}
 
             <DebridUsageBadge
                 entry={entry}
@@ -1464,30 +1676,467 @@ function VaultPageContent() {
                         btn
                     );
                 })()}
+                <VaultHistoryButton entryId={entry.id} name={entry.name} />
                 {(() => {
-                    const btn = (
-                        <button
-                            aria-label="Delete"
-                            className="ml-auto rounded-lg p-2 transition-colors"
-                            onClick={() => handleDelete(entry)}
-                            style={{ background: "var(--color-surface-hover)" }}
+                    // A remote cannot do a quick second press, so the TV keeps asking first.
+                    if (isTV) {
+                        return (
+                            <TVFocusable
+                                onEnterPress={() => {
+                                    if (
+                                        window.confirm(
+                                            `Delete "${entry.name}"? It goes to the Trash and can be restored for 30 days.`
+                                        )
+                                    ) {
+                                        handleDelete(entry);
+                                    }
+                                }}
+                            >
+                                <button
+                                    aria-label="Delete"
+                                    className="ml-auto rounded-lg p-2 transition-colors"
+                                    style={{ background: "var(--color-surface-hover)" }}
+                                    title="Delete"
+                                    type="button"
+                                >
+                                    <TrashIcon
+                                        className="h-4 w-4"
+                                        style={{ color: "var(--color-error)" }}
+                                    />
+                                </button>
+                            </TVFocusable>
+                        );
+                    }
+                    return (
+                        <TwoStepButton
+                            ariaLabel="Delete"
+                            className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-surface-hover p-2 text-sm transition-colors"
+                            icon={
+                                <TrashIcon
+                                    className="h-4 w-4"
+                                    style={{ color: "var(--color-error)" }}
+                                />
+                            }
+                            onConfirm={() => handleDelete(entry)}
                             title="Delete"
-                            type="button"
-                        >
-                            <TrashIcon
-                                className="h-4 w-4"
-                                style={{ color: "var(--color-error)" }}
-                            />
-                        </button>
-                    );
-                    return isTV ? (
-                        <TVFocusable onEnterPress={() => handleDelete(entry)}>{btn}</TVFocusable>
-                    ) : (
-                        btn
+                        />
                     );
                 })()}
             </div>
         </Card>
+    );
+
+    const renderEntryCard = (
+        entry: VaultEntry,
+        dragHandleProps?: Record<string, unknown>,
+        isDragging?: boolean
+    ) =>
+        isNote(entry)
+            ? renderNoteCard(entry, dragHandleProps, isDragging)
+            : renderKeyCard(entry, dragHandleProps, isDragging);
+
+    // Search and See all look across every kind at once; "Needs a look" keeps only what is failing or ending.
+    // A TV has no search row, so it keeps the tabs; an empty Vault keeps its own "add a key" page.
+    const showAll = seeAll && !isTV && total > 0;
+    const filtering = query.trim() !== "" || needOnly || showAll;
+    const needCount = allCostEntries.filter(
+        (e) => !isNote(e) && judgeEntry(e, renderedAt).need !== null
+    ).length;
+    const shownEntries = filtering
+        ? allCostEntries.filter(
+              (e) =>
+                  matchesSearch(e, query, CATEGORY_LABELS[e.category] || "") &&
+                  (!needOnly || (!isNote(e) && judgeEntry(e, renderedAt).need !== null))
+          )
+        : entries;
+    const testAllButton =
+        checkable.length > 0 ? (
+            <Button
+                disabled={!!testAll}
+                leftIcon={
+                    <ArrowPathIcon className={testAll ? "h-5 w-5 animate-spin" : "h-5 w-5"} />
+                }
+                onClick={handleTestAll}
+                variant="secondary"
+            >
+                {testAll ? `Testing ${testAll.at} of ${testAll.of}` : "Test all"}
+            </Button>
+        ) : null;
+
+    const classic = !(v2 || isTV);
+    const costSection =
+        trackedCount > 0 || lifetimeCount > 0 ? (
+            <>
+                <div className="mb-2 flex items-center justify-end">
+                    <label className="mr-2 text-muted text-xs" htmlFor="vault-cost-currency">
+                        Currency
+                    </label>
+                    {/* Explicit narrow width - the shared input-base class forces
+            width:100%, which stretched this three-letter selector across
+            the whole page. */}
+                    <select
+                        className="input-base rounded-lg px-2 py-1 text-xs"
+                        id="vault-cost-currency"
+                        onChange={(e) => handleCurrencyChange(e.target.value)}
+                        style={{ width: "6rem" }}
+                        title="Currency for all cost figures"
+                        value={currency}
+                    >
+                        {CURRENCY_OPTIONS.map((c) => (
+                            <option key={c} value={c}>
+                                {c}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+                <div className="mb-4 grid grid-cols-3 gap-2 sm:gap-4">
+                    {[
+                        {
+                            icon: <BanknotesIcon className="h-4 w-4 md:h-6 md:w-6" />,
+                            label: `Monthly Spend · ${trackedCount} service${trackedCount === 1 ? "" : "s"}`,
+                            value: fmtMoney(monthlyTotal),
+                        },
+                        {
+                            icon: <CreditCardIcon className="h-4 w-4 md:h-6 md:w-6" />,
+                            label: "Yearly",
+                            value: fmtMoney(monthlyTotal * 12),
+                        },
+                        {
+                            icon: <ClockIcon className="h-4 w-4 md:h-6 md:w-6" />,
+                            label:
+                                costPerHour == null ? "Per Hour Watched" : "Per Hour Watched (30d)",
+                            value: costPerHour == null ? "—" : fmtMoney(costPerHour),
+                        },
+                    ].map((s, i) => {
+                        const isPrimary = i % 2 === 0;
+                        return (
+                            <div
+                                className={`${NEBULA_GLASS_CLASS} flex min-w-0 items-center gap-2 p-2.5 sm:p-3 md:gap-4 md:p-5`}
+                                key={s.label}
+                                style={nebulaGlassStyle}
+                            >
+                                <NebulaGlassStripe />
+                                <div
+                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg md:h-11 md:w-11 md:rounded-xl"
+                                    style={{
+                                        background: isPrimary
+                                            ? "var(--color-primary-muted)"
+                                            : "var(--color-secondary-muted)",
+                                        color: isPrimary
+                                            ? "var(--color-primary)"
+                                            : "var(--color-secondary)",
+                                    }}
+                                >
+                                    {s.icon}
+                                </div>
+                                <div className="min-w-0">
+                                    <p className="truncate font-bold font-display text-base text-default leading-none sm:text-lg md:text-3xl">
+                                        {s.value}
+                                    </p>
+                                    <p className="mt-1 truncate text-[10px] text-muted md:text-sm">
+                                        {s.label}
+                                    </p>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+                {lifetimeCount > 0 && (
+                    <p className="-mt-2 mb-4 px-1 text-muted text-xs" data-vault-paid-once="">
+                        <span style={{ color: "var(--color-secondary)", fontWeight: 600 }}>
+                            {paidOnce > 0 ? `${fmtMoney(paidOnce)} paid once` : "Paid once"}
+                        </span>
+                        {" · "}
+                        {lifetimeCount} lifetime plan{lifetimeCount === 1 ? "" : "s"}, not counted
+                        in the totals above
+                    </p>
+                )}
+            </>
+        ) : null;
+    const renewalsSection =
+        trackedCount > 0 && upcomingRenewals.length > 0 ? (
+            <div className={`${NEBULA_GLASS_CLASS} mb-4 p-4 sm:p-5`} style={nebulaGlassStyle}>
+                <NebulaGlassStripe />
+                <button
+                    className="flex w-full items-center gap-2 text-left"
+                    onClick={() => setRenewalExpanded((v) => !v)}
+                    type="button"
+                >
+                    <CalendarDaysIcon
+                        className="h-5 w-5 shrink-0"
+                        style={{ color: "var(--color-primary)" }}
+                    />
+                    <h3 className="flex-1 font-semibold text-default text-sm">
+                        Next {FORECAST_WINDOW_DAYS} days: {fmtMoney(forecastTotal)} across{" "}
+                        {upcomingRenewals.length} renewal{upcomingRenewals.length === 1 ? "" : "s"}
+                    </h3>
+                    <ChevronDownIcon
+                        className="h-4 w-4 shrink-0 transition-transform"
+                        style={{
+                            color: "var(--color-text-muted)",
+                            transform: renewalExpanded ? "rotate(180deg)" : undefined,
+                        }}
+                    />
+                </button>
+                <Glide open={renewalExpanded}>
+                    <div
+                        className="mt-3 max-h-48 space-y-1.5 overflow-y-auto pt-3"
+                        style={{ borderTop: "1px solid var(--color-surface-border)" }}
+                    >
+                        {upcomingRenewals.map((r, i) => {
+                            const days = Math.max(
+                                0,
+                                Math.round((r.date.getTime() - Date.now()) / (1000 * 60 * 60 * 24))
+                            );
+                            return (
+                                <div
+                                    className="flex items-center justify-between py-1 text-xs"
+                                    key={`${r.entryId}-${i}`}
+                                >
+                                    <span className="truncate text-default">{r.name}</span>
+                                    <span className="ml-2 shrink-0 text-muted">
+                                        {days === 0 ? "today" : `in ${days}d`} ·{" "}
+                                        {fmtMoney(r.amount)}
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </Glide>
+            </div>
+        ) : null;
+    const entriesSection = (
+        <div
+            className={layoutMode === "nebula" && !v2 ? `${NEBULA_GLASS_CLASS} p-5` : ""}
+            style={layoutMode === "nebula" && !v2 ? nebulaGlassStyle : undefined}
+        >
+            {layoutMode === "nebula" && !v2 && <NebulaGlassStripe />}
+            {/* Typing on a remote is not worth it, so a TV keeps the tabs alone. */}
+            {!isTV && total > 0 && (
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                    <label className="vault-search">
+                        <MagnifyingGlassIcon className="h-4 w-4 shrink-0" />
+                        <input
+                            aria-label="Search the Vault"
+                            onChange={(e) => setQuery(e.target.value)}
+                            placeholder="Search the Vault"
+                            ref={searchRef}
+                            value={query}
+                        />
+                        <RecentSearches inputRef={searchRef} page="vault" value={query} />
+                        {query && (
+                            <button
+                                aria-label="Clear the search"
+                                className="shrink-0"
+                                onClick={() => setQuery("")}
+                                type="button"
+                            >
+                                <XMarkIcon className="h-4 w-4" />
+                            </button>
+                        )}
+                    </label>
+                    {/* See all and Needs a look take turns: while Needs a look is on, See all waits, and comes back when it goes off. */}
+                    <button
+                        aria-pressed={showAll && !needOnly}
+                        className={
+                            showAll && !needOnly
+                                ? "vault-need vault-see-all on"
+                                : "vault-need vault-see-all"
+                        }
+                        onClick={() => {
+                            if (needOnly) {
+                                setNeedOnly(false);
+                                setSeeAll(true);
+                            } else {
+                                setSeeAll(!seeAll);
+                            }
+                        }}
+                        type="button"
+                    >
+                        See all
+                    </button>
+                    {(needCount > 0 || needOnly) && (
+                        <button
+                            aria-pressed={needOnly}
+                            className={needOnly ? "vault-need on" : "vault-need"}
+                            onClick={() => setNeedOnly((on) => !on)}
+                            type="button"
+                        >
+                            Needs a look ({needCount})
+                        </button>
+                    )}
+                </div>
+            )}
+            {!filtering && (
+                <div className={v2 ? "mb-2 flex items-center gap-3" : "mb-5"}>
+                    <div className={v2 ? "min-w-0 flex-1" : ""}>
+                        <FilterTabsResponsive
+                            activeKey={activeCategory}
+                            enableDropTargets
+                            fill
+                            layoutId="vault-filter"
+                            onChange={setActiveCategory}
+                            options={filterOptions}
+                        />
+                    </div>
+                </div>
+            )}
+
+            {isLoading || (filtering && !allLoaded) ? (
+                <div className="py-16 text-center" style={{ color: "var(--color-text-muted)" }}>
+                    Loading vault...
+                </div>
+            ) : shownEntries.length === 0 && filtering ? (
+                <p
+                    className="py-10 text-center text-sm"
+                    style={{ color: "var(--color-text-muted)" }}
+                >
+                    {needOnly && !query.trim()
+                        ? "Nothing needs a look."
+                        : "Nothing in the Vault matches that."}
+                </p>
+            ) : shownEntries.length === 0 ? (
+                // Straight on the panel, like the empty states on Invitations,
+                // Addons and Groups - not a second bordered box inside it.
+                activeCategory === "note" ? (
+                    <EmptyState
+                        action={
+                            <Button onClick={openAddModal} variant="primary">
+                                Add a note
+                            </Button>
+                        }
+                        art="vault"
+                        line="Keep a recovery code, a PIN, a Wi-Fi password or anything else here. A note stays hidden until you press Reveal."
+                        title="No notes yet"
+                    />
+                ) : (
+                    <EmptyState
+                        action={
+                            <Button onClick={openAddModal} variant="primary">
+                                Add a key
+                            </Button>
+                        }
+                        art="vault"
+                        line={
+                            total > 0
+                                ? isTV
+                                    ? "Your other entries are on the other tabs."
+                                    : "Your other entries are on the other tabs. Press See all to see every one at once."
+                                : "Keep debrid, metadata and indexer keys here. SlickSync checks them and warns you before one runs out."
+                        }
+                        // A kind's tab with nothing in it names the tab and says where the rest are; a truly empty Vault says what it is for.
+                        title={
+                            total > 0
+                                ? `Nothing in ${CATEGORY_LABELS[activeCategory as VaultCategory] ?? "this tab"} yet`
+                                : "Nothing in the Vault yet"
+                        }
+                    />
+                )
+            ) : v2 ? (
+                <>
+                    <VaultV2
+                        arrange={sectionArrange}
+                        entries={shownEntries}
+                        entryArrange={entryArrange}
+                        labels={CATEGORY_LABELS}
+                        now={renderedAt}
+                        onCopy={handleCopy}
+                        onDelete={handleDelete}
+                        onDuplicate={handleDuplicate}
+                        onHistory={(entry) => setHistoryFor({ id: entry.id, name: entry.name })}
+                        onMoveToAddons={handleMoveToAddons}
+                        onOpen={openEditModal}
+                        onRenewed={handleRenewed}
+                        onReveal={handleReveal}
+                        onRotate={(entry) => {
+                            window.open(
+                                entry.dashboardUrl || undefined,
+                                "_blank",
+                                "noopener,noreferrer"
+                            );
+                            openEditModal(entry);
+                        }}
+                        onSnooze={handleSnooze}
+                        onTest={handleTest}
+                        revealed={revealed}
+                        revealStamp={revealStamp}
+                        testing={testingId}
+                        usedBy={usedBy}
+                        view={viewMode === "list" ? "list" : "grid"}
+                    />
+                    {/* History from a card's menu: beside that card, pointing at its menu button. */}
+                    <VaultHistoryPopup
+                        anchor={() => {
+                            if (!historyFor) {
+                                return null;
+                            }
+                            const label = `${historyFor.name} options`;
+                            const el = Array.from(
+                                document.querySelectorAll<HTMLElement>("[aria-label]")
+                            ).find((x) => x.getAttribute("aria-label") === label);
+                            return el?.getBoundingClientRect() ?? null;
+                        }}
+                        around={() => {
+                            if (!historyFor) {
+                                return null;
+                            }
+                            const label = `${historyFor.name} options`;
+                            const el = Array.from(
+                                document.querySelectorAll<HTMLElement>("[aria-label]")
+                            ).find((x) => x.getAttribute("aria-label") === label);
+                            return el?.closest<HTMLElement>("[data-v2-item]") ?? null;
+                        }}
+                        entryId={historyFor?.id ?? ""}
+                        name={historyFor?.name ?? ""}
+                        onClose={() => setHistoryFor(null)}
+                        open={!!historyFor}
+                    />
+                    <HiddenTray
+                        arrange={sectionArrange}
+                        extra={entryArrangeOwn.hidden.map((id) => ({
+                            id: `e:${id}`,
+                            label: allCostEntries.find((e) => e.id === id)?.name ?? "An entry",
+                            show: () => entryArrangeOwn.show(id),
+                        }))}
+                        labelOf={(key) =>
+                            `${VAULT_SECTIONS.find((x) => x.key === key)?.label ?? "Section"} (section)`
+                        }
+                        note="Hidden only here: entries keep working and keep their alerts. Tap one to bring it back."
+                    />
+                </>
+            ) : (
+                <>
+                    {!filtering && (
+                        <p className="mb-3 text-xs" style={{ color: "var(--color-text-muted)" }}>
+                            Drag the handle to reorder within a category, drop onto a category tab
+                            above to recategorize, or drop onto "Addons" in the sidebar to move it
+                            there.
+                        </p>
+                    )}
+                    <SortableContext
+                        items={shownEntries.map((e) => e.id)}
+                        strategy={rectSortingStrategy}
+                    >
+                        <StaggerContainer className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                            {shownEntries.map((entry) => (
+                                <StaggerItem key={entry.id}>
+                                    <SortableEntryCard
+                                        entry={entry}
+                                        onDelete={handleDelete}
+                                        onDuplicate={handleDuplicate}
+                                        onEdit={openEditModal}
+                                        onMoveToAddons={handleMoveToAddons}
+                                        onTest={handleTest}
+                                        plain={filtering}
+                                        renderEntryCard={renderEntryCard}
+                                    />
+                                </StaggerItem>
+                            ))}
+                        </StaggerContainer>
+                    </SortableContext>
+                </>
+            )}
+        </div>
     );
 
     return (
@@ -1498,13 +2147,19 @@ function VaultPageContent() {
             {layoutMode !== "nebula" && (
                 <Header
                     actions={
-                        <Button
-                            leftIcon={<PlusIcon className="h-5 w-5" />}
-                            onClick={openAddModal}
-                            variant="primary"
-                        >
-                            Add Entry
-                        </Button>
+                        <>
+                            {(v2 || classic) && (
+                                <ArrangeButton arrange={v2 ? sectionArrange : classicArrange} />
+                            )}
+                            {testAllButton}
+                            <Button
+                                leftIcon={<PlusIcon className="h-5 w-5" />}
+                                onClick={openAddModal}
+                                variant="primary"
+                            >
+                                Add Entry
+                            </Button>
+                        </>
                     }
                     subtitle={
                         isLoading ? "Loading..." : `${total} ${total === 1 ? "entry" : "entries"}`
@@ -1537,7 +2192,22 @@ function VaultPageContent() {
                                     </Button>
                                 );
                                 return isTV ? (
-                                    <TVFocusable onEnterPress={openAddModal}>{btn}</TVFocusable>
+                                    <div className="flex flex-wrap items-center justify-end gap-2">
+                                        {testAllButton && (
+                                            <TVFocusable onEnterPress={handleTestAll}>
+                                                {testAllButton}
+                                            </TVFocusable>
+                                        )}
+                                        <TVFocusable onEnterPress={openAddModal}>{btn}</TVFocusable>
+                                    </div>
+                                ) : v2 || classic ? (
+                                    <div className="flex flex-wrap items-center justify-end gap-2">
+                                        <ArrangeButton
+                                            arrange={v2 ? sectionArrange : classicArrange}
+                                        />
+                                        {testAllButton}
+                                        {btn}
+                                    </div>
                                 ) : (
                                     btn
                                 );
@@ -1550,654 +2220,76 @@ function VaultPageContent() {
                             title="Vault"
                         />
                     )}
-                    {/* Cost summary - only once at least one entry has a cost set. Debrid,
-          usenet, and every other category count equally; whatever you tagged
-          with a cost is in the total. Monthly and yearly-billed entries are
-          normalized before summing. */}
-                    {trackedCount > 0 && (
+                    {classic ? (
                         <>
-                            <div className="mb-2 flex items-center justify-end">
-                                <label
-                                    className="mr-2 text-muted text-xs"
-                                    htmlFor={`${accessibleFieldId1}-1`}
-                                >
-                                    Currency
-                                </label>
-                                {/* Explicit narrow width - the shared input-base class forces
-                width:100%, which stretched this three-letter selector across
-                the whole page. */}
-                                <select
-                                    className="input-base rounded-lg px-2 py-1 text-xs"
-                                    id={`${accessibleFieldId1}-1`}
-                                    onChange={(e) => handleCurrencyChange(e.target.value)}
-                                    style={{ width: "6rem" }}
-                                    title="Currency for all cost figures"
-                                    value={currency}
-                                >
-                                    {CURRENCY_OPTIONS.map((c) => (
-                                        <option key={c} value={c}>
-                                            {c}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div className="mb-4 grid grid-cols-3 gap-2 sm:gap-4">
-                                {[
-                                    {
-                                        icon: <BanknotesIcon className="h-4 w-4 md:h-6 md:w-6" />,
-                                        label: `Monthly Spend · ${trackedCount} service${trackedCount === 1 ? "" : "s"}`,
-                                        value: fmtMoney(monthlyTotal),
-                                    },
-                                    {
-                                        icon: <CreditCardIcon className="h-4 w-4 md:h-6 md:w-6" />,
-                                        label: "Yearly",
-                                        value: fmtMoney(monthlyTotal * 12),
-                                    },
-                                    {
-                                        icon: <ClockIcon className="h-4 w-4 md:h-6 md:w-6" />,
-                                        label:
-                                            costPerHour === null
-                                                ? "Per Hour Watched"
-                                                : "Per Hour Watched (30d)",
-                                        value: costPerHour === null ? "—" : fmtMoney(costPerHour),
-                                    },
-                                ].map((s, i) => {
-                                    const isPrimary = i % 2 === 0;
-                                    return (
-                                        <div
-                                            className={`${NEBULA_GLASS_CLASS} flex min-w-0 items-center gap-2 p-2.5 sm:p-3 md:gap-4 md:p-5`}
-                                            key={s.label}
-                                            style={nebulaGlassStyle}
-                                        >
-                                            <NebulaGlassStripe />
-                                            <div
-                                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg md:h-11 md:w-11 md:rounded-xl"
-                                                style={{
-                                                    background: isPrimary
-                                                        ? "var(--color-primary-muted)"
-                                                        : "var(--color-secondary-muted)",
-                                                    color: isPrimary
-                                                        ? "var(--color-primary)"
-                                                        : "var(--color-secondary)",
-                                                }}
-                                            >
-                                                {s.icon}
-                                            </div>
-                                            <div className="min-w-0">
-                                                <p className="truncate font-bold font-display text-base text-default leading-none sm:text-lg md:text-3xl">
-                                                    {s.value}
-                                                </p>
-                                                <p className="mt-1 truncate text-[10px] text-muted md:text-sm">
-                                                    {s.label}
-                                                </p>
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-
-                            {upcomingRenewals.length > 0 && (
-                                <div
-                                    className={`${NEBULA_GLASS_CLASS} mb-4 p-4 sm:p-5`}
-                                    style={nebulaGlassStyle}
-                                >
-                                    <NebulaGlassStripe />
-                                    <button
-                                        className="flex w-full items-center gap-2 text-left"
-                                        onClick={() => setRenewalExpanded((v) => !v)}
-                                        type="button"
+                            <ArrangeBar arrange={classicArrange} />
+                            {classicArrange.shown.map((id) => {
+                                const node =
+                                    id === "cost"
+                                        ? costSection
+                                        : id === "renewals"
+                                          ? renewalsSection
+                                          : id === "entries"
+                                            ? entriesSection
+                                            : null;
+                                // An empty section still has its place while arranging, as a dashed placeholder.
+                                if (!(node || classicArrange.arranging)) {
+                                    return null;
+                                }
+                                return (
+                                    <ArrangePanel
+                                        arrange={classicArrange}
+                                        emptyNote={
+                                            node
+                                                ? undefined
+                                                : `${CLASSIC_SECTION_LABELS[id] ?? "Section"} · shows when there is something in it`
+                                        }
+                                        id={id}
+                                        key={id}
+                                        label={CLASSIC_SECTION_LABELS[id] ?? "Section"}
+                                        ownHeading={false}
                                     >
-                                        <CalendarDaysIcon
-                                            className="h-5 w-5 shrink-0"
-                                            style={{ color: "var(--color-primary)" }}
-                                        />
-                                        <h3 className="flex-1 font-semibold text-default text-sm">
-                                            Next {FORECAST_WINDOW_DAYS} days:{" "}
-                                            {fmtMoney(forecastTotal)} across{" "}
-                                            {upcomingRenewals.length} renewal
-                                            {upcomingRenewals.length === 1 ? "" : "s"}
-                                        </h3>
-                                        <ChevronDownIcon
-                                            className="h-4 w-4 shrink-0 transition-transform"
-                                            style={{
-                                                color: "var(--color-text-muted)",
-                                                transform: renewalExpanded
-                                                    ? "rotate(180deg)"
-                                                    : undefined,
-                                            }}
-                                        />
-                                    </button>
-                                    {renewalExpanded && (
-                                        <div
-                                            className="mt-3 max-h-48 space-y-1.5 overflow-y-auto pt-3"
-                                            style={{
-                                                borderTop: "1px solid var(--color-surface-border)",
-                                            }}
-                                        >
-                                            {upcomingRenewals.map((r, i) => {
-                                                const days = Math.max(
-                                                    0,
-                                                    Math.round(
-                                                        (r.date.getTime() - Date.now()) /
-                                                            (1000 * 60 * 60 * 24)
-                                                    )
-                                                );
-                                                return (
-                                                    <div
-                                                        className="flex items-center justify-between py-1 text-xs"
-                                                        key={`${r.entryId}-${i}`}
-                                                    >
-                                                        <span className="truncate text-default">
-                                                            {r.name}
-                                                        </span>
-                                                        <span className="ml-2 shrink-0 text-muted">
-                                                            {days === 0 ? "today" : `in ${days}d`} ·{" "}
-                                                            {fmtMoney(r.amount)}
-                                                        </span>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-                                </div>
-                            )}
+                                        {node}
+                                    </ArrangePanel>
+                                );
+                            })}
+                            <HiddenTray
+                                arrange={classicArrange}
+                                labelOf={(key) =>
+                                    `${CLASSIC_SECTION_LABELS[key] ?? "Section"} (section)`
+                                }
+                            />
+                        </>
+                    ) : (
+                        <>
+                            {costSection}
+                            {renewalsSection}
+                            {v2 && <ArrangeBar arrange={pageArrange} />}
+                            {entriesSection}
                         </>
                     )}
-
-                    <div className="interface-management-content">
-                        {layoutMode === "nebula" && <NebulaGlassStripe />}
-                        <div className="mb-5">
-                            <FilterTabsResponsive
-                                activeKey={activeCategory}
-                                enableDropTargets
-                                fill
-                                layoutId="vault-filter"
-                                onChange={setActiveCategory}
-                                options={filterOptions}
-                            />
-                        </div>
-
-                        {isLoading ? (
-                            <div
-                                className="py-16 text-center"
-                                style={{ color: "var(--color-text-muted)" }}
-                            >
-                                Loading vault...
-                            </div>
-                        ) : entries.length === 0 ? (
-                            <EmptyState
-                                action={
-                                    <Button onClick={openAddModal} variant="primary">
-                                        Add your first entry
-                                    </Button>
-                                }
-                                description="Keep track of accounts, renewal dates, and credentials, with a reminder before anything expires."
-                                icon={<ShieldCheckIcon className="h-6 w-6" />}
-                                title="Everything important, in one place"
-                            />
-                        ) : (
-                            <>
-                                <p
-                                    className="mb-3 text-xs"
-                                    style={{ color: "var(--color-text-muted)" }}
-                                >
-                                    Drag the handle to reorder within a category, drop onto a
-                                    category tab above to recategorize, or drop onto "Addons" in the
-                                    sidebar to move it there.
-                                </p>
-                                <SortableContext
-                                    items={entries.map((e) => e.id)}
-                                    strategy={rectSortingStrategy}
-                                >
-                                    <StaggerContainer className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                                        {entries.map((entry) => (
-                                            <StaggerItem key={entry.id}>
-                                                <SortableEntryCard
-                                                    entry={entry}
-                                                    onDelete={handleDelete}
-                                                    onEdit={openEditModal}
-                                                    onMoveToAddons={handleMoveToAddons}
-                                                    onTest={handleTest}
-                                                    renderEntryCard={renderEntryCard}
-                                                />
-                                            </StaggerItem>
-                                        ))}
-                                    </StaggerContainer>
-                                </SortableContext>
-                            </>
-                        )}
-                    </div>
                 </div>
             </div>
 
-            {/* Add/Edit Modal */}
+            {/* Add / edit: pick what it is, then only what that kind has (components/vault/VaultEntryForm). */}
             <Modal
+                ariaLabel={editingEntry ? `Edit ${editingEntry.name}` : "Add to the Vault"}
                 isOpen={isAddOpen}
                 onClose={() => setIsAddOpen(false)}
                 size="lg"
-                title={editingId ? "Edit Vault Entry" : "Add Vault Entry"}
             >
-                <div className="space-y-4">
-                    {arrivedViaAlert && form.dashboardUrl && (
-                        <button
-                            className="flex w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left transition-colors"
-                            onClick={() =>
-                                window.open(form.dashboardUrl, "_blank", "noopener,noreferrer")
-                            }
-                            style={{
-                                background: "var(--color-primaryMuted)",
-                                border: "1px solid var(--color-primary)",
-                            }}
-                            type="button"
-                        >
-                            <span
-                                className="font-medium text-sm"
-                                style={{ color: "var(--color-primary)" }}
-                            >
-                                Get the new value from the provider, then paste it below
-                            </span>
-                            <ArrowTopRightOnSquareIcon
-                                className="h-4 w-4 shrink-0"
-                                style={{ color: "var(--color-primary)" }}
-                            />
-                        </button>
-                    )}
-                    <Input
-                        label="Name"
-                        onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                        placeholder="e.g. Newshosting account"
-                        value={form.name}
-                    />
-
-                    <div>
-                        <label
-                            className="mb-2 block font-medium text-sm"
-                            htmlFor={`${fieldId1}-2`}
-                            style={{ color: "var(--color-text-muted)" }}
-                        >
-                            Category
-                        </label>
-                        <select
-                            className="w-full rounded-xl px-4 py-3 focus:outline-none"
-                            id={`${fieldId1}-2`}
-                            onChange={(e) => handleCategoryChange(e.target.value as VaultCategory)}
-                            style={{
-                                background: "var(--color-surface-hover)",
-                                border: "1px solid var(--color-surface-border)",
-                                color: "var(--color-text)",
-                            }}
-                            value={form.category}
-                        >
-                            {Object.entries(VAULT_UI_CATEGORY_LABELS).map(([key, label]) => (
-                                <option key={key} value={key}>
-                                    {label}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-
-                    {categoryFieldMode(form.category) === "credentials" && (
-                        <>
-                            <p
-                                className="-mt-2 text-xs"
-                                style={{ color: "var(--color-text-muted)" }}
-                            >
-                                Stored credentials are validated by logging into{" "}
-                                {form.category === "nuvio" ? "Nuvio" : "Stremio"} directly when you
-                                hit Test.
-                            </p>
-                            <Input
-                                label="Email or Username"
-                                onChange={(e) =>
-                                    setForm((f) => ({ ...f, provider: e.target.value }))
-                                }
-                                placeholder="you@example.com"
-                                value={form.provider}
-                            />
-                            <Input
-                                label={
-                                    editingId
-                                        ? "Password (leave blank to keep current)"
-                                        : "Password"
-                                }
-                                onChange={(e) => setForm((f) => ({ ...f, secret: e.target.value }))}
-                                onRevealClick={editingId ? handleRevealInEditForm : undefined}
-                                placeholder={editingId ? "••••••••" : "Account password"}
-                                type="password"
-                                value={form.secret}
-                            />
-                        </>
-                    )}
-
-                    {categoryFieldMode(form.category) === "indexer" && (
-                        <>
-                            <Input
-                                label="Newznab URL"
-                                onChange={(e) =>
-                                    setForm((f) => ({ ...f, testUrl: e.target.value }))
-                                }
-                                placeholder="https://indexer.example.com"
-                                value={form.testUrl}
-                            />
-                            <Input
-                                label={
-                                    editingId ? "API Key (leave blank to keep current)" : "API Key"
-                                }
-                                onChange={(e) => setForm((f) => ({ ...f, secret: e.target.value }))}
-                                onRevealClick={editingId ? handleRevealInEditForm : undefined}
-                                placeholder={editingId ? "••••••••" : "Indexer API key"}
-                                type="password"
-                                value={form.secret}
-                            />
-                        </>
-                    )}
-
-                    {categoryFieldMode(form.category) === "provider" && (
-                        <>
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                <Input
-                                    label="Host"
-                                    onChange={(e) =>
-                                        setForm((f) => ({ ...f, testHost: e.target.value }))
-                                    }
-                                    placeholder="news.example.com"
-                                    value={form.testHost}
-                                />
-                                <Input
-                                    label="Port"
-                                    onChange={(e) =>
-                                        setForm((f) => ({ ...f, testPort: e.target.value }))
-                                    }
-                                    placeholder="563"
-                                    value={form.testPort}
-                                />
-                            </div>
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                <Input
-                                    label="Username"
-                                    onChange={(e) =>
-                                        setForm((f) => ({ ...f, secretUsername: e.target.value }))
-                                    }
-                                    placeholder="Account username"
-                                    value={form.secretUsername}
-                                />
-                                <Input
-                                    label={
-                                        editingId
-                                            ? "Password (leave blank to keep current)"
-                                            : "Password"
-                                    }
-                                    onChange={(e) =>
-                                        setForm((f) => ({ ...f, secret: e.target.value }))
-                                    }
-                                    onRevealClick={editingId ? handleRevealInEditForm : undefined}
-                                    placeholder={editingId ? "••••••••" : "Account password"}
-                                    type="password"
-                                    value={form.secret}
-                                />
-                            </div>
-                            <div
-                                className="flex items-center justify-between rounded-xl p-3"
-                                style={{ background: "var(--color-subtle)" }}
-                            >
-                                <span className="text-sm" style={{ color: "var(--color-text)" }}>
-                                    Use SSL
-                                </span>
-                                <ToggleSwitch
-                                    checked={form.testSsl}
-                                    onChange={() => setForm((f) => ({ ...f, testSsl: !f.testSsl }))}
-                                />
-                            </div>
-                            <Input
-                                label="Data cap in GB (optional)"
-                                onChange={(e) =>
-                                    setForm((f) => ({ ...f, testDataCap: e.target.value }))
-                                }
-                                placeholder="Leave blank for no cap"
-                                value={form.testDataCap}
-                            />
-                        </>
-                    )}
-
-                    {categoryFieldMode(form.category) === "generic" && (
-                        <>
-                            <Input
-                                label="Provider (optional)"
-                                onChange={(e) =>
-                                    setForm((f) => ({ ...f, provider: e.target.value }))
-                                }
-                                placeholder="e.g. Newshosting, Real-Debrid"
-                                value={form.provider}
-                            />
-                            <Input
-                                label="Secret label"
-                                onChange={(e) =>
-                                    setForm((f) => ({ ...f, secretLabel: e.target.value }))
-                                }
-                                placeholder="API Key"
-                                value={form.secretLabel}
-                            />
-                            <Input
-                                label={
-                                    editingId ? "Secret (leave blank to keep current)" : "Secret"
-                                }
-                                onChange={(e) => setForm((f) => ({ ...f, secret: e.target.value }))}
-                                onRevealClick={editingId ? handleRevealInEditForm : undefined}
-                                placeholder={
-                                    editingId ? "••••••••" : "Paste API key / password / token"
-                                }
-                                type="password"
-                                value={form.secret}
-                            />
-
-                            {form.category === "ai" ? (
-                                // No automated checker exists for an LLM key (unlike the other
-                                // generic-mode categories) - these two feed natural-language
-                                // Catalogs (server/utils/nlCatalog.js) directly instead of a
-                                // check config. Both optional: blank means OpenAI's default
-                                // endpoint + a small fast model.
-                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                    <Input
-                                        label="API base URL (optional)"
-                                        onChange={(e) =>
-                                            setForm((f) => ({ ...f, aiBaseUrl: e.target.value }))
-                                        }
-                                        placeholder="https://api.openai.com/v1"
-                                        value={form.aiBaseUrl}
-                                    />
-                                    <Input
-                                        label="Model (optional)"
-                                        onChange={(e) =>
-                                            setForm((f) => ({ ...f, aiModel: e.target.value }))
-                                        }
-                                        placeholder="gpt-4o-mini"
-                                        value={form.aiModel}
-                                    />
-                                </div>
-                            ) : (
-                                <>
-                                    <div>
-                                        <label
-                                            className="mb-2 block font-medium text-sm"
-                                            htmlFor={`${fieldId1}-3`}
-                                            style={{ color: "var(--color-text-muted)" }}
-                                        >
-                                            Active check
-                                        </label>
-                                        <select
-                                            className="w-full rounded-xl px-4 py-3 focus:outline-none"
-                                            id={`${fieldId1}-3`}
-                                            onChange={(e) =>
-                                                setForm((f) => ({
-                                                    ...f,
-                                                    testType: e.target.value as VaultTestType,
-                                                }))
-                                            }
-                                            style={{
-                                                background: "var(--color-surface-hover)",
-                                                border: "1px solid var(--color-surface-border)",
-                                                color: "var(--color-text)",
-                                            }}
-                                            value={form.testType}
-                                        >
-                                            {Object.entries(TEST_TYPE_LABELS).map(
-                                                ([key, label]) => (
-                                                    <option key={key} value={key}>
-                                                        {label}
-                                                    </option>
-                                                )
-                                            )}
-                                        </select>
-                                    </div>
-
-                                    {(form.testType === "generic_http" ||
-                                        form.testType === "newznab_caps") && (
-                                        <Input
-                                            label="Test URL"
-                                            onChange={(e) =>
-                                                setForm((f) => ({ ...f, testUrl: e.target.value }))
-                                            }
-                                            placeholder="https://..."
-                                            value={form.testUrl}
-                                        />
-                                    )}
-                                    {form.testType === "tcp_reachability" && (
-                                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                            <Input
-                                                label="Host"
-                                                onChange={(e) =>
-                                                    setForm((f) => ({
-                                                        ...f,
-                                                        testHost: e.target.value,
-                                                    }))
-                                                }
-                                                placeholder="news.example.com"
-                                                value={form.testHost}
-                                            />
-                                            <Input
-                                                label="Port"
-                                                onChange={(e) =>
-                                                    setForm((f) => ({
-                                                        ...f,
-                                                        testPort: e.target.value,
-                                                    }))
-                                                }
-                                                placeholder="563"
-                                                value={form.testPort}
-                                            />
-                                        </div>
-                                    )}
-                                </>
-                            )}
-                        </>
-                    )}
-
-                    <Input
-                        label={
-                            form.category === "aiostreams"
-                                ? "UUID (optional)"
-                                : "Dashboard URL (optional)"
-                        }
-                        onChange={(e) => setForm((f) => ({ ...f, dashboardUrl: e.target.value }))}
-                        placeholder={
-                            form.category === "aiostreams"
-                                ? "e.g. 00000000-0000-4000-8000-000000000000"
-                                : "https://provider.com/dashboard"
-                        }
-                        value={form.dashboardUrl}
-                    />
-
-                    <div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <Input
-                                id={`${accessibleFieldId1}-2`}
-                                label="Cost (optional)"
-                                onChange={(e) => setForm((f) => ({ ...f, cost: e.target.value }))}
-                                placeholder="e.g. 5.00"
-                                type="number"
-                                value={form.cost}
-                            />
-                            <div>
-                                <label
-                                    className="mb-2 block font-medium text-sm"
-                                    htmlFor={`${accessibleFieldId1}-2`}
-                                    style={{ color: "var(--color-text-muted)" }}
-                                >
-                                    Billed
-                                </label>
-                                <div className="flex gap-2">
-                                    <Button
-                                        onClick={() =>
-                                            setForm((f) => ({ ...f, costCycle: "monthly" }))
-                                        }
-                                        size="sm"
-                                        type="button"
-                                        variant={
-                                            form.costCycle === "monthly" ? "primary" : "secondary"
-                                        }
-                                    >
-                                        Monthly
-                                    </Button>
-                                    <Button
-                                        onClick={() =>
-                                            setForm((f) => ({ ...f, costCycle: "yearly" }))
-                                        }
-                                        size="sm"
-                                        type="button"
-                                        variant={
-                                            form.costCycle === "yearly" ? "primary" : "secondary"
-                                        }
-                                    >
-                                        Yearly
-                                    </Button>
-                                </div>
-                            </div>
-                        </div>
-                        <p className="mt-1.5 text-xs" style={{ color: "var(--color-text-muted)" }}>
-                            Feeds the cost/hour summary at the top of the Vault. Set the currency
-                            there.
-                        </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <Input
-                            label="Expires on (optional)"
-                            onChange={(e) => setForm((f) => ({ ...f, expiresAt: e.target.value }))}
-                            type="date"
-                            value={form.expiresAt}
-                        />
-                        <Input
-                            label="Notify days before"
-                            onChange={(e) =>
-                                setForm((f) => ({ ...f, notifyDaysBefore: e.target.value }))
-                            }
-                            type="number"
-                            value={form.notifyDaysBefore}
-                        />
-                    </div>
-
-                    <div className="flex gap-3 pt-2">
-                        <button
-                            className="flex-1 rounded-xl py-3 font-medium text-sm transition-colors"
-                            onClick={() => setIsAddOpen(false)}
-                            style={{
-                                background: "var(--color-surface-hover)",
-                                color: "var(--color-text)",
-                            }}
-                            type="button"
-                        >
-                            Cancel
-                        </button>
-                        <Button
-                            className="flex-1"
-                            isLoading={isSaving}
-                            onClick={handleSave}
-                            variant="primary"
-                        >
-                            {editingId ? "Save Changes" : "Add Entry"}
-                        </Button>
-                    </div>
-                </div>
+                <VaultEntryForm
+                    arrivedViaAlert={arrivedViaAlert}
+                    currency={currency}
+                    editing={editingEntry}
+                    key={formKey}
+                    onCancel={() => setIsAddOpen(false)}
+                    onRevealSecret={editingEntry ? revealForForm : undefined}
+                    onSubmit={handleSubmit}
+                    planOffer={planOffer}
+                    saving={isSaving}
+                    startWith={startWith}
+                />
             </Modal>
         </Wrapper>
     );

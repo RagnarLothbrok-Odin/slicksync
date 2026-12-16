@@ -19,6 +19,18 @@
 
 const { fetchMetadata } = require("./notify");
 const { buildStremioLinks, buildNuvioAppUrl } = require("./appLinks");
+const { profileName, latestProfileLabels } = require("./profileLabels");
+
+const isStremio = (providerType) => (providerType || "stremio") === "stremio";
+
+/** A Nuvio or Stremio card's profile: the one its history row says watched that title. */
+function profileOf(user, row) {
+    const name =
+        user.providerType === "nuvio" || isStremio(user.providerType)
+            ? profileName(row.profileLabel)
+            : null;
+    return name ? { profileLabel: name } : {};
+}
 
 /**
  * Given the season/episode of the last-watched episode and the show's full
@@ -39,6 +51,12 @@ function findNextEpisode(allEpisodes, lastSeason, lastEpisode) {
     }
 
     return allEpisodes[lastIndex + 1];
+}
+
+/** An episode whose air date is still ahead. No date at all counts as aired - better offered than lost. */
+function hasAired(episode, now = Date.now()) {
+    const at = Date.parse(episode?.released || "");
+    return !Number.isFinite(at) || at <= now;
 }
 
 // Minimum position (2 min in) and completion ceiling (92%) for a session to
@@ -127,17 +145,7 @@ function placeAbsoluteEpisode(metadata, season, episode) {
  * must be for the SAME episode as `videoId` (WatchSession is one reused row
  * per show, so its lastPosition belongs to whatever episode videoId says).
  */
-async function getResumeState(prisma, accountId, userId, itemId, videoId) {
-    let session = null;
-    try {
-        session = await prisma.watchSession.findUnique({
-            select: { lastPosition: true, totalDuration: true, videoId: true },
-            where: { accountId_userId_itemId: { accountId, itemId, userId } },
-        });
-    } catch {
-        // Unavailable optional records leave the current result in place.
-    }
-
+function resumeStateOf(session, videoId) {
     if (!(session?.lastPosition && session.totalDuration)) {
         return { inProgress: false, progressPercent: null };
     }
@@ -147,7 +155,204 @@ async function getResumeState(prisma, accountId, userId, itemId, videoId) {
 
     const ratio = session.lastPosition / session.totalDuration;
     const inProgress = session.lastPosition >= RESUME_MIN_POSITION_MS && ratio < RESUME_MAX_RATIO;
-    return { inProgress, progressPercent: Math.round(ratio * 100) };
+    return {
+        durationMs: session.totalDuration,
+        inProgress,
+        // Where they stopped and how long it is, for the card's "Stopped at 54:00 of 1:00:00".
+        positionMs: session.lastPosition,
+        progressPercent: Math.round(ratio * 100),
+        remainingMinutes: Math.max(
+            1,
+            Math.round((session.totalDuration - session.lastPosition) / 60_000)
+        ),
+    };
+}
+
+// Where each person left off, for many titles at once: rows of
+// { userId, itemId, videoId }, answered in the same order. One read per few
+// hundred titles. It used to be one findUnique per title, which Prisma folds
+// into a single query with an OR term per title - every movie anyone watched
+// in the last 120 days, so on a big household thousands of terms that SQLite
+// took 50 seconds over (measured: 4,000 movies, 49.5 s for that one query).
+const RESUME_READ_CHUNK = 500;
+async function getResumeStates(prisma, accountId, rows) {
+    const sessions = new Map();
+    const keyOf = (userId, itemId) => `${userId}\u0000${itemId}`;
+    const userIds = [...new Set(rows.map((r) => r.userId))];
+    const itemIds = [...new Set(rows.map((r) => r.itemId))];
+    try {
+        for (let i = 0; i < itemIds.length; i += RESUME_READ_CHUNK) {
+            const found = await prisma.watchSession.findMany({
+                select: {
+                    episode: true,
+                    itemId: true,
+                    lastPosition: true,
+                    season: true,
+                    startTime: true,
+                    totalDuration: true,
+                    userId: true,
+                    videoId: true,
+                },
+                where: {
+                    accountId,
+                    itemId: { in: itemIds.slice(i, i + RESUME_READ_CHUNK) },
+                    userId: { in: userIds },
+                },
+            });
+            for (const s of found) {
+                sessions.set(keyOf(s.userId, s.itemId), s);
+            }
+        }
+    } catch {
+        return rows.map(() => ({ inProgress: false, progressPercent: null }));
+    }
+    const cleared = await clearedResumes(prisma, accountId, [...sessions.values()]);
+    return rows.map((r) => {
+        const s = sessions.get(keyOf(r.userId, r.itemId));
+        // Removed from Continue Watching in an AIOStreams app: not resumed, and
+        // not finished either - a show stays on that episode.
+        if (s && cleared.has(s) && (!r.videoId || s.videoId === r.videoId)) {
+            return { cleared: true, inProgress: false, progressPercent: null };
+        }
+        return resumeStateOf(s, r.videoId);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Resume points cleared in an AIOStreams app
+//
+// "Remove from Continue Watching" in an app on AIOStreams sends a dismissal
+// (utils/watchState.js), and the protocol asks for the resume point to be
+// cleared and nothing else: what was watched stays watched. The position
+// itself belongs to the person's other apps' record (WatchSession, written by
+// the library poll), so it is not touched; each place that reads a resume
+// point from it - this row, SlickTrax's row, what AIOStreams reads back, the
+// episode picker - leaves it out instead. A viewing of that video that starts
+// afterwards brings its resume point back, and the clearing is forgotten.
+
+const CLEARED_RESUME_DAYS = 120; // Continue Watching's own window
+
+/** Whether a clearing is for this session's video: the movie, or that episode. */
+function sameVideo(d, s) {
+    if (d.videoId === d.itemId) {
+        return !s.videoId || s.videoId === s.itemId;
+    }
+    if (s.videoId && s.videoId === d.videoId) {
+        return true;
+    }
+    return (
+        d.season != null && d.episode != null && s.season === d.season && s.episode === d.episode
+    );
+}
+
+/**
+ * Which of these WatchSession rows hold a resume point that was cleared since
+ * (rows need userId, itemId, videoId, season, episode, startTime). A Set of
+ * the rows themselves.
+ */
+async function clearedResumes(prisma, accountId, sessions) {
+    const out = new Set();
+    const held = sessions.filter((s) => s?.lastPosition);
+    if (!(held.length && prisma.resumeDismissal?.findMany)) {
+        return out;
+    }
+    let rows;
+    try {
+        rows = await prisma.resumeDismissal.findMany({
+            where: {
+                accountId: accountId || "default",
+                itemId: { in: [...new Set(held.map((s) => s.itemId))] },
+                userId: { in: [...new Set(held.map((s) => s.userId))] },
+            },
+        });
+    } catch {
+        return out;
+    }
+    if (!rows.length) {
+        return out;
+    }
+    const over = [];
+    for (const s of held) {
+        const d = rows.find(
+            (r) => r.userId === s.userId && r.itemId === s.itemId && sameVideo(r, s)
+        );
+        if (!d) {
+            continue;
+        }
+        const startedAt = s.startTime ? new Date(s.startTime).getTime() : 0;
+        // A viewing stays open a while after it stops, so playing it again
+        // straight away carries on the same row: its position moving from where
+        // it was cleared counts as a new viewing too.
+        const moved =
+            d.position != null &&
+            s.lastPosition != null &&
+            Number(s.lastPosition) !== Number(d.position);
+        if (startedAt > new Date(d.at).getTime() || moved) {
+            over.push(d.id);
+        } else {
+            out.add(s);
+        }
+    }
+    if (over.length) {
+        prisma.resumeDismissal.deleteMany({ where: { id: { in: over } } }).catch(() => undefined);
+    }
+    return out;
+}
+
+/** Record that someone cleared a video's resume point in an AIOStreams app, at `at`. */
+async function clearResume(
+    prisma,
+    accountId,
+    userId,
+    { itemId, videoId, season = null, episode = null, at = new Date() }
+) {
+    const accountIdValue = accountId || "default";
+    // Where it was cleared, so playing it again before that viewing closes can
+    // be told apart from the row merely being written again (clearedResumes).
+    let position = null;
+    try {
+        const [s] = await prisma.watchSession.findMany({
+            select: {
+                episode: true,
+                itemId: true,
+                lastPosition: true,
+                season: true,
+                videoId: true,
+            },
+            take: 1,
+            where: { accountId: accountIdValue, itemId, userId },
+        });
+        if (s && s.lastPosition != null && sameVideo({ episode, itemId, season, videoId }, s)) {
+            position = s.lastPosition;
+        }
+    } catch {
+        /* the start time alone still decides */
+    }
+    await prisma.resumeDismissal.upsert({
+        create: {
+            accountId: accountIdValue,
+            at,
+            episode,
+            itemId,
+            position,
+            season,
+            userId,
+            videoId,
+        },
+        update: { at, episode, itemId, position, season },
+        where: { accountId_userId_videoId: { accountId: accountIdValue, userId, videoId } },
+    });
+    invalidateContinueWatching(accountIdValue);
+    // Past Continue Watching's window there is nothing left to resume.
+    prisma.resumeDismissal
+        .deleteMany({
+            where: {
+                accountId: accountIdValue,
+                at: { lt: new Date(Date.now() - CLEARED_RESUME_DAYS * 86_400_000) },
+                userId,
+            },
+        })
+        .catch(() => undefined);
 }
 
 /**
@@ -181,8 +386,14 @@ function invalidateContinueWatching(accountId) {
     }
 }
 
-async function getContinueWatching(prisma, accountId, limit = 8, userId = null) {
-    const key = `${accountId || "default"}:${limit}:${userId || "household"}`;
+// `userId` narrows the row to one person - their own portal Home. It is part of
+// the key (so one person's row is never handed to another) and is applied to
+// the history read itself, before the limit: capped afterwards, a quiet
+// member's row would be whatever of the household's newest shows happened to
+// be theirs, usually nothing.
+async function getContinueWatching(prisma, accountId, limit = 8, scope = {}) {
+    const userId = typeof scope === "string" ? scope : scope.userId;
+    const key = `${accountId || "default"}:${limit}${userId ? `:u:${userId}` : ""}`;
     const hit = cwMemo.get(key);
     if (hit && Date.now() - hit.at < CW_MEMO_TTL_MS) {
         return hit.value;
@@ -207,10 +418,9 @@ async function getContinueWatching(prisma, accountId, limit = 8, userId = null) 
     return promise;
 }
 
-async function computeContinueWatching(prisma, accountId, limit = 8, userId = null) {
-    // Filter before selecting candidates or applying limits, and keep personal
-    // results in their own cache entry so household traffic cannot replace them.
+async function computeContinueWatching(prisma, accountId, limit = 8, onlyUserId = null) {
     const accountIdValue = accountId || "default";
+    const ofPerson = onlyUserId ? { userId: onlyUserId } : {};
     const { resolveOmdbKeyForAccount } = require("./listImport");
     const omdbApiKey = await resolveOmdbKeyForAccount(prisma, accountIdValue);
 
@@ -220,11 +430,7 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
     const since = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000); // 120 days
     const rows = await prisma.episodeWatchHistory.findMany({
         orderBy: { watchedAt: "desc" },
-        where: {
-            accountId: accountIdValue,
-            ...(userId ? { userId } : {}),
-            watchedAt: { gte: since },
-        },
+        where: { accountId: accountIdValue, ...ofPerson, watchedAt: { gte: since } },
     });
 
     const latestPerShow = new Map();
@@ -241,10 +447,14 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
     });
     const userMap = new Map(users.map((u) => [u.id, u]));
 
-    const dismissed = await prisma.dismissedContinueWatching.findMany({
-        select: { showId: true, userId: true },
-        where: { accountId: accountIdValue, ...(userId ? { userId } : {}) },
-    });
+    const dismissed = await releaseRewatched(
+        prisma,
+        accountIdValue,
+        await prisma.dismissedContinueWatching.findMany({
+            select: { createdAt: true, id: true, showId: true, userId: true, wipedAt: true },
+            where: { accountId: accountIdValue, ...ofPerson },
+        })
+    );
     const dismissedKeys = new Set(dismissed.map((d) => `${d.userId}:${d.showId}`));
 
     const candidates = Array.from(latestPerShow.values())
@@ -260,17 +470,27 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
     // with two years of history, where several shows no longer resolve and
     // each one waited out its full timeout before the next even started.
     // Together, the whole row costs one deadline rather than a dozen.
-    const prepared = await Promise.all(
-        candidates.map(async (row) => {
-            const [metadata, resumeState] = await Promise.all([
-                fetchMetadata(row.showId, "series", row.videoId, omdbApiKey).catch(() => null),
-                getResumeState(prisma, accountIdValue, row.userId, row.showId, row.videoId).catch(
-                    () => ({ inProgress: false })
-                ),
-            ]);
-            return { metadata, resumeState, row };
-        })
-    );
+    const [metadataList, resumeStates] = await Promise.all([
+        Promise.all(
+            candidates.map((row) =>
+                fetchMetadata(row.showId, "series", row.videoId, omdbApiKey).catch(() => null)
+            )
+        ),
+        getResumeStates(
+            prisma,
+            accountIdValue,
+            candidates.map((row) => ({
+                itemId: row.showId,
+                userId: row.userId,
+                videoId: row.videoId,
+            }))
+        ),
+    ]);
+    const prepared = candidates.map((row, i) => ({
+        metadata: metadataList[i],
+        resumeState: resumeStates[i],
+        row,
+    }));
 
     const results = [];
     for (const { row, metadata, resumeState } of prepared) {
@@ -309,7 +529,12 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
 
         let target;
         let isResume = false;
-        if (resumeState.inProgress && watchedSeason != null && watchedEpisode != null) {
+        // Cleared in an AIOStreams app: that same episode, from the start.
+        if (
+            (resumeState.inProgress || resumeState.cleared) &&
+            watchedSeason != null &&
+            watchedEpisode != null
+        ) {
             const current = metadata.allEpisodes.find(
                 (e) => e.season === watchedSeason && e.episode === watchedEpisode
             );
@@ -319,10 +544,15 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
                 thumbnail: current?.thumbnail ?? null,
                 title: current?.title ?? null,
             };
-            isResume = true;
+            isResume = !!resumeState.inProgress;
         } else {
             const next = findNextEpisode(metadata.allEpisodes, watchedSeason, watchedEpisode);
             if (!next) {
+                continue;
+            }
+            // Caught up: the next episode isn't out yet, so there is nothing to
+            // play. The card comes back the day it airs (Coming up shows it until then).
+            if (!hasAired(next)) {
                 continue;
             }
             target = {
@@ -334,11 +564,16 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
         }
 
         const entry = {
+            providerType: user.providerType,
+            userId: user.id,
+            username: user.username,
+            ...profileOf(user, row),
             // Landscape backdrop - the card renders in a 16:9 frame, so this fills
             // it cleanly. The portrait `poster` only gets used as a last resort,
             // where it has to crop hard (the "zoomed in" look).
             background: metadata.background || null,
             contentType: "series",
+            durationMs: isResume ? (resumeState.durationMs ?? null) : null,
             imdbRating: metadata.imdbRating || null,
             lastWatched: { episode: watchedEpisode, season: watchedSeason },
             lastWatchedAt: row.watchedAt,
@@ -346,15 +581,14 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
             // Field name kept for client compatibility - when resume=true this is
             // the in-progress episode itself, not actually the "next" one.
             nextEpisode: target,
+            positionMs: isResume ? (resumeState.positionMs ?? null) : null,
             poster: metadata.poster || row.poster,
             progressPercent: isResume ? resumeState.progressPercent : null,
-            providerType: user.providerType,
+            remainingMinutes: isResume ? (resumeState.remainingMinutes ?? null) : null,
             resume: isResume,
             rottenTomatoes: metadata.rottenTomatoes || null,
             showId: row.showId,
             showName: metadata.title || row.showName,
-            userId: user.id,
-            username: user.username,
         };
 
         if (metadata.imdb_id) {
@@ -397,11 +631,7 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
     // movies have nothing to continue.
     const movieRows = await prisma.movieWatchHistory.findMany({
         orderBy: { watchedAt: "desc" },
-        where: {
-            accountId: accountIdValue,
-            ...(userId ? { userId } : {}),
-            watchedAt: { gte: since },
-        },
+        where: { accountId: accountIdValue, ...ofPerson, watchedAt: { gte: since } },
     });
     const latestPerMovie = new Map();
     for (const row of movieRows) {
@@ -425,16 +655,17 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
     const movieCandidates = [...latestPerMovie.values()].filter(
         (row) => !dismissedKeys.has(`${row.userId}:${row.itemId}`) && userMap.has(row.userId)
     );
-    const movieResume = await Promise.all(
-        movieCandidates.map((row) =>
-            getResumeState(prisma, accountIdValue, row.userId, row.itemId, null).catch(() => ({
-                inProgress: false,
-            }))
-        )
+    const movieResume = await getResumeStates(
+        prisma,
+        accountIdValue,
+        movieCandidates.map((row) => ({ itemId: row.itemId, userId: row.userId, videoId: null }))
     );
     const inProgressMovies = movieCandidates
         .map((row, i) => ({ resumeState: movieResume[i], row }))
-        .filter((m) => m.resumeState.inProgress);
+        .filter((m) => m.resumeState.inProgress)
+        // Newest first already, and every one of them becomes a card, so only the
+        // first `limit` can survive the cut below - no metadata for the rest.
+        .slice(0, limit);
     const movieMeta = await Promise.all(
         inProgressMovies.map((m) =>
             fetchMetadata(m.row.itemId, "movie", null, omdbApiKey).catch(() => null)
@@ -448,22 +679,26 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
         const user = userMap.get(row.userId);
 
         const entry = {
+            providerType: user.providerType,
+            userId: user.id,
+            username: user.username,
+            ...profileOf(user, row),
             background: metadata?.background || null,
             contentType: "movie",
+            durationMs: resumeState.durationMs ?? null,
             imdbRating: metadata?.imdbRating || null,
             lastWatched: null,
             lastWatchedAt: row.watchedAt,
             metacritic: metadata?.metacritic || null,
             nextEpisode: null,
+            positionMs: resumeState.positionMs ?? null,
             poster: metadata?.poster || row.poster,
             progressPercent: resumeState.progressPercent,
-            providerType: user.providerType,
+            remainingMinutes: resumeState.remainingMinutes ?? null,
             resume: true,
             rottenTomatoes: metadata?.rottenTomatoes || null,
             showId: row.itemId,
             showName: metadata?.title || row.itemName,
-            userId: user.id,
-            username: user.username,
         };
 
         const imdbId = metadata?.imdb_id || (row.itemId.startsWith("tt") ? row.itemId : null);
@@ -485,9 +720,54 @@ async function computeContinueWatching(prisma, accountId, limit = 8, userId = nu
 
     // Merge, most recently watched first, and re-cap - movies compete for the
     // same row as shows rather than getting bolted onto the end.
-    return [...results, ...movieEntries]
+    const merged = [...results, ...movieEntries]
         .sort((a, b) => new Date(b.lastWatchedAt).getTime() - new Date(a.lastWatchedAt).getTime())
         .slice(0, limit);
+
+    // A Nuvio card names the profile that watched that title (its own history
+    // row, set above); a row without one falls back to the profile that
+    // person's watch history last recorded.
+    const unnamed = [
+        ...new Set(
+            merged.filter((e) => e.providerType === "nuvio" && !e.profileLabel).map((e) => e.userId)
+        ),
+    ];
+    if (unnamed.length) {
+        try {
+            const latest = await latestProfileLabels(prisma, accountIdValue, unnamed);
+            for (const e of merged) {
+                if (e.providerType === "nuvio" && !e.profileLabel && latest.has(e.userId)) {
+                    e.profileLabel = latest.get(e.userId);
+                }
+            }
+        } catch {
+            /* the cards show without it */
+        }
+    }
+    // A Stremio card with no profile on its row was watched on the main
+    // profile: named only when that account has other profiles to tell apart.
+    const mainOnes = [
+        ...new Set(
+            merged.filter((e) => isStremio(e.providerType) && !e.profileLabel).map((e) => e.userId)
+        ),
+    ];
+    if (mainOnes.length) {
+        try {
+            const names = await require("./stremioProfiles").mainProfileNames(
+                prisma,
+                accountIdValue,
+                mainOnes
+            );
+            for (const e of merged) {
+                if (isStremio(e.providerType) && !e.profileLabel && names.has(e.userId)) {
+                    e.profileLabel = names.get(e.userId);
+                }
+            }
+        } catch {
+            /* the cards show without it */
+        }
+    }
+    return merged;
 }
 
 /**
@@ -518,7 +798,8 @@ async function dismissContinueWatching(prisma, accountId, userId, showId) {
 // Reuses DismissedContinueWatching for burying rather than adding a second
 // dismissal table - "I am done with this show" is the same statement in
 // both places, and a show buried here should equally never resurface in
-// Continue Watching if it somehow became recent again.
+// Continue Watching from old data - only from someone really playing it again
+// (releaseRewatched).
 // The default; each account sets its own in Settings (utils/watchSettings.js).
 const ABANDONED_AFTER_DAYS = 45;
 
@@ -558,10 +839,14 @@ async function getAbandonedShows(prisma, accountId, limit = 20) {
         }
     }
 
-    const dismissed = await prisma.dismissedContinueWatching.findMany({
-        select: { showId: true, userId: true },
-        where: { accountId: accountIdValue },
-    });
+    const dismissed = await releaseRewatched(
+        prisma,
+        accountIdValue,
+        await prisma.dismissedContinueWatching.findMany({
+            select: { createdAt: true, id: true, showId: true, userId: true, wipedAt: true },
+            where: { accountId: accountIdValue },
+        })
+    );
     const dismissedKeys = new Set(dismissed.map((d) => `${d.userId}:${d.showId}`));
 
     const candidates = [];
@@ -619,12 +904,16 @@ async function getAbandonedShows(prisma, accountId, limit = 20) {
 // occupants would be the old vanishing problem all over again.
 async function getBuriedShows(prisma, accountId) {
     const accountIdValue = accountId || "default";
-    const dismissed = await prisma.dismissedContinueWatching.findMany({
-        orderBy: { createdAt: "desc" },
-        // Tombstones (wiped shows) stay out of the graveyard - they exist only
-        // to keep Continue Watching from resurfacing what was erased.
-        where: { accountId: accountIdValue, wipedAt: null },
-    });
+    const dismissed = await releaseRewatched(
+        prisma,
+        accountIdValue,
+        await prisma.dismissedContinueWatching.findMany({
+            orderBy: { createdAt: "desc" },
+            // Tombstones (wiped shows) stay out of the graveyard - they exist only
+            // to keep Continue Watching from resurfacing what was erased.
+            where: { accountId: accountIdValue, wipedAt: null },
+        })
+    );
     if (dismissed.length === 0) {
         return [];
     }
@@ -656,10 +945,12 @@ async function getBuriedShows(prisma, accountId) {
         }
     }
     const users = await prisma.user.findMany({
-        select: { id: true, username: true },
+        select: { id: true, providerType: true, username: true },
         where: { id: { in: [...new Set(dismissed.map((d) => d.userId))] } },
     });
     const userMap = new Map(users.map((u) => [u.id, u.username]));
+    // Which app a wipe can also reach - the Graveyard names it before erasing.
+    const providerMap = new Map(users.map((u) => [u.id, u.providerType]));
 
     // Movie burials have no episode rows - name and poster come from the
     // movie history instead (a buried movie used to list as its bare tt id).
@@ -674,22 +965,93 @@ async function getBuriedShows(prisma, accountId) {
         .catch(() => []);
     const movieByKey = new Map(movieRows.map((m) => [`${m.userId}:${m.itemId}`, m]));
 
-    return dismissed.map((d) => {
+    const buried = dismissed.map((d) => {
         const hist = latest.get(`${d.userId}:${d.showId}`) || null;
         const movie = movieByKey.get(`${d.userId}:${d.showId}`) || null;
         return {
             buriedAt: d.createdAt,
             episodesWatched: counts.get(`${d.userId}:${d.showId}`) || 0,
+            isMovie: !hist && !!movie,
             lastEpisode: hist?.episode ?? null,
             lastSeason: hist?.season ?? null,
             lastWatchedAt: hist?.watchedAt || movie?.watchedAt || null,
             poster: hist?.poster || movie?.poster || null,
+            providerType: providerMap.get(d.userId) || null,
             showId: d.showId,
             showName: hist?.showName || movie?.itemName || d.showId,
             userId: d.userId,
-            username: userMap.get(d.userId) || "Unknown",
+            // The person was deleted after the burial.
+            username: userMap.get(d.userId) || "Removed person",
         };
     });
+    // Buried with nothing left in history to name it ("tt31049299"): its real
+    // title from Cinemeta, and the poster everyone else gets for that id.
+    try {
+        await require("./titleNames").fillNames(buried, {
+            getId: (b) => b.showId,
+            getName: (b) => b.showName,
+            getType: (b) => (b.isMovie ? "movie" : "series"),
+            setName: (b, v) => {
+                b.showName = v;
+            },
+        });
+    } catch {
+        /* the id stays */
+    }
+    for (const b of buried) {
+        if (!b.poster && /^tt\d+$/.test(b.showId)) {
+            b.poster = `https://images.metahub.space/poster/small/${b.showId}/img`;
+        }
+        delete b.isMovie;
+    }
+    return buried;
+}
+
+/**
+ * A removed, buried or wiped title that someone has really started playing
+ * again since comes back: its removal is cleared. Only a viewing that began
+ * after the removal counts - the provider's own library still holding old
+ * progress never does, which is what the removal (and a wipe's tombstone) is
+ * there to stop. Returns the removals that still stand.
+ */
+async function releaseRewatched(prisma, accountIdValue, dismissed) {
+    if (dismissed.length === 0) {
+        return dismissed;
+    }
+    let sessions = [];
+    try {
+        sessions = await prisma.watchSession.findMany({
+            select: { itemId: true, startTime: true, userId: true },
+            where: {
+                accountId: accountIdValue,
+                itemId: { in: [...new Set(dismissed.map((d) => d.showId))] },
+                userId: { in: [...new Set(dismissed.map((d) => d.userId))] },
+            },
+        });
+    } catch {
+        return dismissed;
+    }
+    const startedAt = new Map(
+        sessions.map((s) => [
+            `${s.userId}:${s.itemId}`,
+            s.startTime ? new Date(s.startTime).getTime() : 0,
+        ])
+    );
+    const released = dismissed.filter((d) => {
+        const removedAt = Math.max(
+            new Date(d.createdAt).getTime(),
+            d.wipedAt ? new Date(d.wipedAt).getTime() : 0
+        );
+        return (startedAt.get(`${d.userId}:${d.showId}`) || 0) > removedAt;
+    });
+    if (released.length === 0) {
+        return dismissed;
+    }
+    await prisma.dismissedContinueWatching
+        .deleteMany({ where: { id: { in: released.map((d) => d.id) } } })
+        .catch(() => undefined);
+    const gone = new Set(released.map((d) => d.id));
+    return dismissed.filter((d) => !gone.has(d.id));
 }
 
 /** Dig a show back up: the dismissal is removed, so it reappears in
@@ -734,12 +1096,19 @@ async function wipeBuriedShow(prisma, accountId, userId, showId) {
 
 module.exports = {
     ABANDONED_AFTER_DAYS,
+    clearedResumes,
+    clearResume,
     dismissContinueWatching,
     getAbandonedShows,
     getBuriedShows,
     getContinueWatching,
+    hasAired,
     invalidateContinueWatching,
     placeAbsoluteEpisode,
+    RESUME_MAX_RATIO,
+    RESUME_MIN_POSITION_MS,
+    releaseRewatched,
+    resumeStateOf,
     unburyShow,
     wipeBuriedShow,
 };

@@ -242,12 +242,10 @@ export function DropdownSelect({
                 createPortal(
                     <div
                         aria-label={ariaLabel}
-                        className="overflow-y-auto overscroll-contain rounded-lg py-1 shadow-xl"
+                        className="popup-panel overflow-y-auto overscroll-contain rounded-lg p-1"
                         ref={panelRef}
                         role="listbox"
                         style={{
-                            background: "var(--color-surface)",
-                            border: "1px solid var(--color-surface-border)",
                             left: rect.left,
                             maxHeight: rect.maxHeight,
                             position: "fixed",
@@ -263,7 +261,7 @@ export function DropdownSelect({
                             return (
                                 <button
                                     aria-selected={isSelected}
-                                    className={`w-full truncate px-3 py-2 text-left text-sm transition-colors ${isActive ? "row-hl" : ""}`}
+                                    className={`w-full truncate rounded-md px-2.5 py-2 text-left text-sm transition-colors ${isActive ? "row-hl" : ""}`}
                                     data-index={i}
                                     key={opt.value}
                                     onClick={() => commit(opt.value)}

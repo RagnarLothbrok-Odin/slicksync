@@ -4,10 +4,13 @@ import { createContext, type ReactNode, useCallback, useContext, useMemo, useSta
 import { api } from "@/lib/api";
 
 interface UserData {
+    /** Their own picture, so places that only know the id show it too. */
+    avatarUrl?: string | null;
     colorIndex?: number;
     email?: string;
     id: string;
     name: string;
+    useGravatar?: boolean;
 }
 
 interface UserCacheContextType {
@@ -34,10 +37,12 @@ export function UserCacheProvider({ children }: { children: ReactNode }) {
                 const user = await api.getUser(userId);
                 if (user) {
                     const userData: UserData = {
+                        avatarUrl: user.avatarUrl ?? null,
                         colorIndex: user.colorIndex,
                         email: user.email,
                         id: user.id,
                         name: user.username || user.name || "Unknown",
+                        useGravatar: user.useGravatar === true,
                     };
 
                     // Cache the user data

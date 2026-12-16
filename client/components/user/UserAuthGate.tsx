@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { useUserAuth } from "@/lib/hooks/useUserAuth";
+import { loginUrlFor } from "@/lib/safeNextPath";
 
 interface UserAuthGateProps {
     children: React.ReactNode;
@@ -20,7 +21,7 @@ export function UserAuthGate({ children }: UserAuthGateProps) {
     useEffect(() => {
         if (!(isLoading || isAuthenticated) && errorCode !== "SESSION_CHECK_UNAVAILABLE") {
             // Redirect to login with user mode
-            router.push("/login?mode=user");
+            router.push(loginUrlFor("user"));
         }
     }, [isLoading, isAuthenticated, errorCode, router]);
 
@@ -85,7 +86,6 @@ export function UserAuthGate({ children }: UserAuthGateProps) {
                 className="flex min-h-screen items-center justify-center p-6"
                 style={{ background: "var(--color-bg)" }}
             >
-                {/* max-w-md no-ops under globals.css's unlayered `* { max-width: 100vw }` - see NebulaTopbar.tsx */}
                 <motion.div
                     animate={{ opacity: 1, y: 0 }}
                     className="w-full rounded-xl p-6 text-center"
@@ -125,7 +125,7 @@ export function UserAuthGate({ children }: UserAuthGateProps) {
                     </p>
                     <button
                         className="rounded-lg px-6 py-2 font-medium transition-all duration-200"
-                        onClick={() => router.push("/login?mode=user")}
+                        onClick={() => router.push(loginUrlFor("user"))}
                         onMouseEnter={(e) => {
                             e.currentTarget.style.opacity = "0.9";
                         }}

@@ -183,6 +183,24 @@ async function recordDiscreteWatch(prisma, w) {
             where: { accountId_userId_itemId: { accountId, itemId: w.itemId, userId: w.userId } },
         });
     }
+
+    // Watch-ahead protection sees a hand-marked episode the same way it sees a
+    // played one: on the first record of it for this person. Best-effort.
+    if (isSeries && !existing) {
+        try {
+            const { checkWatchAhead } = require("./watchTogether");
+            await checkWatchAhead(prisma, accountId, {
+                episode: w.episode ?? null,
+                season: w.season ?? null,
+                showId: w.itemId,
+                showName: described.title,
+                userId: w.userId,
+                videoId,
+            });
+        } catch (e) {
+            console.warn("[WatchTogether] check failed:", e?.message);
+        }
+    }
     return { created: !existing, ok: true };
 }
 

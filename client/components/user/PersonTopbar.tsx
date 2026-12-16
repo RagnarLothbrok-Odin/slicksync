@@ -1,7 +1,7 @@
 "use client";
 
 // A person's own pages get the same top bar as the admin pages (NebulaBar),
-// with their own rows - Home, Library, Activity, Addons, Shares, Settings -
+// with their own rows - Home, Library, Activity, Addons, Settings -
 // instead of the side menu they used to have. Addons is left out for
 // Jellyfin, AIOStreams and AIOMetadata people, who have no addon list here.
 
@@ -12,7 +12,6 @@ import {
     HomeIcon,
     MagnifyingGlassIcon,
     PuzzlePieceIcon,
-    ShareIcon,
 } from "@heroicons/react/24/outline";
 import { NebulaBar, type NebulaNavSection } from "@/components/layout/NebulaBar";
 import { useUserAuth } from "@/lib/hooks/useUserAuth";
@@ -25,7 +24,6 @@ const ITEMS: NebulaNavSection["items"] = [
     { href: "/user/library", icon: FilmIcon, label: "Library" },
     { href: "/user/activity", icon: ClockIcon, label: "Activity" },
     { href: "/user/addons", icon: PuzzlePieceIcon, label: "Addons" },
-    { href: "/user/shares", icon: ShareIcon, label: "Shares" },
     { href: "/user/settings", icon: Cog6ToothIcon, label: "Settings" },
 ];
 
