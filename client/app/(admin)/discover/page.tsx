@@ -59,6 +59,7 @@ import {
     HiddenTray,
     StretchHandle,
 } from "@/components/ui/Arrange";
+import { DiscoverHeading } from "@/components/ui/DiscoverControls";
 import { RecentSearches } from "@/components/ui/RecentSearches";
 import { ScrollRow } from "@/components/ui/ScrollRow";
 import { SortPill } from "@/components/ui/SortPill";
@@ -255,8 +256,7 @@ export default function DiscoverPage() {
         usePersonalFeatures();
 
     const [address] = useState(personFromAddress);
-    // Both by default, so a search or a browse finds movies and shows alike.
-    const [kind, setKind] = useState<Kind>("both");
+    const [kind, setKind] = useState<Kind>("movie");
     const [lens, setLens] = useState<Lens>(address ? "people" : "titles");
     // Trending first where there is a LumiereDB to rank it - the server
     // answers Popular for it without one, and the effect below says so.
@@ -1752,7 +1752,15 @@ export default function DiscoverPage() {
             <div className={layoutMode === "nebula" ? "px-4 pt-6 pb-8 md:px-6" : "p-4 md:p-8"}>
                 <div
                     className={layoutMode === "nebula" ? "mx-auto" : ""}
-                    style={layoutMode === "nebula" ? { maxWidth: "min(120rem, 92vw)" } : undefined}
+                    style={
+                        layoutMode === "nebula"
+                            ? {
+                                  maxWidth: v2
+                                      ? "min(120rem, 92vw)"
+                                      : "var(--interface-content-width)",
+                              }
+                            : undefined
+                    }
                 >
                     {layoutMode === "nebula" &&
                         (v2 ? (
@@ -1761,210 +1769,226 @@ export default function DiscoverPage() {
                                 subtitle="Find something to watch for anyone in the house"
                                 title="Discover"
                             />
-                        ) : (
+                        ) : isTV ? (
                             <h1 className="sr-only">Discover</h1>
+                        ) : (
+                            <DiscoverHeading />
                         ))}
 
                     {v2 && <ArrangeBar arrange={arrangeAll} />}
 
-                    {/* The search, what kind, and Surprise me. TV has no search - typing on a remote isn't worth it. */}
-                    <div className="flex flex-wrap items-center gap-3">
-                        {!isTV && (
-                            <label
-                                className={
-                                    bellHere && isPhone
-                                        ? "flex h-[52px] min-w-0 flex-1 basis-0 items-center gap-3 rounded-2xl pr-3 pl-4"
-                                        : "flex h-[52px] min-w-0 flex-1 basis-full items-center gap-3 rounded-2xl pr-3 pl-4 sm:min-w-[16rem] sm:basis-auto"
-                                }
-                                style={{
-                                    background: "var(--color-surface)",
-                                    border: "1px solid var(--color-surface-border)",
-                                }}
-                            >
-                                <MagnifyingGlassIcon className="h-5 w-5 shrink-0 text-muted" />
-                                <input
-                                    aria-label="Search"
-                                    className="min-w-0 flex-1 bg-transparent text-base text-default outline-none"
-                                    onChange={(e) => setSearchQuery(e.target.value)}
-                                    onKeyDown={(e) => {
-                                        // A sentence rather than a title is a description: Enter
-                                        // looks for what it describes.
-                                        if (
-                                            e.key === "Enter" &&
-                                            lens === "titles" &&
-                                            searchQuery.trim().split(/\s+/).length >= 4
-                                        ) {
-                                            e.preventDefault();
-                                            void runDescribe();
-                                        }
-                                    }}
-                                    placeholder={
-                                        lens === "people"
-                                            ? "Search a person"
-                                            : lens === "watchlist"
-                                              ? "Search your watchlist"
-                                              : "Search a title or a person, or describe it"
+                    <div
+                        className={
+                            v2 || isTV
+                                ? undefined
+                                : "discovery-controls interface-panel mb-5 rounded-2xl p-4 md:p-5"
+                        }
+                    >
+                        {/* The search, what kind, and Surprise me. TV has no search - typing on a remote isn't worth it. */}
+                        <div className="flex flex-wrap items-center gap-3">
+                            {!isTV && (
+                                <label
+                                    className={
+                                        bellHere && isPhone
+                                            ? "flex h-[52px] min-w-0 flex-1 basis-0 items-center gap-3 rounded-2xl pr-3 pl-4"
+                                            : "flex h-[52px] min-w-0 flex-1 basis-full items-center gap-3 rounded-2xl pr-3 pl-4 sm:min-w-[16rem] sm:basis-auto"
                                     }
-                                    ref={searchRef}
-                                    value={searchQuery}
-                                />
-                                <RecentSearches
-                                    inputRef={searchRef}
-                                    page="discover"
-                                    value={searchQuery}
-                                />
-                                {searchQuery ? (
-                                    <button
-                                        aria-label="Clear search"
-                                        className="rounded-md p-1 text-muted hover:text-default"
-                                        onClick={() => setSearchQuery("")}
-                                        type="button"
-                                    >
-                                        <XMarkIcon className="h-4 w-4" />
-                                    </button>
-                                ) : (
-                                    <kbd
-                                        className="hidden h-[22px] min-w-[22px] items-center justify-center rounded-md px-1.5 text-muted text-xs sm:inline-flex"
-                                        style={{ border: "1px solid var(--color-surface-border)" }}
-                                    >
-                                        /
-                                    </kbd>
-                                )}
-                            </label>
-                        )}
-                        {bellHere && isPhone && <TopbarActions className="shrink-0" />}
-                        <fieldset
-                            aria-label="Kind"
-                            className="flex w-full rounded-xl p-1 sm:w-auto"
-                            style={{ background: "var(--color-surface-hover)" }}
-                        >
-                            {KINDS.map((k) => (
-                                <Focus key={k.key} onEnter={() => setKind(k.key)} tv={isTV}>
-                                    <button
-                                        aria-pressed={kind === k.key}
-                                        className={`h-10 flex-1 rounded-[10px] px-4 font-medium text-sm transition-colors sm:flex-none ${kind === k.key ? "disc-choice-on text-default" : "text-muted hover:text-default"}`}
-                                        onClick={() => setKind(k.key)}
-                                        type="button"
-                                    >
-                                        {k.label}
-                                    </button>
-                                </Focus>
-                            ))}
-                        </fieldset>
-                        {v2 && sortFilters}
-                        {!v2 && (
-                            <Focus
-                                onEnter={() => {
-                                    void surprise();
-                                }}
-                                tv={isTV}
-                            >
-                                <button
-                                    className="hidden h-10 items-center gap-2 rounded-xl px-3.5 font-medium text-default text-sm sm:inline-flex"
-                                    onClick={() => {
-                                        void surprise();
-                                    }}
                                     style={{
                                         background: "var(--color-surface)",
                                         border: "1px solid var(--color-surface-border)",
                                     }}
-                                    type="button"
                                 >
-                                    <ArrowsRightLeftIcon className="h-4 w-4" />
-                                    Surprise me
-                                </button>
-                            </Focus>
-                        )}
-                    </div>
-
-                    {/* What you are looking through, and in what order and with what filters. */}
-                    <div className="mt-4 flex flex-wrap items-center gap-2">
-                        {arranging ? (
-                            <fieldset
-                                aria-label="Arrange the lenses"
-                                className="flex w-full flex-wrap gap-2"
-                            >
-                                {lenses.map((l) => (
-                                    <SortableItem
-                                        itemKey={l.key}
-                                        key={l.key}
-                                        scope={lensArrange.sort}
-                                    >
-                                        {(d) => (
-                                            <div
-                                                className={`arrange-section-on inline-flex items-center gap-1.5 rounded-full py-1 pr-2 pl-1.5 ${d.className}`}
-                                                ref={d.ref as React.Ref<HTMLDivElement>}
-                                                style={d.style}
-                                            >
-                                                <ArrangeGrip drag={d} label={l.label} />
-                                                <span className="px-1 font-medium text-[15px]">
-                                                    {l.label}
-                                                </span>
-                                                <button
-                                                    aria-label={`Hide ${l.label}`}
-                                                    className="arrange-icon"
-                                                    disabled={lenses.length < 2}
-                                                    onClick={() => lensArrange.hide(l.key)}
-                                                    title={`Hide ${l.label}`}
-                                                    type="button"
-                                                >
-                                                    <EyeIcon className="h-4 w-4" />
-                                                </button>
-                                            </div>
-                                        )}
-                                    </SortableItem>
-                                ))}
-                            </fieldset>
-                        ) : v2 ? (
-                            <div className="w-full">
-                                <PageToolbar
-                                    animate={false}
-                                    filterTabs={{
-                                        activeKey: lens,
-                                        layoutId: "discover-lens-tabs",
-                                        onChange: (key) => pickLens(key as Lens),
-                                        options: lenses.map((l) => ({
-                                            count: l.count,
-                                            key: l.key,
-                                            label: l.label,
-                                        })),
-                                    }}
-                                    // This one sits in Discover's own header block, which has its own place on the page.
-                                    stick={false}
-                                />
-                            </div>
-                        ) : (
-                            <div className="grid w-full grid-cols-6 gap-1.5 sm:flex sm:w-auto sm:flex-wrap sm:gap-2">
-                                {lenses.map((l, i) => (
-                                    <Focus key={l.key} onEnter={() => pickLens(l.key)} tv={isTV}>
+                                    <MagnifyingGlassIcon className="h-5 w-5 shrink-0 text-muted" />
+                                    <input
+                                        aria-label="Search"
+                                        className="min-w-0 flex-1 bg-transparent text-base text-default outline-none"
+                                        onChange={(e) => setSearchQuery(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            // A sentence rather than a title is a description: Enter
+                                            // looks for what it describes.
+                                            if (
+                                                e.key === "Enter" &&
+                                                lens === "titles" &&
+                                                searchQuery.trim().split(/\s+/).length >= 4
+                                            ) {
+                                                e.preventDefault();
+                                                void runDescribe();
+                                            }
+                                        }}
+                                        placeholder={
+                                            lens === "people"
+                                                ? "Search a person"
+                                                : lens === "watchlist"
+                                                  ? "Search your watchlist"
+                                                  : "Search a title or a person, or describe it"
+                                        }
+                                        ref={searchRef}
+                                        value={searchQuery}
+                                    />
+                                    <RecentSearches
+                                        inputRef={searchRef}
+                                        page="discover"
+                                        value={searchQuery}
+                                    />
+                                    {searchQuery ? (
                                         <button
-                                            aria-pressed={lens === l.key}
-                                            className={`whitespace-nowrap rounded-full px-1.5 py-2 text-center font-medium text-[14px] transition-colors sm:px-4 sm:py-1.5 sm:text-[15px] ${lens === l.key ? "disc-choice-on text-default" : "text-muted hover:text-default"}`}
-                                            onClick={() => pickLens(l.key)}
-                                            style={{ gridColumn: `span ${lensSpan(i)}` }}
+                                            aria-label="Clear search"
+                                            className="rounded-md p-1 text-muted hover:text-default"
+                                            onClick={() => setSearchQuery("")}
                                             type="button"
                                         >
-                                            {l.label}
-                                            {l.count ? (
-                                                <span
-                                                    className="ml-1.5 rounded-full px-1.5 py-px text-[11px]"
-                                                    style={{ background: "rgba(255,255,255,.08)" }}
-                                                >
-                                                    {l.count}
-                                                </span>
-                                            ) : null}
+                                            <XMarkIcon className="h-4 w-4" />
+                                        </button>
+                                    ) : (
+                                        <kbd
+                                            className="hidden h-[22px] min-w-[22px] items-center justify-center rounded-md px-1.5 text-muted text-xs sm:inline-flex"
+                                            style={{
+                                                border: "1px solid var(--color-surface-border)",
+                                            }}
+                                        >
+                                            /
+                                        </kbd>
+                                    )}
+                                </label>
+                            )}
+                            {bellHere && isPhone && <TopbarActions className="shrink-0" />}
+                            <fieldset
+                                aria-label="Kind"
+                                className="flex w-full rounded-xl p-1 sm:w-auto"
+                                style={{ background: "var(--color-surface-hover)" }}
+                            >
+                                {KINDS.map((k) => (
+                                    <Focus key={k.key} onEnter={() => setKind(k.key)} tv={isTV}>
+                                        <button
+                                            aria-pressed={kind === k.key}
+                                            className={`h-10 flex-1 rounded-[10px] px-4 font-medium text-sm transition-colors sm:flex-none ${kind === k.key ? "disc-choice-on text-default" : "text-muted hover:text-default"}`}
+                                            onClick={() => setKind(k.key)}
+                                            type="button"
+                                        >
+                                            {k.label}
                                         </button>
                                     </Focus>
                                 ))}
-                            </div>
-                        )}
+                            </fieldset>
+                            {v2 && sortFilters}
+                            {!v2 && (
+                                <Focus
+                                    onEnter={() => {
+                                        void surprise();
+                                    }}
+                                    tv={isTV}
+                                >
+                                    <button
+                                        className="hidden h-10 items-center gap-2 rounded-xl px-3.5 font-medium text-default text-sm sm:inline-flex"
+                                        onClick={() => {
+                                            void surprise();
+                                        }}
+                                        style={{
+                                            background: "var(--color-surface)",
+                                            border: "1px solid var(--color-surface-border)",
+                                        }}
+                                        type="button"
+                                    >
+                                        <ArrowsRightLeftIcon className="h-4 w-4" />
+                                        Surprise me
+                                    </button>
+                                </Focus>
+                            )}
+                        </div>
 
-                        {!v2 && sortFilters}
+                        {/* What you are looking through, and in what order and with what filters. */}
+                        <div className="mt-4 flex flex-wrap items-center gap-2">
+                            {arranging ? (
+                                <fieldset
+                                    aria-label="Arrange the lenses"
+                                    className="flex w-full flex-wrap gap-2"
+                                >
+                                    {lenses.map((l) => (
+                                        <SortableItem
+                                            itemKey={l.key}
+                                            key={l.key}
+                                            scope={lensArrange.sort}
+                                        >
+                                            {(d) => (
+                                                <div
+                                                    className={`arrange-section-on inline-flex items-center gap-1.5 rounded-full py-1 pr-2 pl-1.5 ${d.className}`}
+                                                    ref={d.ref as React.Ref<HTMLDivElement>}
+                                                    style={d.style}
+                                                >
+                                                    <ArrangeGrip drag={d} label={l.label} />
+                                                    <span className="px-1 font-medium text-[15px]">
+                                                        {l.label}
+                                                    </span>
+                                                    <button
+                                                        aria-label={`Hide ${l.label}`}
+                                                        className="arrange-icon"
+                                                        disabled={lenses.length < 2}
+                                                        onClick={() => lensArrange.hide(l.key)}
+                                                        title={`Hide ${l.label}`}
+                                                        type="button"
+                                                    >
+                                                        <EyeIcon className="h-4 w-4" />
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </SortableItem>
+                                    ))}
+                                </fieldset>
+                            ) : v2 ? (
+                                <div className="w-full">
+                                    <PageToolbar
+                                        animate={false}
+                                        filterTabs={{
+                                            activeKey: lens,
+                                            layoutId: "discover-lens-tabs",
+                                            onChange: (key) => pickLens(key as Lens),
+                                            options: lenses.map((l) => ({
+                                                count: l.count,
+                                                key: l.key,
+                                                label: l.label,
+                                            })),
+                                        }}
+                                        // This one sits in Discover's own header block, which has its own place on the page.
+                                        stick={false}
+                                    />
+                                </div>
+                            ) : (
+                                <div className="grid w-full grid-cols-6 gap-1.5 sm:flex sm:w-auto sm:flex-wrap sm:gap-2">
+                                    {lenses.map((l, i) => (
+                                        <Focus
+                                            key={l.key}
+                                            onEnter={() => pickLens(l.key)}
+                                            tv={isTV}
+                                        >
+                                            <button
+                                                aria-pressed={lens === l.key}
+                                                className={`whitespace-nowrap rounded-full px-1.5 py-2 text-center font-medium text-[14px] transition-colors sm:px-4 sm:py-1.5 sm:text-[15px] ${lens === l.key ? "disc-choice-on text-default" : "text-muted hover:text-default"}`}
+                                                onClick={() => pickLens(l.key)}
+                                                style={{ gridColumn: `span ${lensSpan(i)}` }}
+                                                type="button"
+                                            >
+                                                {l.label}
+                                                {l.count ? (
+                                                    <span
+                                                        className="ml-1.5 rounded-full px-1.5 py-px text-[11px]"
+                                                        style={{
+                                                            background: "rgba(255,255,255,.08)",
+                                                        }}
+                                                    >
+                                                        {l.count}
+                                                    </span>
+                                                ) : null}
+                                            </button>
+                                        </Focus>
+                                    ))}
+                                </div>
+                            )}
+
+                            {!v2 && sortFilters}
+                        </div>
                     </div>
 
-                    {/* Classic has no page heading here, which is where the palette and the
-              bell live on every other page: on a computer they get this line,
-              on a phone they sit beside the search box above. */}
+                    {/* Classic keeps the palette and bell near the search controls. */}
                     {bellHere && !isPhone && (
                         <div className="mt-2.5 -mb-3.5 flex justify-end">
                             <TopbarActions />

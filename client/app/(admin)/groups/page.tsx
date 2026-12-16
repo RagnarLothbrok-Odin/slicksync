@@ -1486,7 +1486,6 @@ function GroupCard({
                     onClick={(e) => e.stopPropagation()}
                     role="none"
                 >
-                    <LimitsButton forGroup id={group.id} name={group.name} summary={limits} />
                     <ToggleSwitch
                         checked={group.isActive !== false}
                         onChange={async () => {
@@ -1518,6 +1517,7 @@ function GroupCard({
                         <PuzzlePieceIcon className="h-4 w-4 text-secondary" />
                         {group.addonCount} addon{group.addonCount === 1 ? "" : "s"}
                     </span>
+                    <LimitsButton forGroup id={group.id} name={group.name} summary={limits} />
                     <SyncBadge
                         groupId={group.id}
                         isSyncing={isSyncing}
